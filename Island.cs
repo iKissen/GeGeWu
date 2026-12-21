@@ -909,9 +909,24 @@ class IslandForm : HubForm
     static bool HasWeather()
     {
         CsWeatherInfo w = CsWeather.Current;
-        return AppData.WeatherEnabled && w != null && !string.IsNullOrEmpty(w.Temp);
+        if (!AppData.WeatherEnabled || w == null || string.IsNullOrEmpty(w.Temp) || AppData.WeatherStamp <= 0) return false;
+        // 天气缓存 6 小时有效：纯内网/断网导致缓存过期后不再显示旧温度，回退离线日期
+        return (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6;
     }
     static string WxTemp() { CsWeatherInfo w = CsWeather.Current; return w != null ? (w.Temp ?? "") : ""; }
+
+    // 纯内网 / 无有效天气数据：左半显示星期 + 日期（如「周一 12/21」），不依赖外网
+    static string WxDateText()
+    {
+        DateTime n = DateTime.Now;
+        if (AppData.Lang == "en")
+        {
+            string[] we = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+            return we[(int)n.DayOfWeek] + " " + n.ToString("MM/dd");
+        }
+        string[] wz = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+        return wz[(int)n.DayOfWeek] + " " + n.ToString("M/d");
+    }
 
     void RefreshTags(bool force)
     {
@@ -1814,10 +1829,10 @@ class IslandForm : HubForm
         }
         else
         {
-            // 无天气数据：左半用「天气」小字占位，说明这一半是天气区
+            // 纯内网 / 无有效天气数据：左半显示星期 + 日期，不依赖外网
             using (Font fw = F(10f, FontStyle.Bold))
             {
-                string wt = I18n.T("islandStrip_weather");
+                string wt = WxDateText();
                 float ww = MW(g, wt, fw);
                 Txt(g, wt, fw, pal.OnAccent, r.X + (half - ww) / 2f, cy - fw.GetHeight() / 2f + S(0.5f));
             }
