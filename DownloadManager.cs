@@ -2072,6 +2072,49 @@ namespace DesktopGrids
             taskBox = Field(I18n.T("dmFieldTasks"), ref y, DmData.MaxTasks.ToString(), Dpi.S(424));
             limitBox = Field(I18n.T("dmFieldLimit"), ref y, DmData.LimitKBs.ToString(), Dpi.S(424));
 
+            // 下载完成后动作（原托盘「完成后动作」7 项移入极磁面板）
+            Label doneLbl = new Label();
+            doneLbl.Text = I18n.T("dmDoneMenu");
+            doneLbl.ForeColor = Theme.Text;
+            doneLbl.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+            doneLbl.SetBounds(Dpi.S(18), y, ClientSize.Width - Dpi.S(36), Dpi.S(20));
+            Controls.Add(doneLbl); y += Dpi.S(24);
+            string[] dKeys = { "dmDoneNotify", "dmDoneOpen", "dmDoneSha", "dmDonePower", "dmDoneKeepAwake" };
+            bool[] dVals = { DmData.DoneNotify, DmData.DoneOpen, DmData.DoneSha256, DmData.DonePowerOff, DmData.AvoidSleep };
+            for (int di = 0; di < dKeys.Length; di++)
+            {
+                int dk = di;
+                CheckBox cb = new CheckBox();
+                cb.Text = I18n.T(dKeys[di]);
+                cb.ForeColor = Theme.Text; cb.BackColor = Color.Transparent; cb.AutoSize = true;
+                cb.Checked = dVals[di];
+                cb.Location = new Point(Dpi.S(di % 2 == 0 ? 18 : 238), y + Dpi.S((di / 2) * 26));
+                cb.CheckedChanged += delegate
+                {
+                    if (dk == 0) DmData.DoneNotify = cb.Checked;
+                    else if (dk == 1) DmData.DoneOpen = cb.Checked;
+                    else if (dk == 2) DmData.DoneSha256 = cb.Checked;
+                    else if (dk == 3) DmData.DonePowerOff = cb.Checked;
+                    else DmData.AvoidSleep = cb.Checked;
+                    DmData.Save();
+                };
+                Controls.Add(cb);
+            }
+            y += Dpi.S(3 * 26 + 6);
+            Button autoPick = Ui.ModernButton(I18n.T("dmDoneAutoSend"), false);
+            autoPick.SetBounds(Dpi.S(18), y, Dpi.S(150), Dpi.S(28));
+            autoPick.Click += delegate
+            {
+                using (CsGroupPicker dlg = new CsGroupPicker(DmData.AutoSendCsUid, true))
+                    if (dlg.ShowDialog(this) == DialogResult.OK && dlg.Selected.Count > 0) { DmData.AutoSendCsUid = dlg.Selected[0]; DmData.Save(); }
+            };
+            Controls.Add(autoPick);
+            Button autoOff = Ui.ModernButton(I18n.T("dmDoneAutoSendOff"), false);
+            autoOff.SetBounds(Dpi.S(178), y, Dpi.S(150), Dpi.S(28));
+            autoOff.Click += delegate { DmData.AutoSendCsUid = ""; DmData.Save(); };
+            Controls.Add(autoOff);
+            y += Dpi.S(38);
+
             Label hint = new Label();
             hint.Text = I18n.T("dmRangeHint");
             hint.ForeColor = Theme.Hint; hint.Font = new Font("Microsoft YaHei", 8.5f);

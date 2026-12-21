@@ -1,4 +1,4 @@
-// DesktopTidy 2.0 —— 桌面格子（透明格 + 拖放 + 搜索 + 安装卸载）
+﻿// DesktopTidy 2.0 —— 桌面格子（透明格 + 拖放 + 搜索 + 安装卸载）
 // 纯 WinForms / .NET Framework 4.x，无第三方依赖
 using System;
 using System.Collections.Generic;
@@ -125,7 +125,7 @@ namespace DesktopGrids
         public static bool GlassAutoText = true;                // 浅壁纸自动改用深色标题/文件名（智能反色）
         public static bool GlassSnap = false;                   // 拖动结束后吸附到 30px 网格（默认关，不改变现有布局）
         // 统一玻璃容器（借鉴 PixelPerch）：一整块玻璃 + 顶部页签带（只有方格页签，不内置功能面板）
-        public static bool GlassDock = true;                 // 默认开：灵动岛改造要一启动就能看到
+        public static bool GlassDock = false;                // 已并入灵动岛展开态，不再单独开窗（保留字段兼容旧配置读取）
         public static bool DockV2Seen = false;               // 一次性迁移标记：老配置首次升级时自动打开玻璃坞
         public static int DockActive = 0;                    // 当前激活页签（下标，兼容旧配置）
         public static string DockActiveKey = "";             // 当前激活页签的稳定 key（"g:"+方格名）：重命名 / 排序 / 隐藏后仍能停在原页签
@@ -192,13 +192,15 @@ namespace DesktopGrids
         public static int CsRefreshMin = 5;            // 自动重扫间隔（分钟）
         public static string CsHotkeyToggle = "Ctrl+Alt+I"; // 传书主窗显隐全局热键
         public static bool CsOnboarded = false;      // 新手引导是否已完成/跳过（仅首次打开传书弹一次）
-        public static bool IslandEnabled = true;     // 灵动岛：顶部可折叠小工具枢纽（默认开，托盘可关）
-        public static string IslandPalette = "smoked"; // 强调色：smoked(烟熏·金，默认) + obsidian/pearl/sakura/mint/sky/amber/violet/cocoa
-        public static string IslandAnchor = "tc";      // P2 停靠锚点：tc 顶部居中 / tl 顶部左 / tr 顶部右 / bc 底部居中
-        public static int IslandScale = 100;           // P2 大小：80 / 100 / 140
-        public static bool IslandPinned = false;       // P2 保持展开（图钉）
-        public static string IslandPages = "today,music,tools";                  // P1 展开页面（今日常驻）
-        public static string IslandStrip = "weather,music,todo,chat,download";   // P1 收起态常驻栏显示项
+        public static bool IslandEnabled = true;     // 灵动岛：顶部可折叠胶囊，兼作桌面标签容器（默认开，托盘可关）
+        public static string IslandPalette = "obsidian"; // 8 套双色胶囊配色：obsidian(默认)/pearl/sakura/mint/sky/amber/violet/cocoa
+        public static string IslandAnchor = "tc";      // 停靠锚点：tc 顶部居中 / tl 顶部左 / tr 顶部右 / bc 底部居中
+        public static int IslandScale = 100;           // 大小：80 / 100 / 140
+        public static bool IslandPinned = false;       // 保持展开（图钉）
+        public static string IslandBadgeMode = "num";  // 消息角标样式：num 数字（1–9，>9 显 9+） / dot 圆点
+        public static string IslandMsgSources = "todo,wechat,ding,feishu,qq,chuanshu"; // 消息来源（顺序即优先级）
+        public static string IslandTagRows = "";       // 每个标签的排数记忆："g:研发=2;desk=1"
+        public static string IslandActiveTag = "desk"; // 当前激活标签："desk" 或 "g:"+方格名
         public static int CsTcpPort = 0;               // 0=默认 2425
         public static int CsUdpPort = 0;                // 0=默认 2426
         public static int CliTcpPort = 0;               // 命令行临时端口覆盖（不落盘）
@@ -332,7 +334,7 @@ namespace DesktopGrids
                     else if (k == "glassMaterial") { int v; if (int.TryParse(p[1].Trim(), out v)) GlassMaterial = Math.Max(0, Math.Min(1, v)); }
                     else if (k == "glassAutoText") GlassAutoText = p[1].Trim() != "0";
                     else if (k == "glassSnap") GlassSnap = p[1].Trim() == "1";
-                    else if (k == "glassDock") GlassDock = p[1].Trim() == "1";
+                    else if (k == "glassDock") GlassDock = false;   // 独立玻璃坞已并入灵动岛，旧配置强制关闭
                     else if (k == "dockV2Seen") DockV2Seen = p[1].Trim() == "1";
                     else if (k == "dockActive") { int v; if (int.TryParse(p[1].Trim(), out v)) DockActive = v; }
                     else if (k == "dockKey") DockActiveKey = p[1].Trim();
@@ -425,12 +427,19 @@ namespace DesktopGrids
                     else if (k == "csHotkeyToggle") CsHotkeyToggle = p[1].Trim();
                     else if (k == "csOnboarded") CsOnboarded = p[1].Trim() != "0";
                     else if (k == "islandEnabled") IslandEnabled = p[1].Trim() == "1";
-                    else if (k == "islandPalette") IslandPalette = p[1].Trim();
+                    else if (k == "islandPalette")
+                    {
+                        string pv = p[1].Trim();
+                        if (global::IslandPalette.IsValid(pv)) IslandPalette = pv;   // 旧值 smoked 等自动失效，回落默认 obsidian
+                    }
                     else if (k == "islandAnchor") { string a = p[1].Trim(); if (a == "tc" || a == "tl" || a == "tr" || a == "bc") IslandAnchor = a; }
                     else if (k == "islandScale") { int sv; if (int.TryParse(p[1].Trim(), out sv) && (sv == 80 || sv == 100 || sv == 140)) IslandScale = sv; }
                     else if (k == "islandPinned") IslandPinned = p[1].Trim() == "1";
-                    else if (k == "islandPages") IslandPages = p[1].Trim();
-                    else if (k == "islandStrip") IslandStrip = p[1].Trim();
+                    else if (k == "islandBadgeMode") { string bv = p[1].Trim(); if (bv == "dot" || bv == "num") IslandBadgeMode = bv; }
+                    else if (k == "islandMsgSources") IslandMsgSources = p[1].Trim();
+                    else if (k == "islandTagRows") IslandTagRows = p[1].Trim();
+                    else if (k == "islandActiveTag") IslandActiveTag = p[1].Trim();
+                    // islandPages / islandStrip 为旧版三页与常驻栏配置，已废弃不再读取
                     else if (k == "csAvatarFlash") CsAvatarFlash = p[1].Trim() != "0";
                     else if (k == "csShakeFx") CsShakeFx = p[1].Trim() != "0";
                     else if (k == "csGroupAutoInvite") CsGroupAutoInvite = p[1].Trim() != "0";
@@ -487,7 +496,8 @@ namespace DesktopGrids
             }
             catch { }
             // 旧版本把玻璃坞默认关掉，导致灵动岛改造看不到；升级后首次启动自动打开一次，之后完全尊重用户开关。
-            if (!DockV2Seen) { DockV2Seen = true; GlassDock = true; }
+            if (!DockV2Seen) { DockV2Seen = true; GlassDock = false; }
+            if (!global::IslandPalette.IsValid(IslandPalette)) IslandPalette = "obsidian";
             // 旧配置的该键为空串时补上默认快捷短语
             if (CsAutoAway && CsStatus != "away") CsAutoAway = false;
             if (string.IsNullOrEmpty(CsCustomPhrases)) CsCustomPhrases = "我在开会;我在忙;请稍等";
@@ -602,8 +612,10 @@ namespace DesktopGrids
                 "islandAnchor=" + IslandAnchor + Environment.NewLine +
                 "islandScale=" + IslandScale + Environment.NewLine +
                 "islandPinned=" + (IslandPinned ? "1" : "0") + Environment.NewLine +
-                "islandPages=" + IslandPages + Environment.NewLine +
-                "islandStrip=" + IslandStrip + Environment.NewLine +
+                "islandBadgeMode=" + IslandBadgeMode + Environment.NewLine +
+                "islandMsgSources=" + IslandMsgSources + Environment.NewLine +
+                "islandTagRows=" + IslandTagRows + Environment.NewLine +
+                "islandActiveTag=" + IslandActiveTag + Environment.NewLine +
                 "csAvatarFlash=" + (CsAvatarFlash ? "1" : "0") + Environment.NewLine +
                 "csShakeFx=" + (CsShakeFx ? "1" : "0") + Environment.NewLine +
                 "csGroupAutoInvite=" + (CsGroupAutoInvite ? "1" : "0") + Environment.NewLine +
@@ -5241,9 +5253,9 @@ namespace DesktopGrids
             { "desktopShortcut", "创建桌面快捷方式", "Create desktop shortcut" },
             { "wallWidget",     "显示壁纸挂件", "Show wallpaper widget" },
             { "islandWidget",   "显示灵动岛", "Show dynamic island" },
-            { "islandPaletteTitle", "灵动岛强调色", "Island accent color" },
+            { "islandPaletteTitle", "灵动岛配色", "Island palette" },
             { "islandPalette_smoked", "烟熏玻璃 · 金", "Smoked glass · Gold" },
-            { "islandPalette_obsidian", "经典黑曜（暖橙）", "Obsidian (amber)" },
+            { "islandPalette_obsidian", "曜石黑 · 暖橙", "Obsidian (amber)" },
             { "islandPalette_pearl", "珍珠白", "Pearl white" },
             { "islandPalette_sakura", "樱花粉", "Sakura pink" },
             { "islandPalette_mint", "薄荷绿", "Mint green" },
@@ -5269,6 +5281,40 @@ namespace DesktopGrids
             { "islandScaleTitle", "大小", "Size" },
             { "islandPinTitle", "保持展开（图钉）", "Keep expanded (pin)" },
             { "islandResetPos", "回到顶部居中", "Reset to top center" },
+            { "islandResetMain", "重置到主屏", "Reset to main screen" },
+            { "islandClose", "关闭灵动岛", "Close island" },
+            { "islandIslandCard", "灵动岛", "Dynamic island" },
+            { "islandBadgeTitle", "消息角标样式", "Message badge style" },
+            { "islandBadge_num", "数字（1–9，>9 显 9+）", "Number (1–9, 9+)" },
+            { "islandBadge_dot", "圆点", "Dot" },
+            { "islandMsgSourcesTitle", "消息来源", "Message sources" },
+            { "islandSrc_todo", "待办（活动 + 喝水）", "Todo (activity + water)" },
+            { "islandSrc_wechat", "微信", "WeChat" },
+            { "islandSrc_ding", "钉钉", "DingTalk" },
+            { "islandSrc_feishu", "飞书", "Feishu" },
+            { "islandSrc_qq", "QQ", "QQ" },
+            { "islandSrc_chuanshu", "格格传书", "GeGe Chat" },
+            { "islandTagDesk", "桌面", "Desktop" },
+            { "islandTagAdd", "＋ 标签", "+ Tag" },
+            { "islandTagNew", "新建标签", "New tag" },
+            { "islandTagRename", "重命名标签", "Rename tag" },
+            { "islandTagName", "标签名称", "Tag name" },
+            { "islandTagUp", "上移", "Move up" },
+            { "islandTagDown", "下移", "Move down" },
+            { "islandTagDelete", "删除标签", "Delete tag" },
+            { "islandTagDeleteConfirm", "删除标签「{0}」？\n其中的文件会移回桌面。", "Delete tag \"{0}\"?\nIts files will be moved back to the desktop." },
+            { "islandTagShowInExplorer", "在资源管理器中显示", "Show in Explorer" },
+            { "islandItemOpen", "打开", "Open" },
+            { "islandItemLocate", "打开所在位置", "Open file location" },
+            { "islandItemRemove", "从标签移除", "Remove from tag" },
+            { "islandRowOne", "一排", "1 row" },
+            { "islandRowTwo", "两排", "2 rows" },
+            { "islandMenuMsgTitle", "消息与组件来源", "Messages & widgets" },
+            { "islandMenuOpen", "打开", "Open" },
+            { "trayIsland", "灵动岛", "Dynamic island" },
+            { "trayOrganize", "整理", "Organize" },
+            { "trayLayout", "布局", "Layout" },
+            { "trayTools", "小工具", "Tools" },
             { "wallWidgetPos",  "壁纸挂件位置", "Wallpaper widget position" },
             { "wallWidgetReset", "复位到右上角", "Reset to top-right" },
             { "remindSection",  "活动 / 喝水提醒", "Activity & water reminders" },
@@ -13410,7 +13456,9 @@ void DrawSearchBox(Graphics g)
         // 以好友面板是否打开为准：服务常驻运行，不能拿 IsRunning() 判断，否则面板没开也显示“退出”
         string CsToggleText() { return ChuanShu.IsPanelOpen() ? I18n.T("exit") : I18n.T("open"); }
 
-        void BuildTray()
+// 托盘（07-B 精简版）：一级 7 项不变；「格格桌面▸」→「灵动岛▸」，删新建方格/文件栏/显示隐藏方格/玻璃坞/修复屏幕外/
+        // 音乐·活动·天气旧入口/极磁完成后动作/传书提示音·头像闪动·上线提醒；整理·布局·小工具并入灵动岛▸ 子菜单
+        public void BuildTray()
         {
             // 先释放旧托盘图标与菜单，避免重复切换语言/主题后托盘出现多个图标
             if (tray != null)
@@ -13423,12 +13471,9 @@ void DrawSearchBox(Graphics g)
             ContextMenuStrip m = new ContextMenuStrip();
             Ui.StyleMenu(m);
 
-            // 格格传书只保留一个顶级入口，其余全部收进二级菜单，保持托盘整洁。
-            // 偏好面板未启用传书（AppData.CsEnabled=false）时，整个入口隐藏。
+            // ---- 1. 格格传书 ▸ ----
             csRoot = new ToolStripMenuItem(I18n.T("pageChuanshu"), Ui.MenuIcon("chat"));
             csRoot.Visible = AppData.CsEnabled;
-
-            // 状态项与下方重复的表头已去掉；“在线”与面板叫法统一，Q我吧不再单列。
             string[] sKeys = { "online", "away", "busy", "dnd", "invisible", "offline" };
             ToolStripMenuItem[] sItems = new ToolStripMenuItem[sKeys.Length];
             for (int si = 0; si < sKeys.Length; si++)
@@ -13441,8 +13486,6 @@ void DrawSearchBox(Graphics g)
                 csRoot.DropDownItems.Add(it);
             }
             csRoot.DropDownItems.Add(new ToolStripSeparator());
-
-            // 打开/退出合并为一个开关：好友面板没打开时显示“打开”，打开后显示“退出”。
             miCsToggle = new ToolStripMenuItem(CsToggleText(), Ui.MenuIcon("chat"), delegate
             {
                 if (ChuanShu.IsPanelOpen()) ChuanShu.ExitCs();
@@ -13450,160 +13493,20 @@ void DrawSearchBox(Graphics g)
                 miCsToggle.Text = CsToggleText();
             });
             csRoot.DropDownItems.Add(miCsToggle);
-            ToolStripMenuItem tools = new ToolStripMenuItem(I18n.T("csTools"), Ui.MenuIcon("mini"));
-            tools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csScreenshot"), Ui.MenuIcon("mini"), delegate { ChuanShu.QuickCapture(); }));
-            tools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csFlashFile"), Ui.MenuIcon("chat"), delegate { ChuanShu.QuickFlash(); }));
-            tools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csWebInbox"), Ui.MenuIcon("mini"), delegate { ChuanShu.OpenWebInbox(); }));
-            csRoot.DropDownItems.Add(tools);
-            csRoot.DropDownItems.Add(new ToolStripSeparator());
-
-            miSound = new ToolStripMenuItem(AppData.CsSound ? I18n.T("csSoundOff") : I18n.T("csSoundOn"), Ui.MenuIcon(AppData.CsSound ? "sound" : "mute"));
-            miSound.Checked = !AppData.CsSound;
-            miSound.Click += delegate
-            {
-                AppData.CsSound = !AppData.CsSound;
-                AppData.SaveSettings();
-                miSound.Checked = !AppData.CsSound;
-                miSound.Text = AppData.CsSound ? I18n.T("csSoundOff") : I18n.T("csSoundOn");
-                miSound.Image = Ui.MenuIcon(AppData.CsSound ? "sound" : "mute");
-            };
-            csRoot.DropDownItems.Add(miSound);
-
-            miFlash = new ToolStripMenuItem(I18n.T("csFlashOff"), Ui.MenuIcon("eye"));
-            miFlash.Checked = !AppData.CsAvatarFlash;
-            miFlash.Click += delegate
-            {
-                AppData.CsAvatarFlash = !AppData.CsAvatarFlash;
-                AppData.SaveSettings();
-                miFlash.Checked = !AppData.CsAvatarFlash;
-            };
-            csRoot.DropDownItems.Add(miFlash);
-
-            // 用户上线提醒：好友由离线转在线时弹托盘气泡，勾选状态持久化到 settings.ini
-            miOnlineNotify = new ToolStripMenuItem(I18n.T("csOnlineNotify"), Ui.MenuIcon("sound"));
-            miOnlineNotify.Checked = AppData.CsOnlineNotify;
-            miOnlineNotify.Click += delegate
-            {
-                AppData.CsOnlineNotify = !AppData.CsOnlineNotify;
-                AppData.SaveSettings();
-                miOnlineNotify.Checked = AppData.CsOnlineNotify;
-                miOnlineNotify.Image = Ui.MenuIcon(AppData.CsOnlineNotify ? "sound" : "mute");
-            };
-            miOnlineNotify.Image = Ui.MenuIcon(AppData.CsOnlineNotify ? "sound" : "mute");
-            csRoot.DropDownItems.Add(miOnlineNotify);
+            ToolStripMenuItem csTools = new ToolStripMenuItem(I18n.T("csTools"), Ui.MenuIcon("mini"));
+            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csScreenshot"), Ui.MenuIcon("mini"), delegate { ChuanShu.QuickCapture(); }));
+            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csFlashFile"), Ui.MenuIcon("chat"), delegate { ChuanShu.QuickFlash(); }));
+            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csWebInbox"), Ui.MenuIcon("mini"), delegate { ChuanShu.OpenWebInbox(); }));
+            csRoot.DropDownItems.Add(csTools);
             m.Items.Add(csRoot);
 
-            // 桌面方格相关操作放在二级菜单；“锁定所有方格”也收进这里，一级只留高频公共入口。
-            ToolStripMenuItem desk = new ToolStripMenuItem(I18n.T("pageAppearance"), Ui.MenuIcon("grid"));
-            ToolStripMenuItem miNew = new ToolStripMenuItem(I18n.T("newGrid"), Ui.MenuIcon("grid"));
-            miNew.Click += delegate { NewGrid(); };
-            desk.DropDownItems.Add(miNew);
-            miFileRail = new ToolStripMenuItem(FileRailText(), Ui.MenuIcon("rail"));
-            miFileRail.ShowShortcutKeys = true;
-            miFileRail.Click += delegate { ToggleFileRail(); };
-            desk.DropDownItems.Add(miFileRail);
-            miShow = new ToolStripMenuItem(I18n.T("hideAll"), Ui.MenuIcon("eye"));
-            miShow.ShowShortcutKeys = true;
-            miShow.Click += delegate { ToggleShow(); };
-            desk.DropDownItems.Add(miShow);
-            miTidy = new ToolStripMenuItem(I18n.T("tidyDesktop"), Ui.MenuIcon("tidy"));
-            miTidy.Click += delegate { TidyDesktop(); };
-            miTidy.Visible = forms.Count == 0;
-            desk.DropDownItems.Add(miTidy);
-            miUndo = new ToolStripMenuItem(I18n.T("undoLast"), Ui.MenuIcon("undo"));
-            miUndo.ShortcutKeyDisplayString = "Ctrl+Alt+Z";
-            miUndo.Click += delegate { UndoLast(); };
-            desk.DropDownItems.Add(miUndo);
-            desk.DropDownItems.Add(new ToolStripSeparator());
-
-            miLock = new ToolStripMenuItem(I18n.T("lockAllGrids"), Ui.MenuIcon("lock"));
-            miLock.Checked = AllLocked();
-            miLock.Click += delegate
-            {
-                bool on = !AllLocked();
-                foreach (GridCfg g in AppData.Grids) g.Locked = on;
-                AppData.Save();
-                RefreshAll();
-                miLock.Checked = on;
-            };
-            desk.DropDownItems.Add(miLock);
-
-            // P0-4 恢复已隐藏方格：仅列出 Enabled=false 的方格，点击即重新显示
-            ToolStripMenuItem hiddenRoot = new ToolStripMenuItem(AppData.Lang == "en" ? "Show hidden grids" : "显示隐藏方格");
-            bool anyHidden = false;
-            foreach (GridCfg g in AppData.Grids)
-            {
-                if (g.Enabled) continue;
-                anyHidden = true;
-                GridCfg gc = g;
-                hiddenRoot.DropDownItems.Add(new ToolStripMenuItem(g.Name, null, delegate
-                {
-                    gc.Enabled = true; AppData.Save(); RestoreGrid(gc);
-                }));
-            }
-            hiddenRoot.Enabled = anyHidden;
-            desk.DropDownItems.Add(hiddenRoot);
-
-            // P2-10 布局预设：整齐 / 紧凑排列
-            ToolStripMenuItem layout = new ToolStripMenuItem(I18n.T("layoutPreset"));
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutTidy"), null, delegate { ApplyLayoutPreset(false); }));
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutCompact"), null, delegate { ApplyLayoutPreset(true); }));
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutRight"), null, delegate { ArrangeRight(true); }));
-            ToolStripMenuItem auto = new ToolStripMenuItem(I18n.T("layoutRightAuto"));
-            auto.Checked = AppData.GridRightAligned;
-            auto.Click += delegate
-            {
-                AppData.GridRightAligned = !AppData.GridRightAligned;
-                auto.Checked = AppData.GridRightAligned;
-                AppData.SaveSettings();
-                if (AppData.GridRightAligned) ArrangeRight(true);
-            };
-            layout.DropDownItems.Add(auto);
-            ToolStripMenuItem deskAlign = new ToolStripMenuItem(I18n.T("deskIconAlign"));
-            deskAlign.Checked = AppData.DeskIconAutoAlign;
-            deskAlign.Click += delegate
-            {
-                AppData.DeskIconAutoAlign = !AppData.DeskIconAutoAlign;
-                deskAlign.Checked = AppData.DeskIconAutoAlign;
-                AppData.SaveSettings();
-                if (AppData.DeskIconAutoAlign) DesktopIconAlign.Schedule(300);
-            };
-            layout.DropDownItems.Add(deskAlign);
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("deskIconAlignNow"), null, delegate
-            {
-                DesktopIconAlign.Apply();
-                if (tray != null) tray.ShowBalloonTip(1200, I18n.T("appName"), I18n.T("deskIconAligned"), ToolTipIcon.Info);
-            }));
-            ToolStripMenuItem deskRestore = new ToolStripMenuItem(I18n.T("deskIconRestore"));
-            deskRestore.Enabled = DesktopIconAlign.HasBackup;
-            deskRestore.Click += delegate
-            {
-                if (DesktopIconAlign.Restore() && tray != null)
-                    tray.ShowBalloonTip(1200, I18n.T("appName"), I18n.T("deskIconRestored"), ToolTipIcon.Info);
-                deskRestore.Enabled = DesktopIconAlign.HasBackup;
-            };
-            layout.DropDownItems.Add(deskRestore);
-            layout.DropDownItems.Add(new ToolStripSeparator());
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutExport"), null, delegate { ExportLayout(); }));
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutImport"), null, delegate { ImportLayout(); }));
-            desk.DropDownItems.Add(layout);
-            desk.DropDownItems.Add(new ToolStripSeparator());
-            desk.DropDownItems.Add(new ToolStripMenuItem(I18n.T("spaceCheck"), Ui.MenuIcon("search"), delegate { using (SpaceCheckForm f = new SpaceCheckForm()) f.ShowDialog(); }));
-
-            // 桌面小工具属于格格桌面的一部分，收进「格格桌面」二级菜单，不再占用托盘一级入口
-            ToolStripMenuItem toolsRoot = new ToolStripMenuItem(I18n.T("deskTools"), Ui.MenuIcon("mini"));
-            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shelfTitle"), Ui.MenuIcon("grid"), delegate { ToggleShelf(); }));
-            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("clipHistTitle"), Ui.MenuIcon("grid"), delegate { ShowClipHistory(); }));
-            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shotTitle"), Ui.MenuIcon("search"), delegate { TakeScreenshot(); }));
-            ToolStripMenuItem miDock = new ToolStripMenuItem(I18n.T("dockMenu"), Ui.MenuIcon("grid"));
-            miDock.Checked = AppData.GlassDock;
-            miDock.Click += delegate { GlassDock.Toggle(); };
-            toolsRoot.DropDownItems.Add(miDock);
-            miIsland = new ToolStripMenuItem(I18n.T("islandWidget"), Ui.MenuIcon("mini"));
+            // ---- 2. 灵动岛 ▸ ----
+            miIsland = new ToolStripMenuItem(I18n.T("trayIsland"), Ui.MenuIcon("mini"));
             miIsland.Checked = AppData.IslandEnabled;
-            miIsland.Click += delegate { Island.Toggle(); };
-            toolsRoot.DropDownItems.Add(miIsland);
-            miIslandPalette = new ToolStripMenuItem(I18n.T("islandPaletteTitle"), Ui.MenuIcon("mini"));
+            ToolStripMenuItem islShow = new ToolStripMenuItem(I18n.T("islandWidget"), Ui.MenuIcon("mini"), delegate { Island.Toggle(); });
+            miIsland.DropDownItems.Add(islShow);
+
+            miIslandPalette = new ToolStripMenuItem(I18n.T("islandPaletteTitle"));
             for (int ip = 0; ip < IslandPalette.Keys.Length; ip++)
             {
                 string key = IslandPalette.Keys[ip];
@@ -13613,28 +13516,110 @@ void DrawSearchBox(Graphics g)
                 pit.Click += delegate { IslandPalette.Apply(key); };
                 miIslandPalette.DropDownItems.Add(pit);
             }
-            toolsRoot.DropDownItems.Add(miIslandPalette);
-            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("trayFixScreens"), Ui.MenuIcon("grid"), delegate { FixOffscreenGrids(); }));
-            toolsRoot.DropDownItems.Add(new ToolStripSeparator());
-            miMusic = new ToolStripMenuItem(I18n.T("musicTitle"), Ui.MenuIcon("mini"), delegate { OpenMusic(); });
-            miMusic.Available = AppData.MusicEnabled;
-            toolsRoot.DropDownItems.Add(miMusic);
-            miEvents = new ToolStripMenuItem(I18n.T("eventTitle"), Ui.MenuIcon("grid"), delegate { OpenEvents(); });
-            miEvents.Available = AppData.EventsEnabled;
-            toolsRoot.DropDownItems.Add(miEvents);
+            miIsland.DropDownItems.Add(miIslandPalette);
+
+            ToolStripMenuItem msgRoot = new ToolStripMenuItem(I18n.T("islandMsgSourcesTitle"));
+            for (int si2 = 0; si2 < IslandMsgs.Order.Length; si2++)
+            {
+                string mk = IslandMsgs.Order[si2];
+                msgRoot.DropDownItems.Add(CheckMenu(I18n.T("islandSrc_" + mk), IslandMsgs.Enabled(mk), delegate { IslandMsgs.Toggle(mk); TrayApp.Current.BuildTray(); }));
+            }
+            miIsland.DropDownItems.Add(msgRoot);
+
+            ToolStripMenuItem anchorRoot = new ToolStripMenuItem(I18n.T("islandAnchorTitle"));
+            string[] aks = { "tc", "tl", "tr", "bc" };
+            for (int ai = 0; ai < aks.Length; ai++)
+            {
+                string ak = aks[ai];
+                anchorRoot.DropDownItems.Add(CheckMenu(I18n.T("islandAnchor_" + ak), AppData.IslandAnchor == ak, delegate
+                {
+                    AppData.IslandAnchor = ak; AppData.SaveSettings(); Island.Relayout();
+                }));
+            }
+            anchorRoot.DropDownItems.Add(new ToolStripSeparator());
+            anchorRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("islandResetMain"), null, delegate
+            {
+                AppData.IslandAnchor = "tc"; AppData.SaveSettings(); Island.Relayout();
+            }));
+            miIsland.DropDownItems.Add(anchorRoot);
+
+            ToolStripMenuItem scaleRoot = new ToolStripMenuItem(I18n.T("islandScaleTitle"));
+            int[] scs = { 80, 100, 140 };
+            for (int vi = 0; vi < scs.Length; vi++)
+            {
+                int vv = scs[vi];
+                scaleRoot.DropDownItems.Add(CheckMenu(vv + "%", AppData.IslandScale == vv, delegate
+                {
+                    AppData.IslandScale = vv; AppData.SaveSettings(); Island.Relayout();
+                }));
+            }
+            miIsland.DropDownItems.Add(scaleRoot);
+
+            ToolStripMenuItem pinIt = CheckMenu(I18n.T("islandPinTitle"), AppData.IslandPinned, delegate
+            {
+                AppData.IslandPinned = !AppData.IslandPinned;
+                AppData.SaveSettings();
+                if (Island.Form != null) Island.Form.SyncPin(AppData.IslandPinned);
+            });
+            miIsland.DropDownItems.Add(pinIt);
+            miIsland.DropDownItems.Add(new ToolStripSeparator());
+
+            // 打开：天气 / 音乐 / 待办（旧「今日/音乐/工具」三页取消后保留的一行直达）
+            ToolStripMenuItem openRoot = new ToolStripMenuItem(I18n.T("islandMenuOpen"));
             miWeather = new ToolStripMenuItem(I18n.T("weatherTitle"), Ui.MenuIcon("mini"), delegate { OpenWeather(); });
             miWeather.Available = AppData.WeatherEnabled;
-            toolsRoot.DropDownItems.Add(miWeather);
-            desk.DropDownItems.Add(new ToolStripSeparator());
-            desk.DropDownItems.Add(toolsRoot);
+            miMusic = new ToolStripMenuItem(I18n.T("musicTitle"), Ui.MenuIcon("mini"), delegate { OpenMusic(); });
+            miMusic.Available = AppData.MusicEnabled;
+            miEvents = new ToolStripMenuItem(I18n.T("eventTitle"), Ui.MenuIcon("grid"), delegate { OpenEvents(); });
+            miEvents.Available = AppData.EventsEnabled;
+            openRoot.DropDownItems.Add(miWeather);
+            openRoot.DropDownItems.Add(miMusic);
+            openRoot.DropDownItems.Add(miEvents);
+            miIsland.DropDownItems.Add(openRoot);
 
-            m.Items.Add(desk);
+            // 整理 ▸
+            ToolStripMenuItem orgRoot = new ToolStripMenuItem(I18n.T("trayOrganize"));
+            miTidy = new ToolStripMenuItem(I18n.T("tidyDesktop"), Ui.MenuIcon("tidy"), delegate { TidyDesktop(); });
+            orgRoot.DropDownItems.Add(miTidy);
+            miUndo = new ToolStripMenuItem(I18n.T("undoLast"), Ui.MenuIcon("undo"), delegate { UndoLast(); });
+            miUndo.ShortcutKeyDisplayString = "Ctrl+Alt+Z";
+            orgRoot.DropDownItems.Add(miUndo);
+            miLock = new ToolStripMenuItem(I18n.T("lockAllGrids"), Ui.MenuIcon("lock"));
+            miLock.Checked = AllLocked();
+            miLock.Click += delegate
+            {
+                bool on = !AllLocked();
+                foreach (GridCfg g in AppData.Grids) g.Locked = on;
+                AppData.Save();
+                miLock.Checked = on;
+                Island.RefreshTags();
+            };
+            orgRoot.DropDownItems.Add(miLock);
+            orgRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("spaceCheck"), Ui.MenuIcon("search"), delegate { using (SpaceCheckForm f = new SpaceCheckForm()) f.ShowDialog(); }));
+            miIsland.DropDownItems.Add(orgRoot);
 
-            // 格格极磁：托盘一级菜单常驻入口，点标题也能直接打开面板；关闭模块时整个入口隐藏
+            // 布局 ▸
+            ToolStripMenuItem layout = new ToolStripMenuItem(I18n.T("trayLayout"));
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutTidy"), null, delegate { ApplyLayoutPreset(false); }));
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutCompact"), null, delegate { ApplyLayoutPreset(true); }));
+            layout.DropDownItems.Add(new ToolStripSeparator());
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutExport"), null, delegate { ExportLayout(); }));
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutImport"), null, delegate { ImportLayout(); }));
+            miIsland.DropDownItems.Add(layout);
+
+            // 小工具 ▸
+            ToolStripMenuItem toolsRoot = new ToolStripMenuItem(I18n.T("trayTools"));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shelfTitle"), Ui.MenuIcon("grid"), delegate { ToggleShelf(); }));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("clipHistTitle"), Ui.MenuIcon("grid"), delegate { ShowClipHistory(); }));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shotTitle"), Ui.MenuIcon("search"), delegate { TakeScreenshot(); }));
+            miIsland.DropDownItems.Add(toolsRoot);
+
+            m.Items.Add(miIsland);
+
+            // ---- 3. 格格极磁 ▸（完成后动作 7 项已移入偏好设置 → 极磁）----
             dmRoot = new ToolStripMenuItem(I18n.T("pageDownload"), Ui.MenuIcon("down"));
             dmRoot.Visible = AppData.DmEnabled;
             dmRoot.Click += delegate { DmForm.Open(); };
-            // 托盘进度面板：打开菜单时刷新，显示进行中任务数与速度；点条目打开面板
             miDmProgress = new ToolStripMenuItem(I18n.T("dmNoTask"), Ui.MenuIcon("down"), delegate { DmForm.Open(); });
             dmRoot.DropDownItems.Add(miDmProgress);
             dmRoot.DropDownItems.Add(new ToolStripSeparator());
@@ -13642,48 +13627,21 @@ void DrawSearchBox(Graphics g)
             dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmAddLink"), Ui.MenuIcon("grid"), delegate { DmForm.Open(); }));
             dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmAddFromClip"), Ui.MenuIcon("down"), delegate { AddDmFromClipboard(); }));
             dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmQrTitle"), Ui.MenuIcon("grid"), delegate { using (DmQrForm f = new DmQrForm()) f.ShowDialog(); }));
-            ToolStripMenuItem dmDone = new ToolStripMenuItem(I18n.T("dmDoneMenu"), Ui.MenuIcon("gear"));
-            dmRoot.DropDownItems.Add(dmDone);
-            miDmDoneNotify = new ToolStripMenuItem(I18n.T("dmDoneNotify"));
-            miDmDoneNotify.CheckOnClick = true;
-            miDmDoneNotify.CheckedChanged += delegate { if (DmData.DoneNotify == miDmDoneNotify.Checked) return; DmData.DoneNotify = miDmDoneNotify.Checked; DmData.Save(); };
-            dmDone.DropDownItems.Add(miDmDoneNotify);
-            miDmDoneOpen = new ToolStripMenuItem(I18n.T("dmDoneOpen"));
-            miDmDoneOpen.CheckOnClick = true;
-            miDmDoneOpen.CheckedChanged += delegate { if (DmData.DoneOpen == miDmDoneOpen.Checked) return; DmData.DoneOpen = miDmDoneOpen.Checked; DmData.Save(); };
-            dmDone.DropDownItems.Add(miDmDoneOpen);
-            miDmDoneSha = new ToolStripMenuItem(I18n.T("dmDoneSha"));
-            miDmDoneSha.CheckOnClick = true;
-            miDmDoneSha.CheckedChanged += delegate { if (DmData.DoneSha256 == miDmDoneSha.Checked) return; DmData.DoneSha256 = miDmDoneSha.Checked; DmData.Save(); };
-            dmDone.DropDownItems.Add(miDmDoneSha);
-            miDmDonePower = new ToolStripMenuItem(I18n.T("dmDonePower"));
-            miDmDonePower.CheckOnClick = true;
-            miDmDonePower.CheckedChanged += delegate { if (DmData.DonePowerOff == miDmDonePower.Checked) return; DmData.DonePowerOff = miDmDonePower.Checked; DmData.Save(); };
-            dmDone.DropDownItems.Add(miDmDonePower);
-            dmDone.DropDownItems.Add(new ToolStripSeparator());
-            miDmDoneSend = new ToolStripMenuItem(I18n.T("dmDoneAutoSend"), null, delegate { PickAutoSendFriend(); });
-            dmDone.DropDownItems.Add(miDmDoneSend);
-            dmDone.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmDoneAutoSendOff"), null, delegate { DmData.AutoSendCsUid = ""; DmData.Save(); RefreshAutoSendText(); }));
-            miDmDoneKeepAwake = new ToolStripMenuItem(I18n.T("dmDoneKeepAwake"));
-            miDmDoneKeepAwake.CheckOnClick = true;
-            miDmDoneKeepAwake.CheckedChanged += delegate { if (DmData.AvoidSleep == miDmDoneKeepAwake.Checked) return; DmData.AvoidSleep = miDmDoneKeepAwake.Checked; DmData.Save(); };
-            dmDone.DropDownItems.Add(miDmDoneKeepAwake);
             dmRoot.DropDownItems.Add(new ToolStripSeparator());
             dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmResumeAll"), Ui.MenuIcon("mini"), delegate { DmEngine.ResumeAll(); }));
             dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmStopAll"), Ui.MenuIcon("eye"), delegate { DmEngine.StopAll(); }));
             dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmRetryFailed"), Ui.MenuIcon("mini"), delegate { DmEngine.RetryFailed(); }));
             m.Items.Add(dmRoot);
 
-            // 格格宝盒：常用在线工具/开发者站点快捷入口（默认浏览器打开）；关闭后整项隐藏
+            // ---- 4. 格格宝盒 ----
             miBox = new ToolStripMenuItem(I18n.T("pageBox"), Ui.MenuIcon("grid"), delegate { OpenBox(); });
             miBox.Available = AppData.BoxEnabled;
             miBox.Visible = AppData.BoxEnabled;
             m.Items.Add(miBox);
 
-            // 格格搜索、偏好设置属于公共功能，放在托盘一级菜单。
+            // ---- 5-7. 搜索 / 偏好设置 / 退出 ----
             m.Items.Add(new ToolStripMenuItem(I18n.T("searchFile"), Ui.MenuIcon("search"), delegate { Search(); }));
             m.Items.Add(new ToolStripMenuItem(I18n.T("settings"), Ui.MenuIcon("gear"), delegate { OpenSettings(); }));
-
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(new ToolStripMenuItem(I18n.T("exit"), Ui.MenuIcon("exit"), delegate { ExitApp(); }));
 
@@ -13698,48 +13656,68 @@ void DrawSearchBox(Graphics g)
                 if (dmRoot != null) dmRoot.Visible = AppData.DmEnabled;
                 if (miBox != null) { miBox.Available = AppData.BoxEnabled; miBox.Visible = AppData.BoxEnabled; }
                 RefreshTrayDmProgress();
-                RefreshDmDoneMenu();
                 CsShellMenu.Sync(AppData.CsEnabled && ChuanShu.IsPanelOpen());   // 兜底：右键菜单与面板开关保持一致
-                miTidy.Visible = forms.Count == 0;
                 if (miUndo != null) miUndo.Enabled = FileUndo.CanUndo;
                 for (int si = 0; si < sKeys.Length; si++) sItems[si].Checked = AppData.CsStatus == sKeys[si];
                 miCsToggle.Text = CsToggleText();
-                miSound.Checked = !AppData.CsSound;
-                miSound.Text = AppData.CsSound ? I18n.T("csSoundOff") : I18n.T("csSoundOn");
-                miSound.Image = Ui.MenuIcon(AppData.CsSound ? "sound" : "mute");
-                miFlash.Checked = !AppData.CsAvatarFlash;
-                if (miOnlineNotify != null)
+                miIsland.Checked = AppData.IslandEnabled;
+                islShow.Checked = AppData.IslandEnabled;
+                pinIt.Checked = AppData.IslandPinned;
+                RefreshIslandPaletteMenu();
+                foreach (ToolStripItem ti in anchorRoot.DropDownItems)
                 {
-                    miOnlineNotify.Checked = AppData.CsOnlineNotify;
-                    miOnlineNotify.Image = Ui.MenuIcon(AppData.CsOnlineNotify ? "sound" : "mute");
+                    ToolStripMenuItem mi = ti as ToolStripMenuItem;
+                    if (mi != null && mi.Tag != null) mi.Checked = (string)mi.Tag == AppData.IslandAnchor;
+                }
+                foreach (ToolStripItem ti in scaleRoot.DropDownItems)
+                {
+                    ToolStripMenuItem mi = ti as ToolStripMenuItem;
+                    if (mi != null && mi.Tag != null) mi.Checked = (string)mi.Tag == AppData.IslandScale.ToString();
+                }
+                for (int qi = 0; qi < msgRoot.DropDownItems.Count && qi < IslandMsgs.Order.Length; qi++)
+                {
+                    ToolStripMenuItem mi = msgRoot.DropDownItems[qi] as ToolStripMenuItem;
+                    if (mi != null) mi.Checked = IslandMsgs.Enabled(IslandMsgs.Order[qi]);
                 }
                 miLock.Checked = AllLocked();
-                LayeredGrid ff = FindFileGrid();
-                miFileRail.ShortcutKeyDisplayString = (ff != null && ff.IsRailHidden) ? I18n.T("railCollapsed") : I18n.T("railExpanded");
-                miShow.ShortcutKeyDisplayString = AppData.Hidden ? I18n.T("gridHidden") : I18n.T("gridShown");
             };
+            // 给锚点/缩放项打 Tag，供 Opening 回显勾选
+            string[] akeys = { "tc", "tl", "tr", "bc" };
+            for (int ai = 0; ai < akeys.Length && ai < anchorRoot.DropDownItems.Count; ai++)
+            {
+                ToolStripMenuItem mi = anchorRoot.DropDownItems[ai] as ToolStripMenuItem;
+                if (mi != null) mi.Tag = akeys[ai];
+            }
+            int[] svals = { 80, 100, 140 };
+            for (int vi = 0; vi < svals.Length && vi < scaleRoot.DropDownItems.Count; vi++)
+            {
+                ToolStripMenuItem mi = scaleRoot.DropDownItems[vi] as ToolStripMenuItem;
+                if (mi != null) mi.Tag = svals[vi].ToString();
+            }
             tray.Visible = true;
             tray.DoubleClick += delegate { ChuanShu.Open(); };
             try { if (AppData.EventsEnabled) Reminders.Start(); } catch { }
         }
 
+        ToolStripMenuItem CheckMenu(string text, bool on, EventHandler click)
+        {
+            ToolStripMenuItem it = new ToolStripMenuItem(text);
+            it.Checked = on;
+            if (click != null) it.Click += click;
+            return it;
+        }
+
+        // 桌面方格已并入灵动岛展开态：不再创建任何独立 LayeredGrid 窗口。
+        // 保留 LayeredGrid 类（类型引用/布局规划仍在用），这里把桌面成员按 order.txt 收回方格目录并启动监视器。
         void BuildGrids()
         {
-            foreach (GridCfg g in AppData.Grids)
-            {
-                if (!g.Enabled) continue;   // P0-4 禁用的方格不创建窗口（配置保留，可随时恢复）
-                LayeredGrid f = new LayeredGrid(g);
-                forms[g] = f;
-                f.Show();
-                AppData.Log("建格 " + g.Name + " kind=" + g.Kind + " rect=" + f.Bounds.ToString());
-                if (host != IntPtr.Zero)
-                    Native.SetWindowPos(f.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
-            }
+            try { IslandGrids.CollectOnStart(); } catch (Exception ex) { AppData.Log("收回方格成员失败：" + ex.Message); }
             StartZWatch();
             StartForegroundWatch();
             StartHoverWatch();
             StartWallWatch();
-            DesktopIconAlign.Schedule(1600);   // 桌面图标层就绪后自动对齐一次，避开方格
+            DesktopIconAlign.Schedule(1600);
+            Island.RefreshTags();
         }
 
         // 轮询壁纸路径：换壁纸后系统广播有时收不到，这里兜底刷新格子底图
@@ -14210,6 +14188,7 @@ void DrawSearchBox(Graphics g)
                     if (f == null || f.IsDisposed) continue;
                     f.ReleaseToDesktop();
                 }
+                IslandGrids.ReleaseOnExit();   // 无窗口版：把各标签方格里的文件移回桌面
                 AppData.RestoreDesktopFolders();
             }
             catch (Exception ex) { AppData.Log("退出释放异常: " + ex); }
@@ -16927,9 +16906,9 @@ void DrawSearchBox(Graphics g)
             sidebar.BackColor = Theme.BarBg;
             Controls.Add(sidebar);
 
-            string[] titles = { I18n.T("pageGeneral"), I18n.T("pageAppearance"), I18n.T("pageChuanshu"), I18n.T("pageBox"), I18n.T("pageDownload"), I18n.T("pageAbout") };
-            string[] keys = { "general", "appearance", "chuanshu", "box", "download", "about" };
-            nav = new Button[6];
+            string[] titles = { I18n.T("pageGeneral"), I18n.T("pageAppearance"), I18n.T("pageChuanshu"), I18n.T("pageDownload"), I18n.T("pageAbout") };
+            string[] keys = { "general", "appearance", "chuanshu", "download", "about" };
+            nav = new Button[5];
             for (int i = 0; i < nav.Length; i++)
             {
                 Button b = new Button();
@@ -16980,11 +16959,10 @@ void DrawSearchBox(Graphics g)
             if (p == "general") BuildGeneral();
             else if (p == "appearance") BuildAppearance();
             else if (p == "chuanshu") BuildChuanshu();
-            else if (p == "box") BuildBox();
-            else if (p == "download") BuildDownload();
+                        else if (p == "download") BuildDownload();
             else BuildAbout();
-            string[] navKeys = { "general", "appearance", "chuanshu", "box", "download", "about" };
-            string[] navTitles = { I18n.T("pageGeneral"), I18n.T("pageAppearance"), I18n.T("pageChuanshu"), I18n.T("pageBox"), I18n.T("pageDownload"), I18n.T("pageAbout") };
+            string[] navKeys = { "general", "appearance", "chuanshu", "download", "about" };
+            string[] navTitles = { I18n.T("pageGeneral"), I18n.T("pageAppearance"), I18n.T("pageChuanshu"), I18n.T("pageDownload"), I18n.T("pageAbout") };
             for (int i = 0; i < nav.Length; i++)
                 nav[i].Text = "  " + navTitles[i];
             Text = I18n.T("settings");
@@ -17504,29 +17482,21 @@ void DrawSearchBox(Graphics g)
             }
 
             Panel cBg = DialogBgCard(c4.Top + c4.Height + Dpi.S(18));
-            // 增强配置（位置记忆/阴影/时钟/天气/自愈/圆角/快捷键/更新源/联动规则）低频专业，收进「高级 ▸」
+            // 增强配置（时钟/天气/快捷键/更新源）低频专业，收进「高级 ▸」
             int enhTop = AdvSection(cBg.Top + cBg.Height + Dpi.S(16), "general.adv",
                 en0 ? "Advanced settings" : "高级设置",
-                en0 ? "position · shadow · clock · weather · self-heal · radius · hotkeys · update · rules"
-                    : "位置记忆 · 阴影 · 时钟 · 天气 · 自愈 · 圆角 · 快捷键 · 更新源 · 联动规则");
+                en0 ? "clock · weather · hotkeys · update source"
+                    : "时钟 · 天气 · 快捷键 · 更新源");
             if (AdvOn("general.adv")) BuildEnhance(enhTop);
         }
 
         // ---- 借鉴轻语桌面的增强配置（外观细节 / 组件 / 自愈 / 快捷键 / 规则 / 更新源）----
         void BuildEnhance(int top)
         {
-            Panel c = Card(top, Dpi.S(560));
+            Panel c = Card(top, Dpi.S(360));
             CardLabel(c, I18n.T("appearanceEx"), 22, 16);
 
             int cy = 46;
-            // 窗口位置记忆
-            CheckBox cbPos = EnhCheck(c, I18n.T("rememberPos"), AppData.RememberWindowPos, 22, cy);
-            cbPos.CheckedChanged += delegate { AppData.RememberWindowPos = cbPos.Checked; Save(); };
-            cy += 30;
-            // 卡片阴影
-            CheckBox cbShadow = EnhCheck(c, I18n.T("cardShadow"), AppData.CardShadow, 22, cy);
-            cbShadow.CheckedChanged += delegate { AppData.CardShadow = cbShadow.Checked; Save(); TrayApp.Current.RefreshAll(); };
-            cy += 30;
             // 时间/农历组件
             CheckBox cbClock = EnhCheck(c, I18n.T("showClock"), AppData.ShowClock, 22, cy);
             cbClock.CheckedChanged += delegate { AppData.ShowClock = cbClock.Checked; Save(); TrayApp.Current.RefreshWidgetIcon(); };
@@ -17535,23 +17505,6 @@ void DrawSearchBox(Graphics g)
             CheckBox cbWeather = EnhCheck(c, I18n.T("showWeather"), AppData.ShowWeather, 22, cy);
             cbWeather.CheckedChanged += delegate { AppData.ShowWeather = cbWeather.Checked; Save(); TrayApp.Current.RefreshWidgetIcon(); };
             cy += 30;
-            // 自愈
-            CheckBox cbHeal = EnhCheck(c, I18n.T("selfHeal"), AppData.SelfHeal, 22, cy);
-            cbHeal.CheckedChanged += delegate { AppData.SelfHeal = cbHeal.Checked; Save(); };
-            Label healTip = new Label(); healTip.Text = I18n.T("selfHealTip"); healTip.ForeColor = Theme.Hint;
-            healTip.Location = new Point(Dpi.S(40), Dpi.S(cy + 22)); healTip.Size = new Size(c.Width - Dpi.S(60), Dpi.S(22));
-            c.Controls.Add(healTip); cy += 58;
-
-            // 卡片圆角
-            CardLabel(c, I18n.T("cardRadius"), 22, cy);
-            Label rlab = new Label(); rlab.Text = AppData.CardRadius.ToString(); rlab.ForeColor = Theme.Hint;
-            rlab.Location = new Point(c.Width - Dpi.S(60), Dpi.S(cy)); rlab.Size = new Size(Dpi.S(40), Dpi.S(24)); rlab.TextAlign = ContentAlignment.MiddleRight;
-            c.Controls.Add(rlab);
-            TrackBar rt = new TrackBar(); rt.Minimum = 4; rt.Maximum = 28; rt.Value = AppData.CardRadius;
-            rt.SetBounds(Dpi.S(18), Dpi.S(cy + 22), c.Width - Dpi.S(36), Dpi.S(34));
-            rt.ValueChanged += delegate { AppData.CardRadius = rt.Value; rlab.Text = rt.Value.ToString(); Save(); TrayApp.Current.RefreshAll(); };
-            c.Controls.Add(rt); cy += 66;
-
             // 快捷键
             CardLabel(c, I18n.T("hotkeyCustom"), 22, cy);
             TextBox hkNew = EnhText(c, AppData.HotkeyNew, 22, cy + 24, Dpi.S(180));
@@ -17568,18 +17521,6 @@ void DrawSearchBox(Graphics g)
             urlBox.Leave += delegate { AppData.UpdateUrl = urlBox.Text.Trim(); Save(); };
             cy += 58;
 
-            // 条件联动规则
-            CardLabel(c, I18n.T("rulesEngine"), 22, cy);
-            TextBox rulesBox = EnhText(c, AppData.Rules, 22, cy + 24, c.Width - Dpi.S(44));
-            rulesBox.Leave += delegate
-            {
-                AppData.Rules = rulesBox.Text.Trim();
-                RulesEngine.Reload();
-                Save();
-            };
-            Label rTip = new Label(); rTip.Text = I18n.T("rulesTip"); rTip.ForeColor = Theme.Hint;
-            rTip.Location = new Point(Dpi.S(22), Dpi.S(cy + 52)); rTip.Width = c.Width - Dpi.S(44); rTip.Height = Dpi.S(30);
-            c.Controls.Add(rTip);
         }
 
         CheckBox EnhCheck(Panel p, string text, bool on, int x, int y)
@@ -17686,217 +17627,222 @@ void DrawSearchBox(Graphics g)
             return c4;
         }
 
+// 外观页（07-A 瘦身后）：灵动岛（配色/位置/缩放/图钉/消息来源/角标样式） + 消息与组件来源 + 组件外观
+        // 已移除：方格统一尺寸、皮肤/自定义背景/填充、液态玻璃 5 项、独立玻璃坞开关、高级（标题常显/自动字色/磁吸对齐）
         void BuildAppearance()
         {
+            bool en = AppData.Lang == "en";
             int y = Dpi.S(20);
             Title(I18n.T("pageAppearance"), y);
 
-            Panel c1 = Card(y + Dpi.S(28), Dpi.S(120));
-            CardLabel(c1, I18n.T("gridLookTitle"), 22, 18);
+            // ---- 卡片 1：灵动岛 ----
+            int c1h = Dpi.S(578);
+            Panel c1 = Card(y + Dpi.S(28), c1h);
+            CardLabel(c1, I18n.T("islandIslandCard"), 22, 16);
 
-            CheckBox uniform = new CheckBox();
-            uniform.Text = I18n.T("gridUniformSize");
-            uniform.ForeColor = Theme.Text; uniform.BackColor = Color.Transparent;
-            uniform.AutoSize = true; uniform.Checked = AppData.GridUniformSize;
-            uniform.Location = new Point(Dpi.S(22), Dpi.S(52));
-            uniform.CheckedChanged += delegate { AppData.GridUniformSize = uniform.Checked; Save(); if (TrayApp.Current != null) TrayApp.Current.ArrangeRight(true); };
-            c1.Controls.Add(uniform);
-
-            Label lkHint = new Label();
-            lkHint.Text = I18n.T("gridLookHint");
-            lkHint.ForeColor = Theme.Hint; lkHint.Font = new Font("Microsoft YaHei", 8f);
-            lkHint.AutoSize = false; lkHint.SetBounds(Dpi.S(22), Dpi.S(82), c1.Width - Dpi.S(44), Dpi.S(32));
-            c1.Controls.Add(lkHint);
-
-            int top = c1.Top + c1.Height + Dpi.S(18);
-
-#if DISABLE_GRID_SKIN   // 方格皮肤选择暂不启用：代码与素材保留在仓库，安装包不再内嵌皮肤资源
-            // 皮肤缩略图直选：无 → 12 生肖 → 12 星座 → 梅兰竹菊 → 7 张水彩花卉 → 自定义（紧随方格标题颜色卡片）
-            string[] skinKeys = new string[1 + Skin.BuiltinKeys.Length + 1];
-            skinKeys[0] = "";                                   // 无
-            Array.Copy(Skin.BuiltinKeys, 0, skinKeys, 1, Skin.BuiltinKeys.Length);
-            skinKeys[skinKeys.Length - 1] = "custom";
-
-            int cols = 6, tw = Dpi.S(76), th = Dpi.S(80), tg = Dpi.S(10);
-            int skinRows = (skinKeys.Length + cols - 1) / cols;
-            // 卡片高度按实际行数计算，避免星座皮肤被截断
-            int c2h = Dpi.S(52) + skinRows * (th + Dpi.S(26)) + Dpi.S(10);
-            Panel c2 = Card(c1.Top + c1.Height + Dpi.S(18), c2h);
-            CardLabel(c2, I18n.T("skin"), 22, 20);
-
-            Label scope = new Label();
-            scope.ForeColor = Theme.Hint;
-            scope.AutoSize = false;
-            scope.TextAlign = ContentAlignment.MiddleRight;
-            scope.Location = new Point(c2.Width - Dpi.S(280), Dpi.S(20));
-            scope.Size = new Size(Dpi.S(260), Dpi.S(20));
-            scope.Text = target != null
-                ? (AppData.Lang == "en" ? "This grid only: " + target.Cfg.Name : "仅作用于当前方格：" + target.Cfg.Name)
-                : (AppData.Lang == "en" ? "Applies to all grids" : "作用于全部方格");
-            c2.Controls.Add(scope);
-
-            for (int i = 0; i < skinKeys.Length; i++)
+            // 配色 8 套（4 列 × 2 行，带双色小圆点）
+            CardLabel(c1, I18n.T("islandPaletteTitle"), 22, 52);
+            PaintEventHandler swatch = delegate(object s, PaintEventArgs pe)
             {
-                string key = skinKeys[i];
-                int col = i % cols, row = i / cols;
-                BuildSkinItem(c2, Dpi.S(22) + col * (tw + tg), Dpi.S(52) + row * (th + Dpi.S(26)), key,
-                    key == "" ? I18n.T("skinNone") : key == "custom" ? I18n.T("skinCustom") : Skin.BuiltinName(key));
-            }
-
-            int top = c2.Top + c2.Height + Dpi.S(18);
-
-            if (AppData.Skin == "custom")
-            {
-                Panel c3 = Card(top, Dpi.S(150));
-                Button pick = SegButton(c3, I18n.T("customSkin"), false, 20, 20, 120);
-                pick.Click += delegate
+                Button bb = s as Button;
+                if (bb == null) return;
+                IslandPalette.Spec sp = IslandPalette.Get((string)bb.Tag);
+                Graphics g = pe.Graphics;
+                SmoothingMode old = g.SmoothingMode;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int d = Dpi.S(13);
+                Rectangle r = new Rectangle(Dpi.S(10), (bb.Height - d) / 2, d, d);
+                using (GraphicsPath gp = new GraphicsPath())
                 {
-                    using (OpenFileDialog of = new OpenFileDialog())
-                    {
-                        of.Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp";
-                        if (of.ShowDialog() == DialogResult.OK)
-                        {
-                            try { AppData.CustomSkin = Skin.ImportCustom(of.FileName); }
-                            catch { AppData.CustomSkin = of.FileName; }
-                            AppData.Skin = "custom";
-                            Save(); Switch("appearance");
-                        }
-                    }
-                };
-                c3.Controls.Add(pick);
-                Label path = new Label();
-                path.Text = string.IsNullOrEmpty(AppData.CustomSkin) ? "" : Path.GetFileName(AppData.CustomSkin);
-                path.ForeColor = Theme.Hint;
-                path.Location = new Point(Dpi.S(150), Dpi.S(24));
-                path.Size = new Size(c3.Width - Dpi.S(170), Dpi.S(24));
-                c3.Controls.Add(path);
-                string[] fNames = { I18n.T("fillTile"), I18n.T("fillStretch") };
-                string[] fVals = { "tile", "stretch" };
-                for (int i = 0; i < 2; i++)
-                {
-                    string val = fVals[i];
-                    Button fb = SegButton(c3, fNames[i], AppData.CustomFill == val, 20 + i * 96, 66, 86);
-                    fb.Click += delegate { AppData.CustomFill = val; Save(); Switch("appearance"); };
+                    gp.AddEllipse(r);
+                    using (LinearGradientBrush lg = new LinearGradientBrush(rectangleF(r), sp.Accent, sp.Bg1, 45f)) g.FillPath(lg, gp);
+                    using (Pen pn = new Pen(Color.FromArgb(140, 255, 255, 255), 1f)) g.DrawPath(pn, gp);
                 }
-                Label hint = new Label();
-                hint.Text = I18n.T("customSkinHint");
-                hint.ForeColor = Theme.Hint;
-                hint.Location = new Point(Dpi.S(150), Dpi.S(70));
-                hint.Size = new Size(c3.Width - Dpi.S(170), Dpi.S(24));
-                c3.Controls.Add(hint);
-                top = c3.Top + c3.Height + Dpi.S(16);
+                g.SmoothingMode = old;
+            };
+            for (int i = 0; i < IslandPalette.Keys.Length; i++)
+            {
+                string key = IslandPalette.Keys[i];
+                int col = i % 4, row = i / 4;
+                Button b = SegButton(c1, "      " + IslandPalette.Name(key), AppData.IslandPalette == key,
+                    22 + col * Dpi.S(130), 78 + row * Dpi.S(40), Dpi.S(124));
+                b.Tag = key;
+                b.Paint += swatch;
+                b.Click += delegate { IslandPalette.Apply(key); Switch("appearance"); };
             }
-#endif
 
-            // 液态玻璃材质：开关 + 材质两档（细项「自动文本 / 吸附」收进底部「高级 ▸」）
-            Panel c5 = Card(top, Dpi.S(300));
-            CardLabel(c5, I18n.T("glassTitle"), 22, 16);
-            Button gOn = SegButton(c5, I18n.T("glassOn"), AppData.Glass, 22, 44, 86);
-            gOn.Click += delegate { AppData.Glass = true; Save(); Switch("appearance"); };
-            Button gOff = SegButton(c5, I18n.T("glassOff"), !AppData.Glass, 116, 44, 120);
-            gOff.Click += delegate { AppData.Glass = false; Save(); Switch("appearance"); };
+            // 停靠位置 4 选
+            CardLabel(c1, I18n.T("islandAnchorTitle"), 22, 172);
+            string[] aks = { "tc", "tl", "tr", "bc" };
+            for (int i = 0; i < aks.Length; i++)
+            {
+                string ak = aks[i];
+                Button b = SegButton(c1, I18n.T("islandAnchor_" + ak), AppData.IslandAnchor == ak, 22 + i * Dpi.S(126), 198, Dpi.S(120));
+                b.Click += delegate
+                {
+                    AppData.IslandAnchor = ak; AppData.SaveSettings(); Island.Relayout(); Switch("appearance");
+                };
+            }
 
-            // 材质两档（轻 / 标准）；玻璃圆角固定 18px，不再暴露滑条
-            CardLabel(c5, I18n.T("glassMatTitle"), 22, 92);
-            Button mClear = SegButton(c5, I18n.T("glassMatClear"), AppData.GlassMaterial == 0, 22, 120, 110);
-            mClear.Click += delegate { AppData.GlassMaterial = 0; Save(); Switch("appearance"); };
-            Button mFrost = SegButton(c5, I18n.T("glassMatFrosted"), AppData.GlassMaterial == 1, 142, 120, 110);
-            mFrost.Click += delegate { AppData.GlassMaterial = 1; Save(); Switch("appearance"); };
+            // 大小 3 档 + 图钉
+            CardLabel(c1, I18n.T("islandScaleTitle"), 22, 248);
+            int[] scs = { 80, 100, 140 };
+            for (int i = 0; i < scs.Length; i++)
+            {
+                int v = scs[i];
+                Button b = SegButton(c1, v + "%", AppData.IslandScale == v, 22 + i * Dpi.S(96), 274, Dpi.S(90));
+                b.Click += delegate { AppData.IslandScale = v; AppData.SaveSettings(); Island.Relayout(); Switch("appearance"); };
+            }
+            CheckBox pinCb = new CheckBox();
+            pinCb.Text = I18n.T("islandPinTitle");
+            pinCb.ForeColor = Theme.Text; pinCb.BackColor = Color.Transparent; pinCb.AutoSize = true;
+            pinCb.Checked = AppData.IslandPinned;
+            pinCb.Location = new Point(Dpi.S(330), Dpi.S(282));
+            pinCb.CheckedChanged += delegate
+            {
+                AppData.IslandPinned = pinCb.Checked;
+                AppData.SaveSettings();
+                if (Island.Form != null) Island.Form.SyncPin(AppData.IslandPinned);
+            };
+            c1.Controls.Add(pinCb);
 
-            Label ghint = new Label();
-            ghint.Text = I18n.T("glassHint");
-            ghint.ForeColor = Theme.Hint;
-            ghint.Font = new Font("Microsoft YaHei", 8.5f);
-            ghint.AutoSize = false;
-            ghint.SetBounds(Dpi.S(22), Dpi.S(164), c5.Width - Dpi.S(44), Dpi.S(40));
-            c5.Controls.Add(ghint);
+            // 消息来源 6 项（顺序即优先级：待办 › 微信 › 钉钉 › 飞书 › QQ › 格格传书）
+            CardLabel(c1, I18n.T("islandMsgSourcesTitle"), 22, 324);
+            Label srcHint = new Label();
+            srcHint.Text = en ? "Priority follows this order; unread > 9 shows 9+, read items drop off automatically"
+                              : "按此顺序取前几个显示；未读 >9 显示 9+，读完自动减少或消失";
+            srcHint.ForeColor = Theme.Hint;
+            srcHint.Font = new Font("Microsoft YaHei", 8f);
+            srcHint.AutoSize = true;
+            srcHint.Location = new Point(Dpi.S(130), Dpi.S(327));
+            c1.Controls.Add(srcHint);
+            for (int i = 0; i < IslandMsgs.Order.Length; i++)
+            {
+                string mk = IslandMsgs.Order[i];
+                CheckBox cb = new CheckBox();
+                cb.Text = I18n.T("islandSrc_" + mk);
+                cb.ForeColor = Theme.Text; cb.BackColor = Color.Transparent; cb.AutoSize = true;
+                cb.Checked = IslandMsgs.Enabled(mk);
+                cb.Location = new Point(Dpi.S(i % 2 == 0 ? 22 : 280), Dpi.S(354 + (i / 2) * Dpi.S(30)));
+                cb.CheckedChanged += delegate
+                {
+                    if (IslandMsgs.Enabled(mk) != cb.Checked) IslandMsgs.Toggle(mk);
+                };
+                c1.Controls.Add(cb);
+            }
 
-            // 灵动岛胶囊配色：与托盘/右键菜单共用 IslandPalette
-            CardLabel(c5, I18n.T("islandPaletteTitle"), 22, 204);
-            ComboBox islandPal = new ComboBox();
-            islandPal.DropDownStyle = ComboBoxStyle.DropDownList;
-            islandPal.FlatStyle = FlatStyle.Flat;
-            islandPal.BackColor = Theme.FieldBg; islandPal.ForeColor = Theme.Text;
-            islandPal.Font = new Font("Microsoft YaHei", 9f);
-            for (int ip = 0; ip < IslandPalette.Keys.Length; ip++) islandPal.Items.Add(IslandPalette.Name(IslandPalette.Keys[ip]));
-            int sel = Array.IndexOf(IslandPalette.Keys, AppData.IslandPalette);
-            islandPal.SelectedIndex = sel >= 0 ? sel : 0;
-            islandPal.SetBounds(Dpi.S(120), Dpi.S(204), Dpi.S(220), Dpi.S(26));
-            islandPal.SelectedIndexChanged += delegate { IslandPalette.Apply(IslandPalette.Keys[islandPal.SelectedIndex]); Switch("appearance"); };
-            c5.Controls.Add(islandPal);
+            // 角标样式：数字 / 圆点
+            CardLabel(c1, I18n.T("islandBadgeTitle"), 22, 456);
+            string[] bks = { "num", "dot" };
+            for (int i = 0; i < bks.Length; i++)
+            {
+                string bk = bks[i];
+                Button b = SegButton(c1, I18n.T("islandBadge_" + bk), AppData.IslandBadgeMode == bk, 22 + i * Dpi.S(196), 482, Dpi.S(190));
+                b.Click += delegate
+                {
+                    AppData.IslandBadgeMode = bk; AppData.SaveSettings();
+                    if (Island.Form != null) Island.Form.RefreshMsgs();
+                    Switch("appearance");
+                };
+            }
 
-            CheckBox dockOn = new CheckBox();
-            dockOn.Text = I18n.T("dockEnable");
-            dockOn.ForeColor = Theme.Text; dockOn.BackColor = Color.Transparent;
-            dockOn.AutoSize = true; dockOn.Checked = AppData.GlassDock;
-            dockOn.Location = new Point(Dpi.S(22), Dpi.S(256));
-            dockOn.CheckedChanged += delegate { GlassDock.Toggle(); Switch("appearance"); };
-            c5.Controls.Add(dockOn);
+            // ---- 卡片 2：消息与组件来源（原宝盒页并入：组件/模块开关）----
+            int top2 = c1.Top + c1.Height + Dpi.S(18);
+            Panel c2 = Card(top2, Dpi.S(150));
+            CardLabel(c2, I18n.T("islandMenuMsgTitle"), 22, 16);
 
-            // 独立组件开关：音乐播放器 / 待办提醒（关闭只隐藏托盘入口，不影响其它功能）
-            Panel c6 = Card(c5.Top + c5.Height + Dpi.S(18), Dpi.S(230));
-            CardLabel(c6, I18n.T("deskComponents"), 22, 14);
+            CheckBox evt = new CheckBox();
+            evt.Text = I18n.T("eventEnabled");
+            evt.ForeColor = Theme.Text; evt.BackColor = Color.Transparent; evt.AutoSize = true;
+            evt.Checked = AppData.EventsEnabled;
+            evt.Location = new Point(Dpi.S(22), Dpi.S(52));
+            evt.CheckedChanged += delegate
+            {
+                AppData.EventsEnabled = evt.Checked;
+                Save();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshEventEntry();
+                if (Island.Form != null) Island.Form.RefreshMsgs();
+            };
+            c2.Controls.Add(evt);
 
             CheckBox mus = new CheckBox();
             mus.Text = I18n.T("musicEnabled");
-            mus.ForeColor = Theme.Text;
-            mus.BackColor = Color.Transparent;
-            mus.AutoSize = true;
+            mus.ForeColor = Theme.Text; mus.BackColor = Color.Transparent; mus.AutoSize = true;
             mus.Checked = AppData.MusicEnabled;
-            mus.Location = new Point(Dpi.S(22), Dpi.S(44));
+            mus.Location = new Point(Dpi.S(280), Dpi.S(52));
             mus.CheckedChanged += delegate
             {
                 AppData.MusicEnabled = mus.Checked;
                 Save();
                 if (TrayApp.Current != null) TrayApp.Current.RefreshMusicEntry();
             };
-            c6.Controls.Add(mus);
-
-            CheckBox evt = new CheckBox();
-            evt.Text = I18n.T("eventEnabled");
-            evt.ForeColor = Theme.Text;
-            evt.BackColor = Color.Transparent;
-            evt.AutoSize = true;
-            evt.Checked = AppData.EventsEnabled;
-            evt.Location = new Point(Dpi.S(22), Dpi.S(72));
-            evt.CheckedChanged += delegate
-            {
-                AppData.EventsEnabled = evt.Checked;
-                Save();
-                if (TrayApp.Current != null) TrayApp.Current.RefreshEventEntry();
-            };
-            c6.Controls.Add(evt);
+            c2.Controls.Add(mus);
 
             CheckBox wx = new CheckBox();
             wx.Text = I18n.T("weatherEnabled");
             wx.ForeColor = Theme.Text; wx.BackColor = Color.Transparent; wx.AutoSize = true;
             wx.Checked = AppData.WeatherEnabled;
-            wx.Location = new Point(Dpi.S(150), Dpi.S(72));
+            wx.Location = new Point(Dpi.S(22), Dpi.S(84));
             wx.CheckedChanged += delegate
             {
                 AppData.WeatherEnabled = wx.Checked;
                 Save();
                 if (TrayApp.Current != null) TrayApp.Current.RefreshWeatherEntry();
                 ChuanShu.RefreshWidgets();
+                if (Island.Form != null) Island.Form.RefreshMsgs();
             };
-            c6.Controls.Add(wx);
+            c2.Controls.Add(wx);
 
-            Label compHint = new Label();
-            compHint.Text = I18n.T("deskCompHint");
-            compHint.ForeColor = Theme.Hint;
-            compHint.Font = new Font("Microsoft YaHei", 7.5f);
-            compHint.AutoSize = true;
-            compHint.Location = new Point(Dpi.S(240), Dpi.S(48));
-            c6.Controls.Add(compHint);
+            CheckBox boxCb = new CheckBox();
+            boxCb.Text = I18n.T("pageBox");
+            boxCb.ForeColor = Theme.Text; boxCb.BackColor = Color.Transparent; boxCb.AutoSize = true;
+            boxCb.Checked = AppData.BoxEnabled;
+            boxCb.Location = new Point(Dpi.S(280), Dpi.S(84));
+            boxCb.CheckedChanged += delegate
+            {
+                AppData.BoxEnabled = boxCb.Checked;
+                AppData.SaveSettings();
+                if (TrayApp.Current != null) TrayApp.Current.BuildTray();
+            };
+            c2.Controls.Add(boxCb);
 
-            // 组件外观：日历皮肤 / 自定义背景图（音乐组件在自身窗口内切换皮肤）
-            CardLabel(c6, I18n.T("widgetLook"), 22, 100);
+            CheckBox waterCb = new CheckBox();
+            waterCb.Text = I18n.T("remindWater");
+            waterCb.ForeColor = Theme.Text; waterCb.BackColor = Color.Transparent; waterCb.AutoSize = true;
+            waterCb.Checked = AppData.RemindWater;
+            waterCb.Location = new Point(Dpi.S(22), Dpi.S(116));
+            waterCb.CheckedChanged += delegate
+            {
+                AppData.RemindWater = waterCb.Checked;
+                AppData.SaveSettings();
+                try { ReminderEngine.Start(); } catch { }
+                if (Island.Form != null) Island.Form.RefreshMsgs();
+            };
+            c2.Controls.Add(waterCb);
+
+            CheckBox csCb = new CheckBox();
+            csCb.Text = I18n.T("islandSrc_chuanshu");
+            csCb.ForeColor = Theme.Text; csCb.BackColor = Color.Transparent; csCb.AutoSize = true;
+            csCb.Checked = AppData.CsEnabled;
+            csCb.Location = new Point(Dpi.S(280), Dpi.S(116));
+            csCb.CheckedChanged += delegate
+            {
+                AppData.CsEnabled = csCb.Checked;
+                AppData.SaveSettings();
+                if (TrayApp.Current != null) TrayApp.Current.BuildTray();
+            };
+            c2.Controls.Add(csCb);
+
+            // ---- 卡片 3：组件外观（日历皮肤 / 自定义背景 / 玻璃挂件）----
+            int top3 = c2.Top + c2.Height + Dpi.S(18);
+            Panel c3 = Card(top3, Dpi.S(164));
+            CardLabel(c3, I18n.T("widgetLook"), 22, 16);
             string[] wSkinKeys = { "vermilion", "cloud", "blue", "sand", "night" };
             string[] wSkinNames = { I18n.T("skin_vermilion"), I18n.T("widgetSkinCloud"), I18n.T("widgetSkinBlue"), I18n.T("widgetSkinSand"), I18n.T("widgetSkinNight") };
             for (int i = 0; i < wSkinKeys.Length; i++)
             {
                 string key = wSkinKeys[i];
-                Button b = SegButton(c6, wSkinNames[i], AppData.WidgetSkin == key, 22 + i * 96, 126, 88);
+                Button b = SegButton(c3, wSkinNames[i], AppData.WidgetSkin == key, 22 + i * Dpi.S(96), 44, 88);
                 b.Click += delegate
                 {
                     AppData.WidgetSkin = key;
@@ -17906,7 +17852,7 @@ void DrawSearchBox(Graphics g)
                 };
             }
             Button pickBg = Ui.ModernButton(I18n.T("widgetPickBg"), false);
-            pickBg.SetBounds(Dpi.S(22), Dpi.S(166), Dpi.S(110), Dpi.S(30));
+            pickBg.SetBounds(Dpi.S(22), Dpi.S(86), Dpi.S(110), Dpi.S(30));
             pickBg.Click += delegate
             {
                 using (OpenFileDialog d = new OpenFileDialog())
@@ -17921,10 +17867,10 @@ void DrawSearchBox(Graphics g)
                     Switch("appearance");
                 }
             };
-            c6.Controls.Add(pickBg);
+            c3.Controls.Add(pickBg);
 
             Button clearBg = Ui.ModernButton(I18n.T("widgetClearBg"), false);
-            clearBg.SetBounds(Dpi.S(140), Dpi.S(166), Dpi.S(96), Dpi.S(30));
+            clearBg.SetBounds(Dpi.S(140), Dpi.S(86), Dpi.S(96), Dpi.S(30));
             clearBg.Click += delegate
             {
                 AppData.WidgetBg = "";
@@ -17933,68 +17879,31 @@ void DrawSearchBox(Graphics g)
                 WidgetTheme.RefreshOpen();
                 Switch("appearance");
             };
-            c6.Controls.Add(clearBg);
+            c3.Controls.Add(clearBg);
 
             CheckBox glass = new CheckBox();
             glass.Text = I18n.T("widgetGlass");
-            glass.ForeColor = Theme.Text;
-            glass.AutoSize = true;
+            glass.ForeColor = Theme.Text; glass.BackColor = Color.Transparent; glass.AutoSize = true;
             glass.Checked = AppData.WidgetGlass;
-            glass.Location = new Point(Dpi.S(252), Dpi.S(172));
+            glass.Location = new Point(Dpi.S(256), Dpi.S(92));
             glass.CheckedChanged += delegate
             {
                 AppData.WidgetGlass = glass.Checked;
                 AppData.SaveSettings();
                 WidgetTheme.RefreshOpen();
             };
-            c6.Controls.Add(glass);
+            c3.Controls.Add(glass);
 
             Label lookHint = new Label();
             lookHint.Text = I18n.T("widgetLookHint");
             lookHint.ForeColor = Theme.Hint;
             lookHint.Font = new Font("Microsoft YaHei", 7.5f);
             lookHint.AutoSize = true;
-            lookHint.Location = new Point(Dpi.S(22), Dpi.S(204));
-            c6.Controls.Add(lookHint);
-
-            // 高级：标题常显 / 玻璃自动字色 / 磁吸对齐（低频细项）
-            bool apAdv = AdvOn("appearance.adv");
-            int apTop = AdvSection(c6.Top + c6.Height + Dpi.S(16), "appearance.adv",
-                AppData.Lang == "en" ? "Advanced" : "高级设置",
-                AppData.Lang == "en" ? "always-show title · auto text color · snap align"
-                                     : "标题常显 · 自动字色 · 磁吸对齐");
-            Panel apc = new Panel();
-            apc.BackColor = Theme.FieldBg;
-            apc.SetBounds(Dpi.S(24), apTop, body.Width - Dpi.S(48), Dpi.S(128));
-            apc.Paint += delegate(object s, PaintEventArgs e)
-            {
-                using (Pen p = new Pen(Theme.Border, 1)) e.Graphics.DrawRectangle(p, 0, 0, apc.Width - 1, apc.Height - 1);
-            };
-            CheckBox titleAlways = new CheckBox();
-            titleAlways.Text = I18n.T("gridTitleAlways");
-            titleAlways.ForeColor = Theme.Text; titleAlways.BackColor = Color.Transparent;
-            titleAlways.AutoSize = true; titleAlways.Checked = AppData.GridTitleAlways;
-            titleAlways.Location = new Point(Dpi.S(22), Dpi.S(20));
-            titleAlways.CheckedChanged += delegate { AppData.GridTitleAlways = titleAlways.Checked; Save(); if (TrayApp.Current != null) TrayApp.Current.RefreshAll(); };
-            apc.Controls.Add(titleAlways);
-
-            CheckBox autoText = new CheckBox();
-            autoText.Text = I18n.T("glassAutoText");
-            autoText.ForeColor = Theme.Text; autoText.BackColor = Color.Transparent;
-            autoText.AutoSize = true; autoText.Checked = AppData.GlassAutoText;
-            autoText.Location = new Point(Dpi.S(22), Dpi.S(54));
-            autoText.CheckedChanged += delegate { AppData.GlassAutoText = autoText.Checked; Save(); };
-            apc.Controls.Add(autoText);
-
-            CheckBox snap = new CheckBox();
-            snap.Text = I18n.T("glassSnap");
-            snap.ForeColor = Theme.Text; snap.BackColor = Color.Transparent;
-            snap.AutoSize = true; snap.Checked = AppData.GlassSnap;
-            snap.Location = new Point(Dpi.S(22), Dpi.S(88));
-            snap.CheckedChanged += delegate { AppData.GlassSnap = snap.Checked; Save(); };
-            apc.Controls.Add(snap);
-            if (apAdv) body.Controls.Add(apc);
+            lookHint.Location = new Point(Dpi.S(22), Dpi.S(126));
+            c3.Controls.Add(lookHint);
         }
+
+        static RectangleF rectangleF(Rectangle r) { return new RectangleF(r.X, r.Y, r.Width, r.Height); }
 
         // 背景选中态：目标为单格时读本格配置，否则读全局配置
         bool SkinSelected(string key)
@@ -18353,61 +18262,6 @@ void DrawSearchBox(Graphics g)
             wrap.Controls.Add(c);
             parent.Controls.Add(wrap);
             return c;
-        }
-
-        void BuildBox()
-        {
-            Title(I18n.T("pageBox"), Dpi.S(22));
-            int y = Dpi.S(50);
-
-            Panel c = Card(y, Dpi.S(196));
-            y += Dpi.S(196 + 24 + 8);
-
-            Label intro = new Label();
-            intro.Text = I18n.T("boxIntro");
-            intro.ForeColor = Theme.Hint;
-            intro.Font = new Font("Microsoft YaHei", 9f);
-            intro.SetBounds(Dpi.S(22), Dpi.S(18), Dpi.S(660), Dpi.S(36));
-            c.Controls.Add(intro);
-
-            CheckBox on = new CheckBox();
-            on.Text = I18n.T("boxEnable");
-            on.ForeColor = Theme.Text;
-            on.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
-            on.AutoSize = true;
-            on.Checked = AppData.BoxEnabled;
-            on.Location = new Point(Dpi.S(22), Dpi.S(64));
-            c.Controls.Add(on);
-
-            Label hint = new Label();
-            hint.Text = I18n.T("boxEnableHint");
-            hint.ForeColor = Theme.Hint;
-            hint.Font = new Font("Microsoft YaHei", 8f);
-            hint.SetBounds(Dpi.S(22), Dpi.S(94), Dpi.S(660), Dpi.S(34));
-            c.Controls.Add(hint);
-
-            Button open = Ui.ModernButton(I18n.T("boxOpenSite"), true);
-            open.SetBounds(Dpi.S(22), Dpi.S(138), Dpi.S(112), Dpi.S(32));
-            open.Click += delegate
-            {
-                if (!AppData.BoxEnabled) return;
-                if (TrayApp.Current != null) TrayApp.Current.OpenBox();
-            };
-            c.Controls.Add(open);
-
-            Label dataHint = new Label();
-            dataHint.Text = I18n.T("boxDataHint");
-            dataHint.ForeColor = Theme.Hint;
-            dataHint.Font = new Font("Microsoft YaHei", 7.5f);
-            dataHint.SetBounds(Dpi.S(148), Dpi.S(146), Dpi.S(520), Dpi.S(20));
-            c.Controls.Add(dataHint);
-
-            on.CheckedChanged += delegate
-            {
-                AppData.BoxEnabled = on.Checked;
-                Save();
-                if (TrayApp.Current != null) TrayApp.Current.RefreshBoxEntry();
-            };
         }
 
         void BuildChuanshu()
