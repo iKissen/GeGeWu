@@ -1014,7 +1014,7 @@ class IslandForm : HubForm
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
     const int ExpW = 720, ExpH = 210;
-    const int RailW = 64, RailBarW = 11, RailBarX = 8, RailDockX = 25, RailSlotW = 38;
+    const int RailW = 64, RailBarW = 11, RailBarX = 0, RailDockX = 19, RailSlotW = 38;
     const int RailTileSz = 22, RailGlyphSz = 18, RailInsetY = 12;
     const int RailViewSlots = 4;
     const int Cols = 10, IconSz = 44, ItemH = 68, RowGap = 10;
@@ -3260,29 +3260,9 @@ void ShowItemMenu(HitItem h)
         int cx = dockX + slotW / 2;
         railBarRect = Rectangle.Empty;
 
-        // 强调色竖条：上下撑满（留出圆角安全边距）
-        int barW = S(RailBarW), barH = areaH;
-        Rectangle barR = new Rectangle(r.X + S(RailBarX), areaTop, barW, barH);
-        railBarRect = barR;
-        int barRad = Math.Max(2, barW / 2);
-        // 柔和阴影
-        using (GraphicsPath sp = HubForm.RoundedPath(new Rectangle(barR.X, barR.Y + S(4), barR.Width, barR.Height), barRad))
-        using (SolidBrush sh = new SolidBrush(Color.FromArgb(light ? 30 : 46, 0, 0, 0))) g.FillPath(sh, sp);
-        using (GraphicsPath bp = HubForm.RoundedPath(barR, barRad))
-        {
-            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(barR.X, barR.Y, barR.Width, barR.Height + 1),
-                MixColor(pal.Accent, Color.White, 0.38f), MixColor(pal.Accent, Color.Black, 0.08f), 90f))
-                g.FillPath(bg, bp);
-            // 顶部高光
-            GraphicsState hs = g.Save();
-            try
-            {
-                g.SetClip(bp, CombineMode.Intersect);
-                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(barR.X, barR.Y, barR.Width, S(24) + 1), Color.FromArgb(120, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                    g.FillRectangle(hb, barR.X, barR.Y, barR.Width, S(24));
-            }
-            finally { g.Restore(hs); }
-        }
+        // 强调色竖条已与窗体左边缘融为一体（在 PaintExpanded 中按外轮廓裁切通高铺色），这里只记录矩形
+        int barW = S(RailBarW);
+        railBarRect = new Rectangle(r.X, r.Y, barW, r.Height);
 
         // 图标列：无底板、无描边、无单项方框，纯图标上下均匀撑满
         Color railRing = light ? MixColor(pal.Bg1, pal.Bg2, 0.45f) : MixColor(pal.Bg1, pal.Bg2, 0.28f);
@@ -4215,6 +4195,21 @@ void ShowItemMenu(HitItem h)
         }
 
         int left = r.X + S(RailW) + S(8), right = r.X + r.Width - S(18), top = r.Y + S(12);
+        // 左侧强调色带：与窗体左边缘融为一体，通高贴边，只保留外轮廓圆角（宽度沿用 RailBarW）
+        int bandW = S(RailBarW);
+        GraphicsState bandState = g.Save();
+        try
+        {
+            using (GraphicsPath outer = HubForm.RoundedPath(r, rad)) g.SetClip(outer, CombineMode.Intersect);
+            Rectangle bandR = new Rectangle(r.X, r.Y, bandW, r.Height);
+            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(bandR.X, bandR.Y, bandR.Width, bandR.Height + 1),
+                MixColor(pal.Accent, Color.White, 0.38f), MixColor(pal.Accent, Color.Black, 0.08f), 90f))
+                g.FillRectangle(bg, bandR);
+            using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(bandR.X, bandR.Y, bandR.Width, S(24) + 1), Color.FromArgb(120, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                g.FillRectangle(hb, bandR.X, bandR.Y, bandR.Width, S(24));
+        }
+        finally { g.Restore(bandState); }
+
         Point mp;
         try { mp = PointToClient(Cursor.Position); } catch { mp = new Point(-1, -1); }
         RailItem hoverRail = null;
