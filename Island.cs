@@ -2853,53 +2853,24 @@ void ShowItemMenu(HitItem h)
     }
 
     int PagerW() { return S(26); }
+    int PagerH() { return S(26); }
 
-    // 右侧竖列分页胶囊：上箭头 / 页码 / 下箭头；宽度与右上快速收起按钮一致
+    // 右侧竖列页码徽标：只显示页码，不带箭头（与右上快速收起按钮同宽同列，避免箭头混淆）；点击循环翻到下一页
     void DrawPager(Graphics g, Rectangle r, int curPage, int totalPages, IslandPalette.Spec pal, Point mp)
     {
         bool light = IsLightColor(pal.Bg1);
-        Color bg = light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(14, 255, 255, 255);
-        Color bd = light ? Color.FromArgb(30, pal.Text) : Color.FromArgb(22, 255, 255, 255);
+        bool hov = r.Contains(mp);
+        Color bg = hov ? pal.TileH : pal.Tile;
+        Color bd = hov ? Color.FromArgb(150, pal.Accent) : (light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(26, 255, 255, 255));
         SmoothingMode oldSm = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         try
         {
-            using (GraphicsPath gp = HubForm.RoundedPath(r, r.Width / 2))
+            using (GraphicsPath gp = HubForm.RoundedPath(r, S(9)))
             {
                 using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
                 using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, gp);
             }
-            int zoneH = Math.Max(S(20), r.Height / 3);
-            Rectangle prevR = new Rectangle(r.X, r.Y, r.Width, zoneH);
-            Rectangle nextR = new Rectangle(r.X, r.Bottom - zoneH, r.Width, zoneH);
-            Rectangle midR = new Rectangle(r.X, prevR.Bottom, r.Width, Math.Max(1, nextR.Top - prevR.Bottom));
-            bool hovPrev = prevR.Contains(mp), hovNext = nextR.Contains(mp);
-            // 上下分区细分隔线
-            using (Pen sp = new Pen(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(22, 255, 255, 255), Math.Max(1f, Sf(1f))))
-            {
-                g.DrawLine(sp, r.X + S(6), midR.Y, r.Right - S(6), midR.Y);
-                g.DrawLine(sp, r.X + S(6), midR.Bottom, r.Right - S(6), midR.Bottom);
-            }
-            // 悬停底色
-            if (hovPrev || hovNext)
-            {
-                Rectangle hr = hovPrev ? Rectangle.Inflate(prevR, -S(2), -S(2)) : Rectangle.Inflate(nextR, -S(2), -S(2));
-                using (GraphicsPath hp = HubForm.RoundedPath(hr, Math.Max(S(6), hr.Width / 2)))
-                using (SolidBrush hb = new SolidBrush(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(24, 255, 255, 255)))
-                    g.FillPath(hb, hp);
-            }
-            int cx = r.X + r.Width / 2;
-            // 上箭头（上一页）
-            int cyPrev = prevR.Y + prevR.Height / 2;
-            using (Pen p = new Pen(hovPrev ? pal.Text : pal.Sub, Math.Max(1.3f, Sf(1.6f))))
-            {
-                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
-                g.DrawLines(p, new PointF[] {
-                    new PointF(cx - Sf(4.2f), cyPrev + Sf(2.0f)),
-                    new PointF(cx, cyPrev - Sf(2.2f)),
-                    new PointF(cx + Sf(4.2f), cyPrev + Sf(2.0f)) });
-            }
-            AddHit(prevR, "pagerprev", delegate { GoPage(PageIndex() - 1); });
             // 页码（紧凑写法 1/3，两位数时自动缩小字号）
             string num = (curPage + 1) + "/" + totalPages;
             float px = 10.5f;
@@ -2911,22 +2882,12 @@ void ShowItemMenu(HitItem h)
             }
             using (Font fn = F(px, FontStyle.Bold))
             using (StringFormat sf = new StringFormat())
-            using (SolidBrush tb = new SolidBrush(pal.Text))
+            using (SolidBrush tb = new SolidBrush(hov ? pal.Accent : pal.Text))
             {
                 sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
-                g.DrawString(num, fn, tb, new RectangleF(midR.X, midR.Y - Sf(0.5f), midR.Width, midR.Height), sf);
+                g.DrawString(num, fn, tb, new RectangleF(r.X, r.Y - Sf(0.5f), r.Width, r.Height), sf);
             }
-            // 下箭头（下一页）
-            int cyNext = nextR.Y + nextR.Height / 2;
-            using (Pen p = new Pen(hovNext ? pal.Text : pal.Sub, Math.Max(1.3f, Sf(1.6f))))
-            {
-                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
-                g.DrawLines(p, new PointF[] {
-                    new PointF(cx - Sf(4.2f), cyNext - Sf(2.0f)),
-                    new PointF(cx, cyNext + Sf(2.2f)),
-                    new PointF(cx + Sf(4.2f), cyNext - Sf(2.0f)) });
-            }
-            AddHit(nextR, "pagernext", delegate { GoPage(PageIndex() + 1); });
+            AddHit(r, "pagernext", delegate { GoPage(PageIndex() + 1); });
         }
         finally { g.SmoothingMode = oldSm; }
     }
@@ -3161,11 +3122,11 @@ void ShowItemMenu(HitItem h)
         }
         finally { g.Restore(gs); }
 
-        // 右侧竖列分页：与右上「快速收起」同宽同列，位于其正下方，占右侧独立一列
+        // 右侧竖列页码徽标：与右上「快速收起」同宽同列，位于其正下方；只显示页码，点击循环翻页
         if (pc > 1)
         {
-            int pagerH = Math.Max(S(56), Math.Min(S(96), areaBottom - gridTop));
-            DrawPager(g, new Rectangle(right - pagerW, gridTop, pagerW, pagerH), PageIndex(), pc, pal, mp);
+            Rectangle pr = new Rectangle(right - pagerW, gridTop, pagerW, PagerH());
+            DrawPager(g, pr, PageIndex(), pc, pal, mp);
         }
 
         // 溢出滑条：固定 210 高度内底部 3px 细条（与图标网格同宽，不压右侧分页列）
