@@ -12853,7 +12853,7 @@ namespace DesktopGrids
                 g.Restore(st);
             }
 
-            // 内景与收起态一致：左半「天气」小字（无天气数据占位）+ 右半时间
+            // 内景与收起态一致：左半「天气」小字（无天气数据占位）+ 右半实时时间（HH:mm）
             int half = cr.Width / 2;
             float cy = cr.Y + cr.Height / 2f;
             using (Font fw = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
@@ -12863,7 +12863,7 @@ namespace DesktopGrids
             using (Font f = new Font("Microsoft YaHei", 10f, FontStyle.Bold))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             using (SolidBrush b = new SolidBrush(sp.Text))
-                g.DrawString("9:41", f, b, new RectangleF(cr.X + half, cr.Y - Dpi.S(1), cr.Width - half, cr.Height), sf);
+                g.DrawString(DateTime.Now.ToString("HH:mm"), f, b, new RectangleF(cr.X + half, cr.Y - Dpi.S(1), cr.Width - half, cr.Height), sf);
 
             // 选中外环 / 悬停细环
             if (Selected || hover)
@@ -12889,6 +12889,8 @@ namespace DesktopGrids
         Panel sidebar;
         Button[] nav;
         string page = "general";
+        System.Windows.Forms.Timer clockTimer;   // 胶囊预览实时时间：分钟变化时重绘
+        string clockText = "";
         // 高级折叠：每页「高级 ▸」展开态（默认收起），同会话内记忆
         Dictionary<string, bool> adv = new Dictionary<string, bool>();
         FigureTile setMale, setFemale, setCustom;   // 个人形象：图片直选
@@ -12967,6 +12969,18 @@ namespace DesktopGrids
                 sidebar.Controls.Add(b);
             }
             Switch(page);
+            clockText = DateTime.Now.ToString("HH:mm");
+            clockTimer = new System.Windows.Forms.Timer();
+            clockTimer.Interval = 1000;
+            clockTimer.Tick += delegate
+            {
+                string now = DateTime.Now.ToString("HH:mm");
+                if (now == clockText) return;
+                clockText = now;
+                body.Invalidate(true);
+            };
+            clockTimer.Start();
+            FormClosed += delegate { clockTimer.Stop(); clockTimer.Dispose(); };
         }
 
         public void RefreshLang()
