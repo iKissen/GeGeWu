@@ -22,8 +22,10 @@ static class Island
 {
     static IslandForm form;
     static IslandWheelFilter filter;
-    public static Func<Rectangle, bool> CoverTest;   // 探针用：替代真实的窗口遮挡检测
+    public static Func<Rectangle, bool> CoverTest;                  // 兼容旧探针：是否被遮挡
+    public static Func<Rectangle, List<Rectangle>> ObstacleTest;    // 探针用：替代真实的窗口遮挡矩形
     static Graphics measureG;
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     public static bool IsOpen { get { return form != null && !form.IsDisposed && form.Visible; } }
     public static IslandForm Form { get { return form; } }
@@ -106,42 +108,79 @@ static class Island
         return "tc";
     }
 
-    // 现实遮挡检测：岛所在位置最上面的窗口不是桌面 / 任务栏 / 自己 → 被压住
-    public static bool CoveredByWindow(Rectangle screenRect)
+    static bool IsIgnoredWindowClass(string cls)
     {
-        if (CoverTest != null) return CoverTest(screenRect);
+        if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd"
+            || cls == "TrayNotifyWnd" || cls == "SysListView32" || cls == "DV2ControlHost"
+            || cls == "tooltips_class32" || cls == "#32768" || cls == "IME" || cls == "MSCTFIME UI"
+            || cls == "GDI+ Hook Window Class" || cls == "TaskListThumbnailWnd") return true;
+        return false;
+    }
+
+    // 枚举屏幕上可见的其它顶层窗口（含同进程的格格传书 / 偏好设置），排除桌面、任务栏、菜单、气泡与灵动岛自身
+    public static List<Rectangle> Obstacles(Rectangle searchArea)
+    {
+        List<Rectangle> list = new List<Rectangle>();
+        if (ObstacleTest != null)
+        {
+            List<Rectangle> over = ObstacleTest(searchArea);
+            if (over != null) list.AddRange(over);
+            return list;
+        }
+        if (CoverTest != null)
+        {
+            if (CoverTest(searchArea)) list.Add(searchArea);
+            return list;
+        }
         try
         {
-            POINT p; p.X = screenRect.Left + screenRect.Width / 2; p.Y = screenRect.Top + screenRect.Height / 2;
-            IntPtr h = WindowFromPoint(p);
-            if (h == IntPtr.Zero) return false;
-            IntPtr root = GetAncestor(h, 2);
-            if (root == IntPtr.Zero) root = h;
-            uint pid;
-            GetWindowThreadProcessId(root, out pid);
-            if (pid == (uint)Process.GetCurrentProcess().Id) return false;
-            StringBuilder sb = new StringBuilder(128);
-            GetClassName(root, sb, sb.Capacity);
-            string cls = sb.ToString();
-            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd"
-                || cls == "TrayNotifyWnd" || cls == "SysListView32" || cls == "DV2ControlHost") return false;
-            RECT wr;
-            if (!GetWindowRect(root, out wr)) return false;
-            Rectangle w = Rectangle.FromLTRB(wr.Left, wr.Top, wr.Right, wr.Bottom);
-            return w.IntersectsWith(screenRect);
+            IntPtr self = IntPtr.Zero;
+            if (form != null && !form.IsDisposed && form.IsHandleCreated) self = form.Handle;
+            EnumWindows(delegate(IntPtr h, IntPtr lp)
+            {
+                if (h == self) return true;
+                try
+                {
+                    if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                    int cloaked = 0;
+                    try
+                    {
+                        if (DwmGetWindowAttribute(h, 14, out cloaked, sizeof(int)) == 0 && cloaked != 0) return true;
+                    }
+                    catch { }
+                    RECT wr;
+                    if (!GetWindowRect(h, out wr)) return true;
+                    Rectangle r = Rectangle.FromLTRB(wr.Left, wr.Top, wr.Right, wr.Bottom);
+                    if (r.Width <= 1 || r.Height <= 1 || !r.IntersectsWith(searchArea)) return true;
+                    StringBuilder sb = new StringBuilder(128);
+                    GetClassName(h, sb, sb.Capacity);
+                    if (IsIgnoredWindowClass(sb.ToString())) return true;
+                    list.Add(r);
+                }
+                catch { }
+                return true;
+            }, IntPtr.Zero);
         }
-        catch { return false; }
+        catch { }
+        return list;
+    }
+
+    // 兼容旧接口：是否有可见窗口盖住指定矩形
+    public static bool CoveredByWindow(Rectangle screenRect)
+    {
+        List<Rectangle> os = Obstacles(screenRect);
+        for (int i = 0; i < os.Count; i++) if (os[i].IntersectsWith(screenRect)) return true;
+        return false;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct POINT { public int X, Y; }
-    [StructLayout(LayoutKind.Sequential)]
     struct RECT { public int Left, Top, Right, Bottom; }
-    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 }
 
 // 滚轮 / Tab / 方向键：展开态且鼠标在岛内时生效（应用级消息过滤 + 低级键盘钩子，不抢其他窗口的 Tab 与方向键）
@@ -1081,6 +1120,7 @@ class IslandForm : HubForm
 
     // 状态
     bool expanded, thin, pinned, avoidHold, hoverPill, sliderDrag;
+    Point avoidShift;                 // 胶囊为避开遮挡窗口，相对锚点的临时位移（不写入配置）
     Screen curScreen;
     bool down, dragging;
     Point dragStart, dragOrigin;
@@ -1112,7 +1152,7 @@ class IslandForm : HubForm
     // 几何（当前 / 目标，物理像素）
     int curW, curH, targetW, targetH;
 
-    Timer clock, collapseTimer, animTimer, headerClickTimer;
+    Timer clock, collapseTimer, animTimer, headerClickTimer, avoidTimer;
     bool headerClickPending, suppressMouseUp;
     Point headerClickPt;
 
@@ -1499,6 +1539,13 @@ class IslandForm : HubForm
             if (expanded && !thin) SetPinned(!pinned);
         });
         animTimer = NewTimer(15, delegate { OnAnim(); });
+        avoidTimer = NewTimer(300, delegate
+        {
+            if (!Visible || expanded || pinned || down || dragging) return;
+            if (ctxMenu != null && ctxMenu.Visible) return;
+            UpdateAvoidance();
+        });
+        avoidTimer.Start();
 
         ctxMenu = BuildMenu();
         RefreshTags(true);
@@ -1538,6 +1585,18 @@ class IslandForm : HubForm
         {
             Rectangle wa = curScreen.WorkingArea;
             Point p = AnchorPos(AppData.IslandAnchor, wa, curW, curH);
+            // 收起态胶囊按避让位移临时挪开；展开态 / 细线 / 动画过程中保持锚点，动画结束后再落到避让位置
+            if (!expanded && !thin && (animTimer == null || !animTimer.Enabled))
+            {
+                p.X += avoidShift.X;
+                p.Y += avoidShift.Y;
+                int minX = wa.Left, maxX = wa.Right - curW;
+                int minY = wa.Top, maxY = wa.Bottom - curH;
+                if (maxX < minX) maxX = minX;
+                if (maxY < minY) maxY = minY;
+                if (p.X < minX) p.X = minX; else if (p.X > maxX) p.X = maxX;
+                if (p.Y < minY) p.Y = minY; else if (p.Y > maxY) p.Y = maxY;
+            }
             if (Location != p) Location = p;
         }
         catch { }
@@ -1657,6 +1716,7 @@ class IslandForm : HubForm
         if (disposing)
         {
             ReleaseDib();
+            try { if (avoidTimer != null) avoidTimer.Dispose(); } catch { }
             try { if (tip != null) tip.Dispose(); } catch { }
             try { if (ctxMenu != null) ctxMenu.Dispose(); } catch { }
         }
@@ -1679,7 +1739,9 @@ class IslandForm : HubForm
         LoadItems(true);
         UpdateTargets();
         curW = targetW; curH = targetH;
+        avoidShift = Point.Empty;
         ApplySize();
+        if (!expanded && !pinned) UpdateAvoidance();
     }
 
     void OnAnim()
@@ -1690,6 +1752,7 @@ class IslandForm : HubForm
             animTimer.Stop();
             curW = targetW; curH = targetH;
             ApplySize();
+            if (!expanded && !pinned) UpdateAvoidance();
             return;
         }
         curW += (int)Math.Round(dw * 0.30);
@@ -1836,23 +1899,120 @@ class IslandForm : HubForm
         return new Rectangle(AnchorPos(AppData.IslandAnchor, wa, w, h), new Size(w, h));
     }
 
-    // 被前台窗口压住 → 细线；鼠标靠近或窗口让开后恢复
+    static bool HitsObstacle(Rectangle r, List<Rectangle> obs)
+    {
+        for (int i = 0; i < obs.Count; i++) if (r.IntersectsWith(obs[i])) return true;
+        return false;
+    }
+
+    static void AddCoord(List<int> list, int v, int min, int max)
+    {
+        if (v < min) v = min; else if (v > max) v = max;
+        if (!list.Contains(v)) list.Add(v);
+    }
+
+    Rectangle SearchPillSlot(Rectangle pref, List<Rectangle> gridObs, List<Rectangle> blockers, int minX, int maxX, int minY, int maxY)
+    {
+        int w = pref.Width, h = pref.Height, gap = S(6);
+        List<int> xs = new List<int>(), ys = new List<int>();
+        AddCoord(xs, pref.X, minX, maxX);
+        AddCoord(xs, minX, minX, maxX);
+        AddCoord(xs, maxX, minX, maxX);
+        AddCoord(xs, (minX + maxX + w) / 2, minX, maxX);
+        AddCoord(ys, pref.Y, minY, maxY);
+        AddCoord(ys, minY, minY, maxY);
+        AddCoord(ys, maxY, minY, maxY);
+        for (int i = 0; i < gridObs.Count; i++)
+        {
+            Rectangle r = gridObs[i];
+            // 候选位置留在窗口外侧并保持一点间距；是否压住窗口仍以窗口真实矩形判断
+            AddCoord(xs, r.Left - w - gap, minX, maxX);
+            AddCoord(xs, r.Right + gap, minX, maxX);
+            AddCoord(ys, r.Top - h - gap, minY, maxY);
+            AddCoord(ys, r.Bottom + gap, minY, maxY);
+        }
+        Rectangle best = Rectangle.Empty;
+        long bestScore = long.MaxValue;
+        for (int ix = 0; ix < xs.Count; ix++)
+        {
+            for (int iy = 0; iy < ys.Count; iy++)
+            {
+                Rectangle c = new Rectangle(xs[ix], ys[iy], w, h);
+                if (HitsObstacle(c, blockers)) continue;
+                long dx = c.X - pref.X, dy = c.Y - pref.Y;
+                long score = dx * dx + dy * dy * 2;   // 优先留在原停靠边，必要时再上下移动
+                if (score < bestScore) { bestScore = score; best = c; }
+            }
+        }
+        return best;
+    }
+
+    // 在屏幕内找离首选锚点位置最近、且不压住遮挡窗口的胶囊位置。
+    // 先尝试避开所有可见窗口；若背景有最大化窗口导致无全空位，则至少避开最上层压住胶囊的窗口（如置顶的格格传书）。
+    // 连最上层窗口都避不开（它本身占满整屏）时返回空，由调用方回退细线。
+    Rectangle FindFreePill(Rectangle pref, Rectangle wa, List<Rectangle> obstacles)
+    {
+        List<Rectangle> obs = new List<Rectangle>();
+        if (obstacles != null)
+        {
+            for (int i = 0; i < obstacles.Count; i++)
+            {
+                Rectangle r = Rectangle.Intersect(obstacles[i], wa);
+                if (r.Width > 0 && r.Height > 0) obs.Add(r);
+            }
+        }
+        if (!HitsObstacle(pref, obs)) return pref;
+
+        int w = pref.Width, h = pref.Height;
+        int padX = S(4), padY = S(4);
+        int minX = wa.Left + padX, maxX = wa.Right - w - padX;
+        int minY = wa.Top + padY, maxY = wa.Bottom - h - padY;
+        if (minX > maxX || minY > maxY) return Rectangle.Empty;
+
+        Rectangle best = SearchPillSlot(pref, obs, obs, minX, maxX, minY, maxY);
+        if (!best.IsEmpty) return best;
+
+        List<Rectangle> primary = new List<Rectangle>();
+        for (int i = 0; i < obs.Count; i++)
+        {
+            if (obs[i].IntersectsWith(pref)) { primary.Add(obs[i]); break; }
+        }
+        if (primary.Count > 0) best = SearchPillSlot(pref, obs, primary, minX, maxX, minY, maxY);
+        return best;
+    }
+
+    // 收起态胶囊自动避开其它可见窗口（含同进程的格格传书）：能挪开就挪到最近空位，整屏无空位才收成细线
     public void UpdateAvoidance()
     {
-        if (pinned || expanded) return;
-        Rectangle pill = PillRect();
-        Rectangle near = Rectangle.Inflate(pill, S(24), S(16));
+        if (pinned || expanded || down || dragging) return;
+        if (ctxMenu != null && ctxMenu.Visible) return;
+        Rectangle cur = Bounds;
+        Rectangle near = Rectangle.Inflate(cur, S(24), S(16));
         bool inside = near.Contains(Cursor.Position);
         if (avoidHold && !inside) avoidHold = false;
-        bool covered = false;
-        if (!avoidHold) covered = Island.CoveredByWindow(pill);
-        bool wantThin = covered && !avoidHold;
+        if (avoidHold) return;
+
+        Rectangle wa = curScreen.WorkingArea;
+        Rectangle pill = PillRect();
+        List<Rectangle> obstacles = Island.Obstacles(wa);
+        Rectangle free = FindFreePill(pill, wa, obstacles);
+        bool wantThin = free.IsEmpty;
+        Point newShift = Point.Empty;
+        if (!wantThin) newShift = new Point(free.X - pill.X, free.Y - pill.Y);
+
         if (wantThin != thin)
         {
             thin = wantThin;
+            avoidShift = newShift;
             UpdateTargets();
             if (!animTimer.Enabled) animTimer.Start();
             Invalidate();
+            return;
+        }
+        if (avoidShift != newShift)
+        {
+            avoidShift = newShift;
+            if (!thin && !animTimer.Enabled) Place();
         }
     }
 
@@ -1967,7 +2127,7 @@ class IslandForm : HubForm
             try { curScreen = Screen.FromPoint(Cursor.Position); } catch { }
             AppData.IslandAnchor = Island.NearestAnchor(curScreen.WorkingArea, Bounds);
             AppData.SaveSettings();
-            thin = false; avoidHold = true;
+            thin = false; avoidHold = true; avoidShift = Point.Empty;
             UpdateTargets();
             curW = targetW; curH = targetH;
             ApplySize();
@@ -2219,10 +2379,11 @@ void ShowItemMenu(HitItem h)
         if (a != "tc" && a != "tl" && a != "tr" && a != "bc") a = "tc";
         AppData.IslandAnchor = a;
         if (save) AppData.SaveSettings();
-        thin = false; avoidHold = true;
+        thin = false; avoidHold = true; avoidShift = Point.Empty;
         UpdateTargets();
         curW = targetW; curH = targetH;
         ApplySize();
+        if (!expanded && !pinned) UpdateAvoidance();
     }
 
     public void SetScale(int v)
