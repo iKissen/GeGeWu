@@ -4678,14 +4678,14 @@ namespace DesktopGrids
         }
 
         // 托盘/菜单左侧 16px 自绘小图标（QQ 风线性风格）
-        public static Bitmap MenuIcon(string kind)
+        public static Bitmap MenuIcon(string kind) { return MenuIcon(kind, Theme.Text); }
+        public static Bitmap MenuIcon(string kind, Color c)
         {
             Bitmap bmp = new Bitmap(16, 16);
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.Clear(Color.Transparent);
-                Color c = Theme.Text;
                 using (Pen p = new Pen(c, 1.4f))
                 using (SolidBrush b = new SolidBrush(c))
                 {
@@ -4796,7 +4796,7 @@ namespace DesktopGrids
             return btn;
         }
 
-        // 浅色菜单配色（QQ 风：白底、浅蓝 hover、细边框）
+        // 跟随全局主题的菜单配色（浅色主题白底，深色主题深底）
         sealed class MenuColorTable : ProfessionalColorTable
         {
             public override Color MenuItemSelected { get { return Theme.AccentLight; } }
@@ -4820,6 +4820,56 @@ namespace DesktopGrids
             public override Color MenuStripGradientEnd { get { return Theme.FieldBg; } }
         }
 
+        // 固定浅色菜单配色：白底 + 深墨字 + 暖米色 hover（传书左下角菜单、托盘菜单及所有下级菜单使用）
+        public static readonly Color LightMenuBg = Color.White;
+        public static readonly Color LightMenuText = Color.FromArgb(31, 35, 41);
+        public static readonly Color LightMenuHint = Color.FromArgb(148, 155, 166);
+        public static readonly Color LightMenuHover = Color.FromArgb(247, 241, 230);
+        public static readonly Color LightMenuPressed = Color.FromArgb(240, 232, 214);
+        public static readonly Color LightMenuBorder = Color.FromArgb(226, 223, 217);
+        public static readonly Color LightMenuSep = Color.FromArgb(235, 232, 226);
+        public static readonly Color LightMenuIcon = Color.FromArgb(58, 67, 81);
+
+        sealed class LightMenuColorTable : ProfessionalColorTable
+        {
+            public override Color MenuItemSelected { get { return Ui.LightMenuHover; } }
+            public override Color MenuItemSelectedGradientBegin { get { return Ui.LightMenuHover; } }
+            public override Color MenuItemSelectedGradientEnd { get { return Ui.LightMenuHover; } }
+            public override Color MenuItemPressedGradientBegin { get { return Ui.LightMenuPressed; } }
+            public override Color MenuItemPressedGradientEnd { get { return Ui.LightMenuPressed; } }
+            public override Color MenuItemBorder { get { return Ui.LightMenuHover; } }
+            public override Color ToolStripDropDownBackground { get { return Ui.LightMenuBg; } }
+            public override Color ToolStripBorder { get { return Ui.LightMenuBorder; } }
+            public override Color MenuBorder { get { return Ui.LightMenuBorder; } }
+            public override Color CheckBackground { get { return Ui.LightMenuBg; } }
+            public override Color CheckPressedBackground { get { return Ui.LightMenuHover; } }
+            public override Color CheckSelectedBackground { get { return Ui.LightMenuHover; } }
+            public override Color ImageMarginGradientBegin { get { return Ui.LightMenuBg; } }
+            public override Color ImageMarginGradientMiddle { get { return Ui.LightMenuBg; } }
+            public override Color ImageMarginGradientEnd { get { return Ui.LightMenuBg; } }
+            public override Color SeparatorDark { get { return Ui.LightMenuSep; } }
+            public override Color SeparatorLight { get { return Ui.LightMenuSep; } }
+            public override Color MenuStripGradientBegin { get { return Ui.LightMenuBg; } }
+            public override Color MenuStripGradientEnd { get { return Ui.LightMenuBg; } }
+        }
+
+        sealed class LightMenuRenderer : ToolStripProfessionalRenderer
+        {
+            public LightMenuRenderer() : base(new LightMenuColorTable()) { RoundedEdges = false; }
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                e.TextColor = e.Item.Enabled ? Ui.LightMenuText : Ui.LightMenuHint;
+                base.OnRenderItemText(e);
+            }
+            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+            {
+                e.ArrowColor = e.Item.Enabled ? Ui.LightMenuText : Ui.LightMenuHint;
+                base.OnRenderArrow(e);
+            }
+        }
+
+        static readonly LightMenuRenderer LightMenuRendererInst = new LightMenuRenderer();
+
         static void StyleDropDown(ToolStripDropDown dd)
         {
             if (dd == null) return;
@@ -4841,6 +4891,29 @@ namespace DesktopGrids
             StyleDropDown(m);
             // 菜单项可能在 Opening 中动态增删/创建二级菜单；每次弹出前递归刷新，保证二级下拉同样套用当前主题配色
             m.Opening += delegate { StyleDropDown(m); };
+        }
+
+        static void StyleLightDropDown(ToolStripDropDown dd)
+        {
+            if (dd == null) return;
+            if (dd.Font.Name != "Microsoft YaHei" || Math.Abs(dd.Font.SizeInPoints - 9f) > 0.05f)
+                dd.Font = new Font("Microsoft YaHei", 9f);
+            dd.BackColor = LightMenuBg;
+            dd.ForeColor = LightMenuText;
+            dd.Renderer = LightMenuRendererInst;
+            foreach (ToolStripItem it in dd.Items)
+            {
+                it.ForeColor = LightMenuText;
+                ToolStripMenuItem mi = it as ToolStripMenuItem;
+                if (mi != null && mi.DropDownItems.Count > 0) StyleLightDropDown(mi.DropDown);
+            }
+        }
+
+        // 白底菜单样式：不受全局深色主题影响，动态二级菜单在每次 Opening 递归刷新
+        public static void StyleMenuLight(ContextMenuStrip m)
+        {
+            StyleLightDropDown(m);
+            m.Opening += delegate { StyleLightDropDown(m); };
         }
 
         // 常规弹窗统一样式入口：与 Ui.Alert 同一纯色底/前景（已下线旧弹窗背景图，统一跟随外壳）
@@ -10826,6 +10899,8 @@ namespace DesktopGrids
             return bmp;
         }
 
+        static Bitmap TrayMenuIcon(string kind) { return Ui.MenuIcon(kind, Ui.LightMenuIcon); }
+
         // 以好友面板是否打开为准：服务常驻运行，不能拿 IsRunning() 判断，否则面板没开也显示“退出”
         string CsToggleText() { return ChuanShu.IsPanelOpen() ? I18n.T("exit") : I18n.T("open"); }
 
@@ -10844,7 +10919,7 @@ namespace DesktopGrids
             ContextMenuStrip m = new ContextMenuStrip();
 
             // ---- 1. 格格传书 ▸ ----
-            csRoot = new ToolStripMenuItem(I18n.T("pageChuanshu"), Ui.MenuIcon("chat"));
+            csRoot = new ToolStripMenuItem(I18n.T("pageChuanshu"), TrayMenuIcon("chat"));
             csRoot.Visible = AppData.CsEnabled;
             string[] sKeys = { "online", "away", "busy", "dnd", "invisible", "offline" };
             ToolStripMenuItem[] sItems = new ToolStripMenuItem[sKeys.Length];
@@ -10858,21 +10933,21 @@ namespace DesktopGrids
                 csRoot.DropDownItems.Add(it);
             }
             csRoot.DropDownItems.Add(new ToolStripSeparator());
-            miCsToggle = new ToolStripMenuItem(CsToggleText(), Ui.MenuIcon("chat"), delegate
+            miCsToggle = new ToolStripMenuItem(CsToggleText(), TrayMenuIcon("chat"), delegate
             {
                 if (ChuanShu.IsPanelOpen()) ChuanShu.ExitCs();
                 else ChuanShu.Open();
                 miCsToggle.Text = CsToggleText();
             });
             csRoot.DropDownItems.Add(miCsToggle);
-            ToolStripMenuItem csTools = new ToolStripMenuItem(I18n.T("csTools"), Ui.MenuIcon("mini"));
-            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csScreenshot"), Ui.MenuIcon("mini"), delegate { ChuanShu.QuickCapture(); }));
-            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csFlashFile"), Ui.MenuIcon("chat"), delegate { ChuanShu.QuickFlash(); }));
-            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csWebInbox"), Ui.MenuIcon("mini"), delegate { ChuanShu.OpenWebInbox(); }));
+            ToolStripMenuItem csTools = new ToolStripMenuItem(I18n.T("csTools"), TrayMenuIcon("mini"));
+            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csScreenshot"), TrayMenuIcon("mini"), delegate { ChuanShu.QuickCapture(); }));
+            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csFlashFile"), TrayMenuIcon("chat"), delegate { ChuanShu.QuickFlash(); }));
+            csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csWebInbox"), TrayMenuIcon("mini"), delegate { ChuanShu.OpenWebInbox(); }));
             csRoot.DropDownItems.Add(csTools);
 
             // ---- 一级菜单顺序：灵动岛置顶，其次格格传书 ----
-            miIsland = new ToolStripMenuItem(I18n.T("trayIsland"), Ui.MenuIcon("mini"));
+            miIsland = new ToolStripMenuItem(I18n.T("trayIsland"), TrayMenuIcon("mini"));
             miIsland.Checked = true;   // 常驻，不提供「显示灵动岛」关闭项
 
             miIslandPalette = new ToolStripMenuItem(I18n.T("islandPaletteTitle"));
@@ -10938,11 +11013,11 @@ namespace DesktopGrids
 
             // 打开：天气 / 音乐 / 待办（旧「今日/音乐/工具」三页取消后保留的一行直达）
             ToolStripMenuItem openRoot = new ToolStripMenuItem(I18n.T("islandMenuOpen"));
-            miWeather = new ToolStripMenuItem(I18n.T("weatherTitle"), Ui.MenuIcon("mini"), delegate { OpenWeather(); });
+            miWeather = new ToolStripMenuItem(I18n.T("weatherTitle"), TrayMenuIcon("mini"), delegate { OpenWeather(); });
             miWeather.Available = AppData.WeatherEnabled && !AppData.IntranetMode;
-            miMusic = new ToolStripMenuItem(I18n.T("musicTitle"), Ui.MenuIcon("mini"), delegate { OpenMusic(); });
+            miMusic = new ToolStripMenuItem(I18n.T("musicTitle"), TrayMenuIcon("mini"), delegate { OpenMusic(); });
             miMusic.Available = AppData.MusicEnabled;
-            miEvents = new ToolStripMenuItem(I18n.T("eventTitle"), Ui.MenuIcon("grid"), delegate { OpenEvents(); });
+            miEvents = new ToolStripMenuItem(I18n.T("eventTitle"), TrayMenuIcon("grid"), delegate { OpenEvents(); });
             miEvents.Available = AppData.EventsEnabled;
             openRoot.DropDownItems.Add(miWeather);
             openRoot.DropDownItems.Add(miMusic);
@@ -10951,12 +11026,12 @@ namespace DesktopGrids
 
             // 整理 ▸
             ToolStripMenuItem orgRoot = new ToolStripMenuItem(I18n.T("trayOrganize"));
-            miTidy = new ToolStripMenuItem(I18n.T("tidyDesktop"), Ui.MenuIcon("tidy"), delegate { TidyDesktop(); });
+            miTidy = new ToolStripMenuItem(I18n.T("tidyDesktop"), TrayMenuIcon("tidy"), delegate { TidyDesktop(); });
             orgRoot.DropDownItems.Add(miTidy);
-            miUndo = new ToolStripMenuItem(I18n.T("undoLast"), Ui.MenuIcon("undo"), delegate { UndoLast(); });
+            miUndo = new ToolStripMenuItem(I18n.T("undoLast"), TrayMenuIcon("undo"), delegate { UndoLast(); });
             miUndo.ShortcutKeyDisplayString = "Ctrl+Alt+Z";
             orgRoot.DropDownItems.Add(miUndo);
-            miLock = new ToolStripMenuItem(I18n.T("lockAllGrids"), Ui.MenuIcon("lock"));
+            miLock = new ToolStripMenuItem(I18n.T("lockAllGrids"), TrayMenuIcon("lock"));
             miLock.Checked = AllLocked();
             miLock.Click += delegate
             {
@@ -10967,49 +11042,49 @@ namespace DesktopGrids
                 Island.RefreshTags();
             };
             orgRoot.DropDownItems.Add(miLock);
-            orgRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("spaceCheck"), Ui.MenuIcon("search"), delegate { using (SpaceCheckForm f = new SpaceCheckForm()) f.ShowDialog(); }));
+            orgRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("spaceCheck"), TrayMenuIcon("search"), delegate { using (SpaceCheckForm f = new SpaceCheckForm()) f.ShowDialog(); }));
             miIsland.DropDownItems.Add(orgRoot);
 
             // 小工具 ▸
             ToolStripMenuItem toolsRoot = new ToolStripMenuItem(I18n.T("trayTools"));
-            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shelfTitle"), Ui.MenuIcon("grid"), delegate { ToggleShelf(); }));
-            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("clipHistTitle"), Ui.MenuIcon("grid"), delegate { ShowClipHistory(); }));
-            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shotTitle"), Ui.MenuIcon("search"), delegate { TakeScreenshot(); }));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shelfTitle"), TrayMenuIcon("grid"), delegate { ToggleShelf(); }));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("clipHistTitle"), TrayMenuIcon("grid"), delegate { ShowClipHistory(); }));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shotTitle"), TrayMenuIcon("search"), delegate { TakeScreenshot(); }));
             miIsland.DropDownItems.Add(toolsRoot);
 
             m.Items.Add(miIsland);
             m.Items.Add(csRoot);
 
             // ---- 3. 格格极磁 ▸（完成后动作 7 项已移入偏好设置 → 极磁）----
-            dmRoot = new ToolStripMenuItem(I18n.T("pageDownload"), Ui.MenuIcon("down"));
+            dmRoot = new ToolStripMenuItem(I18n.T("pageDownload"), TrayMenuIcon("down"));
             dmRoot.Visible = AppData.DmEnabled;
             dmRoot.Click += delegate { DmForm.Open(); };
-            miDmProgress = new ToolStripMenuItem(I18n.T("dmNoTask"), Ui.MenuIcon("down"), delegate { DmForm.Open(); });
+            miDmProgress = new ToolStripMenuItem(I18n.T("dmNoTask"), TrayMenuIcon("down"), delegate { DmForm.Open(); });
             dmRoot.DropDownItems.Add(miDmProgress);
             dmRoot.DropDownItems.Add(new ToolStripSeparator());
-            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmOpenPanel"), Ui.MenuIcon("mini"), delegate { DmForm.Open(); }));
-            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmAddLink"), Ui.MenuIcon("grid"), delegate { DmForm.Open(); }));
-            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmAddFromClip"), Ui.MenuIcon("down"), delegate { AddDmFromClipboard(); }));
-            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmQrTitle"), Ui.MenuIcon("grid"), delegate { using (DmQrForm f = new DmQrForm()) f.ShowDialog(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmOpenPanel"), TrayMenuIcon("mini"), delegate { DmForm.Open(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmAddLink"), TrayMenuIcon("grid"), delegate { DmForm.Open(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmAddFromClip"), TrayMenuIcon("down"), delegate { AddDmFromClipboard(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmQrTitle"), TrayMenuIcon("grid"), delegate { using (DmQrForm f = new DmQrForm()) f.ShowDialog(); }));
             dmRoot.DropDownItems.Add(new ToolStripSeparator());
-            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmResumeAll"), Ui.MenuIcon("mini"), delegate { DmEngine.ResumeAll(); }));
-            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmStopAll"), Ui.MenuIcon("eye"), delegate { DmEngine.StopAll(); }));
-            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmRetryFailed"), Ui.MenuIcon("mini"), delegate { DmEngine.RetryFailed(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmResumeAll"), TrayMenuIcon("mini"), delegate { DmEngine.ResumeAll(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmStopAll"), TrayMenuIcon("eye"), delegate { DmEngine.StopAll(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmRetryFailed"), TrayMenuIcon("mini"), delegate { DmEngine.RetryFailed(); }));
             m.Items.Add(dmRoot);
 
             // ---- 4. 格格宝盒 ----
-            miBox = new ToolStripMenuItem(I18n.T("pageBox"), Ui.MenuIcon("grid"), delegate { OpenBox(); });
+            miBox = new ToolStripMenuItem(I18n.T("pageBox"), TrayMenuIcon("grid"), delegate { OpenBox(); });
             miBox.Available = AppData.BoxEnabled;
             miBox.Visible = AppData.BoxEnabled;
             m.Items.Add(miBox);
 
             // ---- 5-7. 搜索 / 偏好设置 / 退出 ----
-            m.Items.Add(new ToolStripMenuItem(I18n.T("searchFile"), Ui.MenuIcon("search"), delegate { Search(); }));
-            m.Items.Add(new ToolStripMenuItem(I18n.T("settings"), Ui.MenuIcon("gear"), delegate { OpenSettings(); }));
+            m.Items.Add(new ToolStripMenuItem(I18n.T("searchFile"), TrayMenuIcon("search"), delegate { Search(); }));
+            m.Items.Add(new ToolStripMenuItem(I18n.T("settings"), TrayMenuIcon("gear"), delegate { OpenSettings(); }));
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(new ToolStripMenuItem(I18n.T("exit"), Ui.MenuIcon("exit"), delegate { ExitApp(); }));
-            // 全部菜单/子菜单建好后再递归套用配色（Opening 时还会再刷新一次，覆盖动态项）
-            Ui.StyleMenu(m);
+            m.Items.Add(new ToolStripMenuItem(I18n.T("exit"), TrayMenuIcon("exit"), delegate { ExitApp(); }));
+            // 全部菜单/子菜单建好后再递归套用固定白底配色（Opening 时还会再刷新一次，覆盖动态项）
+            Ui.StyleMenuLight(m);
 
             tray = new NotifyIcon();
             tray.Icon = MakeIcon();

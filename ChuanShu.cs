@@ -10320,7 +10320,6 @@ pullMsgs();setInterval(pullMsgs,2500);
         void ShowMainMenu(Button anchor)
         {
             ContextMenuStrip m = new ContextMenuStrip();
-            Ui.StyleMenu(m);
             if (!AppData.IntranetMode)
                 AddItem(m, I18n.T("csWeatherCity") + (string.IsNullOrEmpty(AppData.WeatherCityManual) ? I18n.T("csAutoLoc") : AppData.WeatherCityManual), delegate { SetWeatherCity(); });
             AddItem(m, I18n.T("csProfile"), delegate { ChuanShu.OpenProfile(); });
@@ -10332,6 +10331,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             ah.Click += delegate { SetAutoHide(!autoHide); };
             m.Items.Add(ah);
             AddItem(m, I18n.T("csExit"), delegate { ChuanShu.ExitCs(); });
+            Ui.StyleMenuLight(m);   // 左下角菜单固定白底深字，不与深色偏好面板一起变黑
             m.Closed += delegate { menuOpen = false; };
             menuOpen = true;
             m.Show(anchor, new Point(0, 0), ToolStripDropDownDirection.AboveRight);
