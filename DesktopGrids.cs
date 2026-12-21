@@ -4779,8 +4779,17 @@ namespace DesktopGrids
         sealed class MenuColorTable : ProfessionalColorTable
         {
             public override Color MenuItemSelected { get { return Theme.AccentLight; } }
+            public override Color MenuItemSelectedGradientBegin { get { return Theme.AccentLight; } }
+            public override Color MenuItemSelectedGradientEnd { get { return Theme.AccentLight; } }
+            public override Color MenuItemPressedGradientBegin { get { return Theme.AccentLight; } }
+            public override Color MenuItemPressedGradientEnd { get { return Theme.AccentLight; } }
             public override Color MenuItemBorder { get { return Theme.AccentLight; } }
             public override Color ToolStripDropDownBackground { get { return Theme.FieldBg; } }
+            public override Color ToolStripBorder { get { return Theme.Border; } }
+            public override Color MenuBorder { get { return Theme.Border; } }
+            public override Color CheckBackground { get { return Theme.AccentLight; } }
+            public override Color CheckPressedBackground { get { return Theme.AccentLight; } }
+            public override Color CheckSelectedBackground { get { return Theme.AccentLight; } }
             public override Color ImageMarginGradientBegin { get { return Theme.FieldBg; } }
             public override Color ImageMarginGradientMiddle { get { return Theme.FieldBg; } }
             public override Color ImageMarginGradientEnd { get { return Theme.FieldBg; } }
@@ -4790,12 +4799,27 @@ namespace DesktopGrids
             public override Color MenuStripGradientEnd { get { return Theme.FieldBg; } }
         }
 
+        static void StyleDropDown(ToolStripDropDown dd)
+        {
+            if (dd == null) return;
+            if (dd.Font.Name != "Microsoft YaHei" || Math.Abs(dd.Font.SizeInPoints - 9f) > 0.05f)
+                dd.Font = new Font("Microsoft YaHei", 9f);
+            dd.BackColor = Theme.FieldBg;
+            dd.ForeColor = Theme.Text;
+            dd.Renderer = new ToolStripProfessionalRenderer(new MenuColorTable());
+            foreach (ToolStripItem it in dd.Items)
+            {
+                ToolStripMenuItem mi = it as ToolStripMenuItem;
+                if (mi == null) continue;
+                StyleDropDown(mi.DropDown);
+            }
+        }
+
         public static void StyleMenu(ContextMenuStrip m)
         {
-            m.Font = new Font("Microsoft YaHei", 9f);
-            m.BackColor = Theme.FieldBg;
-            m.ForeColor = Theme.Text;
-            m.Renderer = new ToolStripProfessionalRenderer(new MenuColorTable());
+            StyleDropDown(m);
+            // 菜单项可能在 Opening 中动态增删/创建二级菜单；每次弹出前递归刷新，保证二级下拉同样套用当前主题配色
+            m.Opening += delegate { StyleDropDown(m); };
         }
 
         // 常规弹窗统一样式入口：与 Ui.Alert 同一纯色底/前景（已下线旧弹窗背景图，统一跟随外壳）
@@ -10770,7 +10794,6 @@ namespace DesktopGrids
                 tray = null;
             }
             ContextMenuStrip m = new ContextMenuStrip();
-            Ui.StyleMenu(m);
 
             // ---- 1. 格格传书 ▸ ----
             csRoot = new ToolStripMenuItem(I18n.T("pageChuanshu"), Ui.MenuIcon("chat"));
@@ -10799,9 +10822,8 @@ namespace DesktopGrids
             csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csFlashFile"), Ui.MenuIcon("chat"), delegate { ChuanShu.QuickFlash(); }));
             csTools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csWebInbox"), Ui.MenuIcon("mini"), delegate { ChuanShu.OpenWebInbox(); }));
             csRoot.DropDownItems.Add(csTools);
-            m.Items.Add(csRoot);
 
-            // ---- 2. 灵动岛 ▸ ----
+            // ---- 一级菜单顺序：灵动岛置顶，其次格格传书 ----
             miIsland = new ToolStripMenuItem(I18n.T("trayIsland"), Ui.MenuIcon("mini"));
             miIsland.Checked = true;   // 常驻，不提供「显示灵动岛」关闭项
 
@@ -10908,6 +10930,7 @@ namespace DesktopGrids
             miIsland.DropDownItems.Add(toolsRoot);
 
             m.Items.Add(miIsland);
+            m.Items.Add(csRoot);
 
             // ---- 3. 格格极磁 ▸（完成后动作 7 项已移入偏好设置 → 极磁）----
             dmRoot = new ToolStripMenuItem(I18n.T("pageDownload"), Ui.MenuIcon("down"));
@@ -10937,6 +10960,8 @@ namespace DesktopGrids
             m.Items.Add(new ToolStripMenuItem(I18n.T("settings"), Ui.MenuIcon("gear"), delegate { OpenSettings(); }));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(new ToolStripMenuItem(I18n.T("exit"), Ui.MenuIcon("exit"), delegate { ExitApp(); }));
+            // 全部菜单/子菜单建好后再递归套用配色（Opening 时还会再刷新一次，覆盖动态项）
+            Ui.StyleMenu(m);
 
             tray = new NotifyIcon();
             tray.Icon = MakeIcon();

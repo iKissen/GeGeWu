@@ -5458,7 +5458,7 @@ namespace DesktopGrids
             if (hot)
             {
                 using (GraphicsPath p = BubblePanel.RoundRect(new Rectangle(1, 1, Width - 3, Height - 3), Dpi.S(6)))
-                using (SolidBrush b = new SolidBrush(Theme.Light ? Color.FromArgb(236, 239, 244) : Color.FromArgb(50, 54, 64)))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(236, 239, 244)))
                     g.FillPath(b, p);
             }
             int pad = Dpi.S(6);
@@ -7080,7 +7080,7 @@ static class CsUi
         {
             int t = RankTier(idx);
             if (t == 0) return FQ.Text;   // 低等级不着色，保持默认文字色
-            return (Theme.Light ? RankLight : RankDark)[t];
+            return RankLight[t];
         }
 
         // 会员式角标：低等级空，其余一个 ◆ 并用等级色高亮（在昵称后以独立 Label 绘制）
@@ -8077,7 +8077,6 @@ static class CsUi
             ClientSize = new Size(Dpi.S(860), Dpi.S(500));
             BackColor = FQ.Body; ForeColor = FQ.Text;
             Font = new Font("Microsoft YaHei", 9.5f);
-            Ui.ApplyDialogStyle(this);
 
             head = new Panel(); head.Height = Dpi.S(56); head.BackColor = FQ.Head;
             head.Paint += delegate(object s, PaintEventArgs e) { using (Pen p = new Pen(FQ.Border)) e.Graphics.DrawLine(p, 0, head.Height - 1, head.Width, head.Height - 1); };
@@ -8386,7 +8385,6 @@ static class CsUi
             ClientSize = new Size(Dpi.S(560), Dpi.S(540));
             BackColor = FQ.Body; ForeColor = FQ.Text;
             Font = new Font("Microsoft YaHei", 9.5f);
-            Ui.ApplyDialogStyle(this);
 
             int pad = 18;
             Label t = new Label(); t.Text = en ? "Group name" : "群名称"; t.ForeColor = FQ.Hint; t.AutoSize = true; t.Location = new Point(pad, Dpi.S(14)); Controls.Add(t);
@@ -8551,7 +8549,7 @@ static class CsUi
             {
                 d.Text = title; d.FormBorderStyle = FormBorderStyle.FixedDialog; d.StartPosition = FormStartPosition.CenterParent;
                 d.MinimizeBox = false; d.MaximizeBox = false; d.ShowInTaskbar = false; d.BackColor = FQ.Body; d.ForeColor = FQ.Text;
-                d.ClientSize = new Size(Dpi.S(360), Dpi.S(140)); Ui.ApplyDialogStyle(d);
+                d.ClientSize = new Size(Dpi.S(360), Dpi.S(140));
                 TextBox tb = new TextBox(); tb.Text = val; tb.SetBounds(Dpi.S(16), Dpi.S(20), Dpi.S(328), Dpi.S(26));
                 tb.BackColor = FQ.White; tb.ForeColor = FQ.Text; tb.BorderStyle = BorderStyle.FixedSingle; d.Controls.Add(tb);
                 string result = null;
@@ -8571,7 +8569,7 @@ static class CsUi
             {
                 d.Text = title; d.FormBorderStyle = FormBorderStyle.FixedDialog; d.StartPosition = FormStartPosition.CenterParent;
                 d.MinimizeBox = false; d.MaximizeBox = false; d.ShowInTaskbar = false; d.BackColor = FQ.Body; d.ForeColor = FQ.Text;
-                d.ClientSize = new Size(Dpi.S(400), Dpi.S(200)); Ui.ApplyDialogStyle(d);
+                d.ClientSize = new Size(Dpi.S(400), Dpi.S(200));
                 TextBox tb = new TextBox(); tb.Multiline = true; tb.ScrollBars = ScrollBars.Vertical; tb.MaxLength = 500;
                 tb.Text = val ?? ""; tb.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(368), Dpi.S(130));
                 tb.BackColor = FQ.White; tb.ForeColor = FQ.Text; tb.BorderStyle = BorderStyle.FixedSingle; d.Controls.Add(tb);
@@ -8606,7 +8604,8 @@ static class CsUi
             ChatSkin s = ChatSkin.Current;
             Body = s.Body; Head = s.Card; Panel = s.Rail; White = s.Card; Card = s.Card;
             Border = s.Line; Accent = s.Accent; Highlight = s.Highlight;
-            Text = Theme.Text; Hint = Theme.Hint;
+            // 传书皮肤全部是浅色表面，文字固定用深墨色/中灰蓝，不跟随全局深色主题，避免白底白字
+            Text = Color.FromArgb(31, 35, 41); Hint = Color.FromArgb(106, 114, 128);
         }
     }
 
@@ -8629,9 +8628,9 @@ static class CsUi
             if (r.Width < 8 || r.Height < 8) return;
             using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(13)))
             {
-                using (SolidBrush b = new SolidBrush(Theme.Light ? Color.FromArgb(242, 243, 245) : Color.FromArgb(40, 43, 52)))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(242, 243, 245)))
                     g.FillPath(b, p);
-                Color line = Active ? FQ.Accent : (Theme.Light ? Color.FromArgb(235, 236, 240) : Color.FromArgb(58, 62, 74));
+                Color line = Active ? FQ.Accent : (Color.FromArgb(235, 236, 240));
                 using (Pen pen = new Pen(line, Active ? 1.4f : 1f)) g.DrawPath(pen, p);
             }
             base.OnPaint(e);
@@ -8698,7 +8697,7 @@ static class CsUi
             Rectangle t = Track();
             using (GraphicsPath tp = BubblePanel.RoundRect(t, t.Height / 2))
             {
-                using (SolidBrush b = new SolidBrush(Theme.Light ? Color.FromArgb(239, 241, 244) : Color.FromArgb(38, 41, 50)))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(239, 241, 244)))
                     g.FillPath(b, tp);
             }
             if (Items.Length == 0) return;
@@ -8713,9 +8712,9 @@ static class CsUi
                 {
                     using (GraphicsPath p = BubblePanel.RoundRect(r, r.Height / 2))
                     {
-                        using (SolidBrush b = new SolidBrush(Theme.Light ? Color.White : Color.FromArgb(58, 62, 74)))
+                        using (SolidBrush b = new SolidBrush(Color.White))
                             g.FillPath(b, p);
-                        using (Pen pen = new Pen(Theme.Light ? Color.FromArgb(225, 227, 232) : Color.FromArgb(72, 77, 92)))
+                        using (Pen pen = new Pen(Color.FromArgb(225, 227, 232)))
                             g.DrawPath(pen, p);
                     }
                 }
@@ -9720,7 +9719,6 @@ pullMsgs();setInterval(pullMsgs,2500);
             ClientSize = new Size(Dpi.S(404), Dpi.S(198));
             BackColor = FQ.Card; ForeColor = FQ.Text;
             Font = new Font("Microsoft YaHei", 9.5f);
-            Ui.ApplyDialogStyle(this);
             KeyPreview = true;
 
             Label title = new Label();
@@ -9900,7 +9898,17 @@ pullMsgs();setInterval(pullMsgs,2500);
             else
             {
                 if (autoWatch != null) autoWatch.Stop();
-                if (autoHidden) { autoHidden = false; AutoAnimTo(autoDockTop); }
+                if (autoAnim != null) autoAnim.Stop();
+                Rectangle scr = Screen.FromControl(this).Bounds;
+                if (autoHidden || Top < scr.Top)
+                {
+                    autoHidden = false;
+                    autoLeftAt = DateTime.MinValue;
+                    autoDockTop = scr.Top;
+                    autoDockLeft = Math.Max(scr.Left, Math.Min(Left, scr.Right - Width));
+                    Left = autoDockLeft;
+                    Top = scr.Top;
+                }
             }
         }
 
@@ -9945,7 +9953,13 @@ pullMsgs();setInterval(pullMsgs,2500);
             if (inside)
             {
                 autoLeftAt = DateTime.MinValue;
-                if (autoAnim == null || !autoAnim.Enabled) { autoDockTop = Top; autoDockLeft = Left; }
+                if (autoAnim == null || !autoAnim.Enabled)
+                {
+                    Rectangle scr = Screen.FromControl(this).Bounds;
+                    autoDockLeft = Left;
+                    // 只记录完整可见的位置，绝不把滑出动画中途的负坐标记成停靠点
+                    autoDockTop = Math.Max(scr.Top, Top);
+                }
                 return;
             }
             if (autoLeftAt == DateTime.MinValue) autoLeftAt = DateTime.Now;
@@ -9955,10 +9969,11 @@ pullMsgs();setInterval(pullMsgs,2500);
         void AutoHideNow()
         {
             if (!autoHide || autoHidden) return;
-            autoDockTop = Top;
-            autoDockLeft = Left;
+            if (autoAnim != null && autoAnim.Enabled) autoAnim.Stop();
             autoHidden = true;
             Rectangle scr = Screen.FromControl(this).Bounds;
+            if (autoDockTop < scr.Top || autoDockTop > scr.Bottom - Dpi.S(60)) autoDockTop = scr.Top;
+            autoDockLeft = Math.Max(scr.Left, Math.Min(autoDockLeft, scr.Right - Width));
             AutoAnimTo(scr.Top - Height + AutoPeek);
         }
 
@@ -9967,6 +9982,9 @@ pullMsgs();setInterval(pullMsgs,2500);
             if (!autoHidden) return;
             autoHidden = false;
             autoLeftAt = DateTime.MinValue;
+            Rectangle scr = Screen.FromControl(this).Bounds;
+            if (autoDockTop < scr.Top || autoDockTop > scr.Bottom - Dpi.S(60)) autoDockTop = scr.Top;
+            autoDockLeft = Math.Max(scr.Left, Math.Min(autoDockLeft, scr.Right - Width));
             Left = autoDockLeft;
             AutoAnimTo(autoDockTop);
         }
@@ -10213,6 +10231,7 @@ pullMsgs();setInterval(pullMsgs,2500);
         void ShowMainMenu(Button anchor)
         {
             ContextMenuStrip m = new ContextMenuStrip();
+            Ui.StyleMenu(m);
             if (!AppData.IntranetMode)
                 AddItem(m, I18n.T("csWeatherCity") + (string.IsNullOrEmpty(AppData.WeatherCityManual) ? I18n.T("csAutoLoc") : AppData.WeatherCityManual), delegate { SetWeatherCity(); });
             AddItem(m, I18n.T("csProfile"), delegate { ChuanShu.OpenProfile(); });
@@ -10221,7 +10240,6 @@ pullMsgs();setInterval(pullMsgs,2500);
             AddItem(m, I18n.T("csNewGroup"), delegate { NewGroup(); });
             ToolStripMenuItem ah = new ToolStripMenuItem(I18n.T("csDockHide"));
             ah.Checked = autoHide;
-            ah.ForeColor = FQ.Text;
             ah.Click += delegate { SetAutoHide(!autoHide); };
             m.Items.Add(ah);
             AddItem(m, I18n.T("csExit"), delegate { ChuanShu.ExitCs(); });
@@ -10449,7 +10467,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             searchPanel.Controls.Add(searchField);
 
             searchBox = new TextBox();
-            searchBox.BackColor = Theme.Light ? Color.FromArgb(242, 243, 245) : Color.FromArgb(40, 43, 52);
+            searchBox.BackColor = Color.FromArgb(242, 243, 245);
             searchBox.ForeColor = FQ.Text;
             searchBox.BorderStyle = BorderStyle.None;
             searchBox.TextChanged += delegate { RefreshContacts(); UpdateSearchHint(); };
@@ -10515,6 +10533,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             };
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Opening += delegate { BuildMenu(menu); };
+            Ui.StyleMenu(menu);
             tree.ContextMenuStrip = menu;
             content.Controls.Add(tree);
 
@@ -10570,7 +10589,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             if (signEdit != null && !signEdit.IsDisposed) { signEdit.Focus(); signEdit.SelectAll(); return; }
             TextBox t = new TextBox();
             t.BorderStyle = BorderStyle.FixedSingle;
-            t.BackColor = Theme.FieldBg; t.ForeColor = FQ.Text;
+            t.BackColor = FQ.White; t.ForeColor = FQ.Text;
             t.Font = new Font("Microsoft YaHei", 9f);
             t.MaxLength = 150;
             t.Text = AppData.CsSign;
@@ -10643,7 +10662,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             if (ipLab != null) ipLab.ForeColor = FQ.Hint;
             if (searchBox != null)
             {
-                searchBox.BackColor = Theme.Light ? Color.FromArgb(242, 243, 245) : Color.FromArgb(40, 43, 52);
+                searchBox.BackColor = Color.FromArgb(242, 243, 245);
                 searchBox.ForeColor = FQ.Text;
             }
             if (searchHint != null) { searchHint.ForeColor = FQ.Hint; searchHint.BackColor = searchBox == null ? FQ.White : searchBox.BackColor; }
@@ -11180,7 +11199,6 @@ pullMsgs();setInterval(pullMsgs,2500);
         static void AddItem(ContextMenuStrip menu, string text, EventHandler onClick)
         {
             ToolStripMenuItem it = new ToolStripMenuItem(text);
-            it.ForeColor = FQ.Text;
             it.Click += onClick;
             menu.Items.Add(it);
         }
@@ -11411,12 +11429,12 @@ pullMsgs();setInterval(pullMsgs,2500);
                 return;
             }
             using (GraphicsPath p = BubblePanel.RoundRect(r, Radius))
-            using (SolidBrush b = new SolidBrush(Theme.Light ? Color.White : Color.FromArgb(30, 33, 42)))
+            using (SolidBrush b = new SolidBrush(Color.White))
                 g.FillPath(b, p);
             // 边框与填充共用圆角矩形并内缩 1px，圆角闭合完整，缩放 / 聚焦重绘时不会出现断线
             Rectangle br = new Rectangle(0, 0, Math.Max(1, r.Width - 1), Math.Max(1, r.Height - 1));
             using (GraphicsPath bp = BubblePanel.RoundRect(br, Radius))
-            using (Pen pen = new Pen(Active ? FQ.Accent : (Theme.Light ? Color.FromArgb(226, 228, 233) : Color.FromArgb(56, 61, 74)), Active ? 1.6f : 1f))
+            using (Pen pen = new Pen(Active ? FQ.Accent : (Color.FromArgb(226, 228, 233)), Active ? 1.6f : 1f))
                 g.DrawPath(pen, bp);
         }
     }
@@ -11546,9 +11564,9 @@ pullMsgs();setInterval(pullMsgs,2500);
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             if (hot)
-                using (SolidBrush b = new SolidBrush(Theme.Light ? Color.FromArgb(236, 238, 242) : Color.FromArgb(48, 52, 62)))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(236, 238, 242)))
                     g.FillRectangle(b, ClientRectangle);
-            Color c = Theme.Light ? Color.FromArgb(88, 92, 100) : Color.FromArgb(178, 184, 194);
+            Color c = Color.FromArgb(88, 92, 100);
             using (Pen pen = new Pen(c, 1.5f))
             using (SolidBrush br = new SolidBrush(c))
             {
@@ -11735,8 +11753,8 @@ class PeerInfoBox : Control
             Rectangle cap = new Rectangle((Width - w) / 2, (Height - h) / 2, w, h);
             using (GraphicsPath p = BubblePanel.RoundRect(cap, Dpi.S(4)))
             {
-                Color bg = hover ? Theme.Accent
-                    : (Theme.Light ? Color.FromArgb(206, 211, 220) : Color.FromArgb(74, 80, 96));
+                Color bg = hover ? FQ.Accent
+                    : (Color.FromArgb(206, 211, 220));
                 using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, p);
             }
 
@@ -11780,8 +11798,8 @@ class PeerInfoBox : Control
             Rectangle cap = new Rectangle((Width - w) / 2, (Height - h) / 2, w, h);
             using (GraphicsPath p = BubblePanel.RoundRect(cap, Dpi.S(4)))
             {
-                Color bg = hover ? Theme.Accent
-                    : (Theme.Light ? Color.FromArgb(206, 211, 220) : Color.FromArgb(74, 80, 96));
+                Color bg = hover ? FQ.Accent
+                    : (Color.FromArgb(206, 211, 220));
                 using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, p);
             }
 
@@ -11804,9 +11822,8 @@ class CsGroupAlbumForm : Form
         Icon = Ui.AppIcon();
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(Dpi.S(680), Dpi.S(500));
-        BackColor = Theme.FieldBg; ForeColor = FQ.Text;
+        BackColor = FQ.Body; ForeColor = FQ.Text;
         Font = new Font("Microsoft YaHei", 9f);
-        Ui.ApplyDialogStyle(this);
         MinimizeBox = false; MaximizeBox = false; ShowInTaskbar = false;
 
         ImageList thumbs = new ImageList();
@@ -11817,7 +11834,7 @@ class CsGroupAlbumForm : Form
         list.View = View.LargeIcon;
         list.LargeImageList = thumbs;
         list.BorderStyle = BorderStyle.None;
-        list.BackColor = Theme.FieldBg; list.ForeColor = FQ.Text;
+        list.BackColor = FQ.Card; list.ForeColor = FQ.Text;
         list.SetBounds(Dpi.S(14), Dpi.S(14), ClientSize.Width - Dpi.S(28), ClientSize.Height - Dpi.S(28));
         Controls.Add(list);
 
@@ -11870,7 +11887,7 @@ class CsGroupAlbumForm : Form
         Bitmap b = new Bitmap(s, s);
         using (Graphics g = Graphics.FromImage(b))
         {
-            g.Clear(Theme.Light ? Color.FromArgb(238, 240, 244) : Color.FromArgb(52, 56, 66));
+            g.Clear(Color.FromArgb(238, 240, 244));
             using (Font f = new Font("Microsoft YaHei", 7.5f))
             using (SolidBrush br = new SolidBrush(FQ.Hint))
             {
@@ -12740,8 +12757,8 @@ class CsGroupFilesForm : Form
                 Rectangle r = new Rectangle((inputGrip.Width - w) / 2, Dpi.S(2), w, Dpi.S(4));
                 using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(2)))
                 using (SolidBrush b = new SolidBrush(gripHot
-                    ? (Theme.Light ? Color.FromArgb(160, 166, 178) : Color.FromArgb(120, 128, 144))
-                    : (Theme.Light ? Color.FromArgb(200, 205, 214) : Color.FromArgb(86, 92, 106))))
+                    ? (Color.FromArgb(160, 166, 178))
+                    : (Color.FromArgb(200, 205, 214))))
                     g.FillPath(b, p);
             };
             inputGrip.MouseEnter += delegate { gripHot = true; inputGrip.Invalidate(); };
@@ -13017,7 +13034,7 @@ class CsGroupFilesForm : Form
             b.Font = new Font("Segoe UI Emoji", 13f);
             b.ForeColor = FQ.Text; b.BackColor = CardBg();
             b.FlatAppearance.BorderSize = 0;
-            b.FlatAppearance.MouseOverBackColor = Theme.Light ? Color.FromArgb(238, 240, 243) : Color.FromArgb(46, 50, 60);
+            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(238, 240, 243);
             b.Size = new Size(Dpi.S(30), Dpi.S(28));
             b.TabStop = false;
             b.Click += onClick;
@@ -13379,7 +13396,7 @@ class CsGroupFilesForm : Form
             }
             using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(8)))
             {
-                using (SolidBrush b = new SolidBrush(Theme.Light ? Color.FromArgb(246, 247, 250) : Color.FromArgb(30, 34, 43)))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(246, 247, 250)))
                     g.FillPath(b, p);
                 using (Pen pen = new Pen(LineCol(), 1)) g.DrawPath(pen, p);
             }
@@ -13421,7 +13438,7 @@ class CsGroupFilesForm : Form
             b.BackColor = CardBg(); b.ForeColor = FQ.Hint;
             b.Font = new Font("Microsoft YaHei", 9f);
             b.FlatAppearance.BorderSize = 0;
-            b.FlatAppearance.MouseOverBackColor = Theme.Light ? Color.FromArgb(238, 240, 243) : Color.FromArgb(46, 50, 60);
+            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(238, 240, 243);
             b.Size = new Size(Dpi.S(60), Dpi.S(28));
             b.Click += onClick;
             return b;
@@ -14017,7 +14034,7 @@ class CsGroupFilesForm : Form
             else
             {
                 pill.ForeColor = FQ.Hint;
-                pill.BackColor = Theme.Light ? Color.FromArgb(226, 228, 232) : Color.FromArgb(46, 50, 60);
+                pill.BackColor = Color.FromArgb(226, 228, 232);
             }
             pill.Font = new Font("Microsoft YaHei", 8.5f);
             Size sz = TextRenderer.MeasureText(pill.Text, pill.Font);
@@ -14584,7 +14601,7 @@ class CsGroupFilesForm : Form
                 t.Left = Dpi.S(16); t.Top = Dpi.S(38); t.Width = Dpi.S(368); t.Height = Dpi.S(130);
                 t.MaxLength = 500;
                 t.Text = def ?? "";
-                t.BackColor = Theme.Light ? Color.White : Color.FromArgb(38, 42, 52);
+                t.BackColor = Color.White;
                 t.ForeColor = FQ.Text; t.BorderStyle = BorderStyle.FixedSingle;
                 Button cancel = Ui.ModernButton(I18n.T("dmCancel"), false);
                 cancel.SetBounds(Dpi.S(16), Dpi.S(184), Dpi.S(176), Dpi.S(32));
@@ -14669,7 +14686,7 @@ class CsGroupFilesForm : Form
                 TextBox t = new TextBox();
                 t.Left = Dpi.S(16); t.Top = Dpi.S(42); t.Width = Dpi.S(288);
                 t.Text = def;
-                t.BackColor = Theme.Light ? Color.White : Color.FromArgb(38, 42, 52);
+                t.BackColor = Color.White;
                 t.ForeColor = FQ.Text; t.BorderStyle = BorderStyle.FixedSingle;
 
                 Button cancel = Ui.ModernButton(I18n.T("dmCancel"), false);
@@ -14886,7 +14903,7 @@ class CsGroupFilesForm : Form
                     it.TextAlign = ContentAlignment.MiddleLeft;
                     it.Cursor = Cursors.Hand;
                     it.SetBounds(Dpi.S(6), y, list.Width - Dpi.S(12), rowH);
-                    it.MouseEnter += delegate { it.BackColor = Theme.Light ? Color.FromArgb(236, 238, 242) : Color.FromArgb(48, 52, 62); };
+                    it.MouseEnter += delegate { it.BackColor = Color.FromArgb(236, 238, 242); };
                     it.MouseLeave += delegate { it.BackColor = CardBg(); };
                     it.Click += delegate
                     {
@@ -15060,7 +15077,7 @@ class CsGroupFilesForm : Form
                 rowsPanel.Top = -vScroll.Value;
             }
             Color old = target.BackColor;
-            target.BackColor = Theme.Light ? Color.FromArgb(255, 246, 214) : Color.FromArgb(68, 60, 38);
+            target.BackColor = Color.FromArgb(255, 246, 214);
             System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
             t.Interval = 1100;
             t.Tick += delegate
@@ -15163,12 +15180,12 @@ class CsGroupFilesForm : Form
             Shown += delegate { CsUi.HideTitleIcon(this); };
         }
 
-        Color Bg() { return Theme.Light ? Color.FromArgb(247, 248, 250) : Color.FromArgb(23, 25, 31); }
+        Color Bg() { return Color.FromArgb(247, 248, 250); }
         Color CardBg() { return ChatSkin.Current.Card; }
-        Color SearchBg() { return Theme.Light ? Color.FromArgb(241, 242, 245) : Color.FromArgb(39, 43, 53); }
+        Color SearchBg() { return Color.FromArgb(241, 242, 245); }
         Color LineCol() { return ChatSkin.Current.Line; }
-        Color SelBg() { return Theme.Light ? Color.FromArgb(232, 242, 255) : Color.FromArgb(38, 49, 68); }
-        Color BodyCol() { return Theme.Light ? Color.FromArgb(78, 82, 90) : Color.FromArgb(198, 204, 214); }
+        Color SelBg() { return Color.FromArgb(232, 242, 255); }
+        Color BodyCol() { return Color.FromArgb(78, 82, 90); }
 
         void Build()
         {
@@ -15606,7 +15623,7 @@ class CsGroupFilesForm : Form
             Cursor = Cursors.Hand;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
                 | ControlStyles.UserPaint, true);
-            BackColor = Theme.Light ? Color.White : Color.FromArgb(30, 33, 42);
+            BackColor = Color.White;
         }
         protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
@@ -15615,7 +15632,7 @@ class CsGroupFilesForm : Form
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             if (hot)
-                using (SolidBrush b = new SolidBrush(Theme.Light ? Color.FromArgb(244, 245, 247) : Color.FromArgb(42, 46, 56)))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(244, 245, 247)))
                     g.FillRectangle(b, ClientRectangle);
             Color c = Active ? FQ.Accent : FQ.Hint;
             using (Pen pen = new Pen(c, 1.4f))
@@ -16928,8 +16945,7 @@ class CsGroupFilesForm : Form
             StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
             ClientSize = new Size(Dpi.S(660), Dpi.S(500));
-            BackColor = Theme.Light ? Color.White : Color.FromArgb(30, 33, 42);
-            Ui.ApplyDialogStyle(this);
+            BackColor = FQ.Body;
             ForeColor = FQ.Text;
             Font = new Font("Microsoft YaHei", 9f);
             Shown += delegate { CsUi.HideTitleIcon(this); };
@@ -16945,7 +16961,7 @@ class CsGroupFilesForm : Form
 
             search = new TextBox();
             search.BorderStyle = BorderStyle.FixedSingle;
-            search.BackColor = Theme.Light ? Color.FromArgb(246, 247, 250) : Color.FromArgb(40, 44, 54);
+            search.BackColor = Color.FromArgb(246, 247, 250);
             search.ForeColor = FQ.Text;
             search.SetBounds(Dpi.S(16), Dpi.S(62), Dpi.S(300), Dpi.S(26));
             search.TextChanged += delegate { BuildTree(); };
@@ -16953,7 +16969,7 @@ class CsGroupFilesForm : Form
             Label searchHint = new Label();
             searchHint.Text = I18n.T("csPickSearch");
             searchHint.ForeColor = FQ.Hint;
-            searchHint.BackColor = Theme.Light ? Color.FromArgb(246, 247, 250) : Color.FromArgb(40, 44, 54);
+            searchHint.BackColor = Color.FromArgb(246, 247, 250);
             searchHint.AutoSize = true;
             searchHint.Location = new Point(Dpi.S(22), Dpi.S(68));
             searchHint.Cursor = Cursors.IBeam;
@@ -16972,7 +16988,7 @@ class CsGroupFilesForm : Form
             tree.ShowLines = false;
             tree.ShowPlusMinus = true;
             tree.BorderStyle = BorderStyle.FixedSingle;
-            tree.BackColor = Theme.Light ? Color.White : Color.FromArgb(34, 38, 47);
+            tree.BackColor = Color.White;
             tree.ForeColor = FQ.Text;
             tree.AfterCheck += delegate(object s, TreeViewEventArgs e)
             {
@@ -17020,7 +17036,7 @@ class CsGroupFilesForm : Form
             chosen = new ListBox();
             chosen.SetBounds(Dpi.S(340), Dpi.S(42), Dpi.S(304), Dpi.S(352));
             chosen.BorderStyle = BorderStyle.FixedSingle;
-            chosen.BackColor = Theme.Light ? Color.FromArgb(249, 250, 252) : Color.FromArgb(34, 38, 47);
+            chosen.BackColor = Color.FromArgb(249, 250, 252);
             chosen.ForeColor = FQ.Text;
             chosen.Font = new Font("Microsoft YaHei", 9.5f);
             chosen.DoubleClick += delegate
@@ -17256,7 +17272,7 @@ class CsGroupFilesForm : Form
                     Rectangle r = new Rectangle(1, 1, tile.Width - 3, tile.Height - 3);
                     using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(10)))
                     {
-                        using (SolidBrush b = new SolidBrush(hot ? FQ.Highlight : Theme.FieldBg)) g.FillPath(b, p);
+                        using (SolidBrush b = new SolidBrush(hot ? FQ.Highlight : FQ.Card)) g.FillPath(b, p);
                         using (Pen pen = new Pen(picked ? FQ.Accent : (hot ? FQ.Accent : FQ.Border), picked ? 2f : 1f)) g.DrawPath(pen, p);
                     }
                 };
@@ -17407,7 +17423,7 @@ class CsGroupFilesForm : Form
 
             box = new TextBox();
             box.BorderStyle = BorderStyle.FixedSingle;
-            box.BackColor = Theme.FieldBg;
+            box.BackColor = FQ.White;
             box.ForeColor = FQ.Text;
             box.Font = new Font("Microsoft YaHei", 9f);
             box.MaxLength = 80;
@@ -18003,7 +18019,7 @@ class FigurePick : Control
                 Rectangle r = new Rectangle(0, 0, lvCard.Width - 1, lvCard.Height - 1);
                 using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(9)))
                 {
-                    using (SolidBrush b = new SolidBrush(Theme.FieldBg)) g.FillPath(b, p);
+                    using (SolidBrush b = new SolidBrush(FQ.Body)) g.FillPath(b, p);
                     using (Pen pen = new Pen(FQ.Border)) g.DrawPath(pen, p);
                 }
             };
@@ -18045,7 +18061,7 @@ class FigurePick : Control
                 Rectangle r = new Rectangle(0, 0, contactCard.Width - 1, contactCard.Height - 1);
                 using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(9)))
                 {
-                    using (SolidBrush b = new SolidBrush(Theme.FieldBg)) g.FillPath(b, p);
+                    using (SolidBrush b = new SolidBrush(FQ.Body)) g.FillPath(b, p);
                     using (Pen pen = new Pen(FQ.Border)) g.DrawPath(pen, p);
                 }
             };
@@ -18218,7 +18234,7 @@ class FigurePick : Control
             CommitSignEdit();   // 正在编辑签名时先保存签名，避免丢失
             TextBox t = new TextBox();
             t.BorderStyle = BorderStyle.FixedSingle;
-            t.BackColor = Theme.FieldBg; t.ForeColor = FQ.Text;
+            t.BackColor = FQ.White; t.ForeColor = FQ.Text;
             t.Font = new Font("Microsoft YaHei", 12f, FontStyle.Bold);
             CsUi.HookNickBox(t);
             t.Text = CsUi.ClipNick(AppData.CsNick == null ? "" : AppData.CsNick);
@@ -18276,7 +18292,7 @@ class FigurePick : Control
             t.ScrollBars = ScrollBars.Vertical;
             t.AcceptsReturn = true;
             t.BorderStyle = BorderStyle.FixedSingle;
-            t.BackColor = Theme.FieldBg; t.ForeColor = FQ.Text;
+            t.BackColor = FQ.White; t.ForeColor = FQ.Text;
             t.Font = new Font("Microsoft YaHei", 9f);
             t.MaxLength = 150;
             t.Text = AppData.CsSign == null ? "" : AppData.CsSign;
@@ -18522,7 +18538,7 @@ class FigurePick : Control
 
             search = new TextBox();
             search.BorderStyle = BorderStyle.FixedSingle;
-            search.BackColor = Theme.Light ? Color.FromArgb(244, 246, 249) : Color.FromArgb(42, 46, 56);
+            search.BackColor = Color.FromArgb(244, 246, 249);
             search.ForeColor = FQ.Text;
             search.SetBounds(Dpi.S(14), Dpi.S(12), Dpi.S(260), Dpi.S(25));
             search.TextChanged += delegate { RefreshList(); };
