@@ -94,10 +94,11 @@ namespace DesktopGrids
         public static string CustomSkin = "";       // 自定义皮肤图片路径（压缩后的内置副本）
         public static string CustomFill = "tile";   // tile 平铺 | stretch 拉伸
         public static string Animal = "rat";        // 兼容旧版：12生肖键
-                public static bool ShowWallWidget = true;     // 桌面右上角壁纸挂件是否显示
+                public static bool ShowWallWidget = false;     // 桌面右上角壁纸挂件是否显示（默认不开启）
+        public static bool WallWidgetDefaultOff = true; // 迁移标记：旧配置 wallWidget=1 按新默认关闭一次
         public static int WidgetX = -1;              // 挂件位置，-1 表示默认右上角
         public static int WidgetY = -1;
-        public static string WidgetIcon = "";        // 挂件图标：空=默认 logo，否则为节气键
+        public static string WidgetIcon = "";        // 挂件图标：空=默认佩戴等级徽章，否则为节气键
         public static int SnapMs = 30;               // 挂件回弹复位时长（毫秒，10..100），默认 0.03 秒
         public static string SearchView = "list";   // 文件搜索视图：list 列表 | icon 图标
         public static string WidgetStyle = "guofeng"; // 挂件节气图标风格：guofeng 国风 | cartoon 卡通 | guoman 国漫 | film 影视 | game 游戏3D
@@ -276,6 +277,10 @@ namespace DesktopGrids
         public static void LoadSettings()
         {
             Transparency = 95;
+            ShowWallWidget = false;
+            WallWidgetDefaultOff = true;
+            bool savedWallWidget = false;
+            bool sawWallWidgetDefaultOff = false;
             try
             {
                 if (!File.Exists(SetFile)) return;
@@ -350,7 +355,8 @@ namespace DesktopGrids
                         }
                     }
                     else if (k == "animal") { string v = p[1].Trim().ToLowerInvariant(); if (Array.IndexOf(DesktopGrids.Skin.AnimalKeys, v) >= 0) { Animal = v; if (string.IsNullOrEmpty(SkinKey)) SkinKey = v; } }
-                    else if (k == "wallWidget") ShowWallWidget = p[1].Trim() != "0";
+                    else if (k == "wallWidget") savedWallWidget = p[1].Trim() != "0";
+                    else if (k == "wallWidgetDefaultOff") sawWallWidgetDefaultOff = p[1].Trim() == "1";
                     else if (k == "widgetX") { int v; if (int.TryParse(p[1].Trim(), out v)) WidgetX = v; }
                     else if (k == "widgetY") { int v; if (int.TryParse(p[1].Trim(), out v)) WidgetY = v; }
                     else if (k == "widgetIcon") WidgetIcon = p[1].Trim();
@@ -468,6 +474,9 @@ namespace DesktopGrids
             catch { }
             if (!global::IslandPalette.IsValid(IslandPalette)) IslandPalette = "obsidian";
             IslandEnabled = true;   // 灵动岛为常驻主入口，旧配置 islandEnabled=0 一律忽略
+            // 壁纸挂件新默认关闭：旧配置没有迁移标记时忽略旧默认写出的 wallWidget=1，之后保留用户的开启选择
+            ShowWallWidget = sawWallWidgetDefaultOff && savedWallWidget;
+            WallWidgetDefaultOff = true;
             // 旧配置的该键为空串时补上默认快捷短语
             if (CsAutoAway && CsStatus != "away") CsAutoAway = false;
             if (string.IsNullOrEmpty(CsCustomPhrases)) CsCustomPhrases = "我在开会;我在忙;请稍等";
@@ -521,6 +530,7 @@ namespace DesktopGrids
                 "customFill=" + CustomFill + Environment.NewLine +
                                 "animal=" + Animal + Environment.NewLine +
                 "wallWidget=" + (ShowWallWidget ? "1" : "0") + Environment.NewLine +
+                "wallWidgetDefaultOff=1" + Environment.NewLine +
                 "widgetX=" + WidgetX + Environment.NewLine +
                 "widgetY=" + WidgetY + Environment.NewLine +
                 "widgetIcon=" + WidgetIcon + Environment.NewLine +
@@ -4049,11 +4059,23 @@ namespace DesktopGrids
         }
 
 
+        // 挂件默认图标：当前佩戴的等级徽章（未手动选择时即已获得的最高等级徽章）；资源异常时回退应用 Logo
+        public static Bitmap WidgetDefaultBitmap(int size)
+        {
+            try
+            {
+                Bitmap b = Level.Badge(size);
+                if (b != null) return b;
+            }
+            catch { }
+            return Ui.AppIconBitmap(size);
+        }
+
         public static Bitmap WidgetBitmap(string key, int size)
         {
-            if (string.IsNullOrEmpty(key)) return Ui.AppIconBitmap(size);
+            if (string.IsNullOrEmpty(key)) return WidgetDefaultBitmap(size);
             int ti = Array.IndexOf(TermKeys, key);
-            if (ti < 0) return Ui.AppIconBitmap(size);
+            if (ti < 0) return WidgetDefaultBitmap(size);
             string ck = key + "_" + size + "_" + AppData.WidgetStyle;
             if (_widget.ContainsKey(ck)) return _widget[ck];
 
@@ -5167,7 +5189,6 @@ namespace DesktopGrids
             { "desktopShortcut", "创建桌面快捷方式", "Create desktop shortcut" },
             { "wallWidget",     "显示壁纸挂件", "Show wallpaper widget" },
             { "islandWidget",   "显示灵动岛", "Show dynamic island" },
-            { "islandAlwaysOnHint", "灵动岛为常驻主入口，不可关闭", "Dynamic island is always on" },
             { "islandPaletteTitle", "胶囊配色", "Capsule palette" },
             { "islandPalette_smoked", "烟熏玻璃 · 金", "Smoked glass · Gold" },
             { "islandPalette_obsidian", "曜石黑 · 暖橙", "Obsidian (amber)" },
@@ -5338,7 +5359,7 @@ namespace DesktopGrids
             { "remindNextWall", "换下一张壁纸", "Next wallpaper" },
             { "hideWidget",     "隐藏挂件", "Hide widget" },
             { "widgetIcon",     "挂件图标", "Widget icon" },
-            { "widgetDefault",   "默认", "Default" },
+            { "widgetDefault",   "默认徽章", "Default badge" },
             { "snapSpeed",       "复位速度", "Snap-back speed" },
             { "snapSpeedLabel",  "{0} ms", "{0} ms" },
             { "theme",          "主题", "Theme" },
@@ -10128,6 +10149,7 @@ namespace DesktopGrids
         {
             try { AppData.SaveSettings(); } catch { }
             ApplyLogo();
+            try { RefreshWidgetIcon(); } catch { }   // 挂件默认图标跟随佩戴徽章联动
             try { if (settingsForm != null && !settingsForm.IsDisposed) settingsForm.RefreshLang(); } catch { }
             try { ChuanShu.RefreshProfile(); } catch { }
             RefreshAll();
@@ -13731,8 +13753,9 @@ namespace DesktopGrids
             zh.Click += delegate { TrayApp.Current.SetLang("zh"); Switch("general"); };
             en.Click += delegate { TrayApp.Current.SetLang("en"); Switch("general"); };
 
-            // 选项：开机自启 / 桌面快捷方式 / 壁纸挂件 / 挂件复位速度
-            Panel c3 = Card(c2.Top + c2.Height + Dpi.S(18), Dpi.S(250));
+            // 选项：开机自启 / 桌面快捷方式 / 壁纸挂件（挂件关闭时收起复位与速度项）
+            bool wallOn = AppData.ShowWallWidget;
+            Panel c3 = Card(c2.Top + c2.Height + Dpi.S(18), Dpi.S(wallOn ? 250 : 104));
             CheckBox auto = new CheckBox();
             auto.Text = I18n.T("autoStart");
             auto.ForeColor = Theme.Text;
@@ -13762,56 +13785,61 @@ namespace DesktopGrids
             wchk.AutoSize = true;
             wchk.Checked = AppData.ShowWallWidget;
             wchk.Location = new Point(Dpi.S(22), Dpi.S(94));
-            wchk.CheckedChanged += delegate { TrayApp.Current.SetWallWidget(wchk.Checked); };
+            wchk.CheckedChanged += delegate
+            {
+                if (TrayApp.Current != null) TrayApp.Current.SetWallWidget(wchk.Checked);
+                else { AppData.ShowWallWidget = wchk.Checked; Save(); }
+                // 同页重建：开启后立即露出挂件图标 / 复位项，关闭后立即收起；延迟到消息循环避免事件内销毁控件
+                try
+                {
+                    if (IsHandleCreated) BeginInvoke(new MethodInvoker(delegate { if (!IsDisposed) Switch("general"); }));
+                    else Switch("general");
+                }
+                catch { try { Switch("general"); } catch { } }
+            };
             c3.Controls.Add(wchk);
 
-            // 灵动岛为常驻主入口（天气 / 音乐 / 待办 / 消息 / 桌面方格都依赖它），不提供关闭开关
-            Label islandHint = new Label();
-            islandHint.Text = I18n.T("islandAlwaysOnHint");
-            islandHint.ForeColor = Theme.Hint;
-            islandHint.Font = new Font("Microsoft YaHei", 8f);
-            islandHint.AutoSize = true;
-            islandHint.Location = new Point(Dpi.S(180), Dpi.S(97));
-            c3.Controls.Add(islandHint);
-
-            Button wallReset = Ui.ModernButton(I18n.T("wallWidgetReset"), false);
-            wallReset.SetBounds(Dpi.S(22), Dpi.S(124), Dpi.S(132), Dpi.S(28));
-            wallReset.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.ResetWallWidgetPos(); };
-            c3.Controls.Add(wallReset);
-
-            // 复位速度（10..100 ms）：标签在滑条上方，数值在标签行最右
-            Label snapName = new Label();
-            snapName.Text = I18n.T("snapSpeed");
-            snapName.ForeColor = Theme.Text;
-            snapName.AutoSize = false;
-            snapName.Location = new Point(Dpi.S(22), Dpi.S(174));
-            snapName.Size = new Size(Dpi.S(120), Dpi.S(24));
-            snapName.TextAlign = ContentAlignment.MiddleLeft;
-            c3.Controls.Add(snapName);
-
-            Label snapLab = new Label();
-            snapLab.Text = I18n.F("snapSpeedLabel", AppData.SnapMs);
-            snapLab.ForeColor = Theme.Hint;
-            snapLab.Font = new Font("Microsoft YaHei", 9f);
-            snapLab.Location = new Point(c3.Width - Dpi.S(132), Dpi.S(172));
-            snapLab.Size = new Size(Dpi.S(120), Dpi.S(26));
-            snapLab.TextAlign = ContentAlignment.MiddleRight;
-            c3.Controls.Add(snapLab);
-            TrackBar snap = new TrackBar();
-            snap.AutoSize = false;
-            snap.Minimum = 10; snap.Maximum = 100; snap.TickFrequency = 10;
-            snap.SmallChange = 10; snap.LargeChange = 10; snap.Value = AppData.SnapMs;
-            snap.SetBounds(Dpi.S(18), Dpi.S(202), c3.Width - Dpi.S(36), Dpi.S(32));
-            snap.ValueChanged += delegate
+            if (wallOn)
             {
-                int v = (int)Math.Round(snap.Value / 10.0) * 10;
-                v = Math.Max(10, Math.Min(100, v));
-                if (snap.Value != v) snap.Value = v;
-                AppData.SnapMs = v;
-                snapLab.Text = I18n.F("snapSpeedLabel", v);
-                Save();
-            };
-            c3.Controls.Add(snap);
+                Button wallReset = Ui.ModernButton(I18n.T("wallWidgetReset"), false);
+                wallReset.SetBounds(Dpi.S(22), Dpi.S(124), Dpi.S(132), Dpi.S(28));
+                wallReset.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.ResetWallWidgetPos(); };
+                c3.Controls.Add(wallReset);
+
+                // 复位速度（10..100 ms）：标签在滑条上方，数值在标签行最右
+                Label snapName = new Label();
+                snapName.Text = I18n.T("snapSpeed");
+                snapName.ForeColor = Theme.Text;
+                snapName.AutoSize = false;
+                snapName.Location = new Point(Dpi.S(22), Dpi.S(174));
+                snapName.Size = new Size(Dpi.S(120), Dpi.S(24));
+                snapName.TextAlign = ContentAlignment.MiddleLeft;
+                c3.Controls.Add(snapName);
+
+                Label snapLab = new Label();
+                snapLab.Text = I18n.F("snapSpeedLabel", AppData.SnapMs);
+                snapLab.ForeColor = Theme.Hint;
+                snapLab.Font = new Font("Microsoft YaHei", 9f);
+                snapLab.Location = new Point(c3.Width - Dpi.S(132), Dpi.S(172));
+                snapLab.Size = new Size(Dpi.S(120), Dpi.S(26));
+                snapLab.TextAlign = ContentAlignment.MiddleRight;
+                c3.Controls.Add(snapLab);
+                TrackBar snap = new TrackBar();
+                snap.AutoSize = false;
+                snap.Minimum = 10; snap.Maximum = 100; snap.TickFrequency = 10;
+                snap.SmallChange = 10; snap.LargeChange = 10; snap.Value = AppData.SnapMs;
+                snap.SetBounds(Dpi.S(18), Dpi.S(202), c3.Width - Dpi.S(36), Dpi.S(32));
+                snap.ValueChanged += delegate
+                {
+                    int v = (int)Math.Round(snap.Value / 10.0) * 10;
+                    v = Math.Max(10, Math.Min(100, v));
+                    if (snap.Value != v) snap.Value = v;
+                    AppData.SnapMs = v;
+                    snapLab.Text = I18n.F("snapSpeedLabel", v);
+                    Save();
+                };
+                c3.Controls.Add(snap);
+            }
 
             // 活动 / 喝水提醒：从壁纸挂件右键迁到设置页，关闭挂件不影响提醒
             Panel cRem = Card(c3.Top + c3.Height + Dpi.S(18), Dpi.S(116));
@@ -13869,44 +13897,49 @@ namespace DesktopGrids
             watMin.ValueChanged += delegate { ReminderEngine.SetMin(false, (int)watMin.Value); };
             cRem.Controls.Add(watMin);
 
-            // 挂件图标：默认 logo + 二十四节气（5 列 × 5 行）
-            Panel c4 = Card(cRem.Top + cRem.Height + Dpi.S(18), Dpi.S(660));
-            CardLabel(c4, I18n.T("widgetIcon"), 22, 20);
-            // 图标风格切换：国风 / 卡通 / 国漫 / 影视 / 游戏（植物水果位图，不再单列“植物”）
-            string[] styleKeys = { "guofeng", "cartoon", "guoman", "film", "game" };
-            string[] styleLabels = { I18n.T("styleGuofeng"), I18n.T("styleCartoon"), I18n.T("styleGuoman"), I18n.T("styleFilm"), I18n.T("styleGame") };
-            List<Button> styleBtns = new List<Button>();
-            for (int i = 0; i < styleKeys.Length; i++)
+            // 挂件图标：默认等级徽章 + 二十四节气（5 列 × 5 行）；仅在开启壁纸挂件后显示
+            int advTop = cRem.Top + cRem.Height + Dpi.S(18);
+            if (wallOn)
             {
-                string key = styleKeys[i];
-                Button b = SegButton(c4, styleLabels[i], AppData.WidgetStyle == key, 22 + i * 84, 52, 78);
-                string k = key;
-                b.Click += delegate
+                Panel c4 = Card(advTop, Dpi.S(660));
+                CardLabel(c4, I18n.T("widgetIcon"), 22, 20);
+                // 图标风格切换：国风 / 卡通 / 国漫 / 影视 / 游戏（植物水果位图，不再单列“植物”）
+                string[] styleKeys = { "guofeng", "cartoon", "guoman", "film", "game" };
+                string[] styleLabels = { I18n.T("styleGuofeng"), I18n.T("styleCartoon"), I18n.T("styleGuoman"), I18n.T("styleFilm"), I18n.T("styleGame") };
+                List<Button> styleBtns = new List<Button>();
+                for (int i = 0; i < styleKeys.Length; i++)
                 {
-                    AppData.WidgetStyle = k;
-                    Save();
-                    TrayApp.Current.RefreshWidgetIcon();
-                    for (int j = 0; j < styleKeys.Length; j++)
+                    string key = styleKeys[i];
+                    Button b = SegButton(c4, styleLabels[i], AppData.WidgetStyle == key, 22 + i * 84, 52, 78);
+                    string k = key;
+                    b.Click += delegate
                     {
-                        bool on = styleKeys[j] == k;
-                        styleBtns[j].BackColor = on ? Theme.Accent : Theme.FieldBg;
-                        styleBtns[j].ForeColor = on ? Color.White : Theme.Text;
-                    }
-                    RefreshItems(c4);
-                };
-                styleBtns.Add(b);
-            }
-            int cols = 5, tw = Dpi.S(88), th = Dpi.S(88), tg = Dpi.S(10);
-            BuildWidgetItem(c4, Dpi.S(22), Dpi.S(96), "", I18n.T("widgetDefault"));
-            for (int i = 0; i < Skin.TermKeys.Length; i++)
-            {
-                int col = (i + 1) % cols, row = (i + 1) / cols;
-                BuildWidgetItem(c4, Dpi.S(22) + col * (tw + tg), Dpi.S(96) + row * (th + Dpi.S(18)), Skin.TermKeys[i], Skin.TermName(i));
+                        AppData.WidgetStyle = k;
+                        Save();
+                        if (TrayApp.Current != null) TrayApp.Current.RefreshWidgetIcon();
+                        for (int j = 0; j < styleKeys.Length; j++)
+                        {
+                            bool on = styleKeys[j] == k;
+                            styleBtns[j].BackColor = on ? Theme.Accent : Theme.FieldBg;
+                            styleBtns[j].ForeColor = on ? Color.White : Theme.Text;
+                        }
+                        RefreshItems(c4);
+                    };
+                    styleBtns.Add(b);
+                }
+                int cols = 5, tw = Dpi.S(88), th = Dpi.S(88), tg = Dpi.S(10);
+                BuildWidgetItem(c4, Dpi.S(22), Dpi.S(96), "", I18n.T("widgetDefault"));
+                for (int i = 0; i < Skin.TermKeys.Length; i++)
+                {
+                    int col = (i + 1) % cols, row = (i + 1) / cols;
+                    BuildWidgetItem(c4, Dpi.S(22) + col * (tw + tg), Dpi.S(96) + row * (th + Dpi.S(18)), Skin.TermKeys[i], Skin.TermName(i));
+                }
+                advTop = c4.Top + c4.Height + Dpi.S(18);
             }
 
             // 已移除「弹窗背景图」（新外壳弹窗统一纯色，不再使用旧背景图资源）
             // 增强配置（时钟/天气/快捷键/更新源）低频专业，收进「高级 ▸」
-            int enhTop = AdvSection(c4.Top + c4.Height + Dpi.S(18), "general.adv",
+            int enhTop = AdvSection(advTop, "general.adv",
                 en0 ? "Advanced settings" : "高级设置",
                 en0 ? "clock · weather · hotkeys · update source"
                     : "时钟 · 天气 · 快捷键 · 更新源");
@@ -13992,7 +14025,7 @@ namespace DesktopGrids
                     g.DrawString(label, f, new SolidBrush(Theme.Text), new Rectangle(0, r.Bottom + Dpi.S(2), r.Width, Dpi.S(16)), CenterFormat());
             };
             string k = key;
-            p.Click += delegate { AppData.WidgetIcon = k; Save(); TrayApp.Current.RefreshWidgetIcon(); RefreshItems(parent); };
+            p.Click += delegate { AppData.WidgetIcon = k; Save(); if (TrayApp.Current != null) TrayApp.Current.RefreshWidgetIcon(); RefreshItems(parent); };
             parent.Controls.Add(p);
         }
 
