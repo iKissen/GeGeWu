@@ -15,7 +15,7 @@ using DesktopGrids;
 // · 收起态 = 左右对半的双色胶囊 168×38：左半强调色实块放天气（纯内网/无有效天气回退星期+日期），
 //   右半底色渐变按优先级放活动/喝水提醒 › 格格坞消息（图标 + 角标，1–9、>9 显 9+，可切圆点）› 时间；被窗口压住收 6px 细线
 // · 展开态 = 640 宽：左侧 20px 粗强调线 + 标签行（文档固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
-//   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条；默认只显示图标，悬停图标才在底部显示文件名）
+//   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条；文件夹和普通文件常显名称，程序项默认只显示图标、悬停才出名称）
 // · 标签即方格（继续读写 grids.ini 的 GridCfg）：右键标签 重命名 / 上移 / 下移 / 新建 / 删除，文档固定不可改
 static class Island
 {
@@ -432,6 +432,15 @@ static class IslandGrids
     }
 
     static bool IsResident(GridCfg g) { return g != null && (g.Kind == "file" || g.Kind == "folder"); }
+
+    // 程序项（快捷方式 / 便携程序）：图标本身可辨认，默认只显示图标、悬停再出名称；
+    // 文件夹和普通文件使用通用图标，必须常显名称才能区分。
+    public static bool IsProgramItem(string path, bool isDir)
+    {
+        if (isDir) return false;
+        string ext = Path.GetExtension(path ?? "").ToLowerInvariant();
+        return ext == ".lnk" || ext == ".url" || ext == ".appref-ms" || ext == ".exe";
+    }
 
     // 可编辑标签：启用中的普通方格按 Order 升序（Order 相同按原顺序）
     public static List<GridCfg> EditableGrids()
@@ -2208,13 +2217,15 @@ class IslandForm : HubForm
                     if (bmp != null) g.DrawImage(bmp, ir);
                 }
                 catch { }
-                if (hov)
+                // 文档标签全是文件/文件夹，一律常显名称；其它标签里程序项只显示图标，悬停再出名称
+                bool alwaysLabel = itemsKey == IslandGrids.DeskKey || !IslandGrids.IsProgramItem(it.Path, it.IsDir);
+                if (alwaysLabel || hov)
                 {
                     using (Font fl = F(11f, FontStyle.Regular))
                     {
                         string lb = ClipToWidth(g, it.Label, fl, S(58));
                         float lw = MW(g, lb, fl);
-                        Txt(g, lb, fl, Color.FromArgb(235, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
+                        Txt(g, lb, fl, Color.FromArgb(hov ? 255 : 232, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
                     }
                 }
                 HitItem h = new HitItem();
