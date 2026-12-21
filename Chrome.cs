@@ -203,6 +203,18 @@ static class Chrome
         }
     }
 
+    // 关闭 Win11 DWM 自带的 1px 窗口描边（卡片自己画圆角边，避免叠成双线）
+    internal static void NoSystemBorder(Form f)
+    {
+        try
+        {
+            if (f == null || !f.IsHandleCreated) return;
+            int none = unchecked((int)0xFFFFFFFE);   // DWMWA_COLOR_NONE
+            DwmSetWindowAttribute(f.Handle, 34, ref none, 4);
+        }
+        catch { }
+    }
+
     static void ApplyRoundRegion(Form f)
     {
         try
@@ -663,7 +675,7 @@ class CardForm : Form
         colFieldBorder = dark ? Color.FromArgb(56, 60, 70) : Color.FromArgb(223, 225, 231);
         colAccent = dark ? Color.FromArgb(224, 180, 84) : Color.FromArgb(201, 150, 43);
 
-        padX = Dpi.S(20); padTop = Dpi.S(20); padBottom = Dpi.S(18); btnH = Dpi.S(34); iconSize = Dpi.S(36); radius = Dpi.S(14);
+        padX = Dpi.S(20); padTop = Dpi.S(20); padBottom = Dpi.S(18); btnH = Dpi.S(34); iconSize = Dpi.S(36); radius = Dpi.S(8);   // 与 DWM 顶窗圆角一致，避免双线
         titleFont = new Font("Microsoft YaHei", 11.5f, FontStyle.Bold);
         descFont = new Font("Microsoft YaHei", 9.5f);
         btnFont = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
@@ -872,6 +884,7 @@ class CardForm : Form
     {
         base.OnHandleCreated(e);
         Chrome.ApplyDwm(this, dark);
+        Chrome.NoSystemBorder(this);
     }
 
     protected override void OnShown(EventArgs e)

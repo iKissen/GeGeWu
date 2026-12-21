@@ -154,9 +154,8 @@ static class IslandPalette
 
     public class Spec
     {
-        public Color Bg1, Bg2, Text, Sub, Tile, TileH, Accent, OnAccent, Edge;
-        public int EdgeAlpha, InnerHi;
-        public Color EdgeColor { get { return Color.FromArgb(EdgeAlpha, Edge.R, Edge.G, Edge.B); } }
+        public Color Bg1, Bg2, Text, Sub, Tile, TileH, Accent, OnAccent;
+        public int InnerHi;
         public Color InnerColor { get { return Color.FromArgb(InnerHi, 255, 255, 255); } }
     }
 
@@ -164,14 +163,14 @@ static class IslandPalette
 
     static readonly Dictionary<string, Spec> Specs = new Dictionary<string, Spec>
     {
-        { "obsidian", new Spec { Bg1 = C(38,40,47),   Bg2 = C(18,19,23),   Text = C(246,248,252), Sub = C(172,181,198), Tile = C(46,49,58),    TileH = C(64,68,80),    Accent = C(255,159,10), OnAccent = C(40,26,6),    Edge = C(255,255,255), EdgeAlpha = 71, InnerHi = 26 } },
-        { "pearl",    new Spec { Bg1 = C(252,253,255), Bg2 = C(232,236,242), Text = C(29,35,48),   Sub = C(96,106,124),  Tile = C(238,241,247), TileH = C(220,226,236), Accent = C(52,120,246), OnAccent = C(255,255,255), Edge = C(255,255,255), EdgeAlpha = 217, InnerHi = 90 } },
-        { "sakura",   new Spec { Bg1 = C(255,240,245), Bg2 = C(246,214,225), Text = C(104,40,63),  Sub = C(154,92,116),  Tile = C(250,226,235), TileH = C(244,202,217), Accent = C(231,84,128), OnAccent = C(255,255,255), Edge = C(255,255,255), EdgeAlpha = 224, InnerHi = 90 } },
-        { "mint",     new Spec { Bg1 = C(238,252,246), Bg2 = C(206,238,225), Text = C(24,86,67),   Sub = C(74,132,113),  Tile = C(222,244,234), TileH = C(198,232,217), Accent = C(48,190,138), OnAccent = C(12,62,45),    Edge = C(255,255,255), EdgeAlpha = 214, InnerHi = 90 } },
-        { "sky",      new Spec { Bg1 = C(238,248,255), Bg2 = C(202,226,247), Text = C(27,72,112),  Sub = C(80,124,158),  Tile = C(220,238,252), TileH = C(196,221,244), Accent = C(10,132,255), OnAccent = C(255,255,255), Edge = C(255,255,255), EdgeAlpha = 219, InnerHi = 90 } },
-        { "amber",    new Spec { Bg1 = C(255,248,235), Bg2 = C(246,220,179), Text = C(113,65,19),  Sub = C(153,108,62),  Tile = C(250,234,206), TileH = C(242,215,170), Accent = C(245,149,35), OnAccent = C(52,32,6),     Edge = C(255,255,255), EdgeAlpha = 230, InnerHi = 102 } },
-        { "violet",   new Spec { Bg1 = C(246,242,255), Bg2 = C(220,209,246), Text = C(70,50,112),  Sub = C(116,98,154),  Tile = C(232,224,250), TileH = C(214,201,243), Accent = C(138,106,240), OnAccent = C(255,255,255), Edge = C(255,255,255), EdgeAlpha = 224, InnerHi = 90 } },
-        { "cocoa",    new Spec { Bg1 = C(250,242,234), Bg2 = C(222,199,177), Text = C(84,57,39),   Sub = C(132,101,76),  Tile = C(238,220,203), TileH = C(221,197,174), Accent = C(158,104,64), OnAccent = C(255,255,255), Edge = C(255,255,255), EdgeAlpha = 224, InnerHi = 90 } }
+        { "obsidian", new Spec { Bg1 = C(38,40,47),   Bg2 = C(18,19,23),   Text = C(246,248,252), Sub = C(172,181,198), Tile = C(46,49,58),    TileH = C(64,68,80),    Accent = C(255,159,10), OnAccent = C(40,26,6),    InnerHi = 26 } },
+        { "pearl",    new Spec { Bg1 = C(252,253,255), Bg2 = C(232,236,242), Text = C(29,35,48),   Sub = C(96,106,124),  Tile = C(238,241,247), TileH = C(220,226,236), Accent = C(52,120,246), OnAccent = C(255,255,255), InnerHi = 90 } },
+        { "sakura",   new Spec { Bg1 = C(255,240,245), Bg2 = C(246,214,225), Text = C(104,40,63),  Sub = C(154,92,116),  Tile = C(250,226,235), TileH = C(244,202,217), Accent = C(231,84,128), OnAccent = C(255,255,255), InnerHi = 90 } },
+        { "mint",     new Spec { Bg1 = C(238,252,246), Bg2 = C(206,238,225), Text = C(24,86,67),   Sub = C(74,132,113),  Tile = C(222,244,234), TileH = C(198,232,217), Accent = C(48,190,138), OnAccent = C(12,62,45),    InnerHi = 90 } },
+        { "sky",      new Spec { Bg1 = C(238,248,255), Bg2 = C(202,226,247), Text = C(27,72,112),  Sub = C(80,124,158),  Tile = C(220,238,252), TileH = C(196,221,244), Accent = C(10,132,255), OnAccent = C(255,255,255), InnerHi = 90 } },
+        { "amber",    new Spec { Bg1 = C(255,248,235), Bg2 = C(246,220,179), Text = C(113,65,19),  Sub = C(153,108,62),  Tile = C(250,234,206), TileH = C(242,215,170), Accent = C(245,149,35), OnAccent = C(52,32,6),     InnerHi = 102 } },
+        { "violet",   new Spec { Bg1 = C(246,242,255), Bg2 = C(220,209,246), Text = C(70,50,112),  Sub = C(116,98,154),  Tile = C(232,224,250), TileH = C(214,201,243), Accent = C(138,106,240), OnAccent = C(255,255,255), InnerHi = 90 } },
+        { "cocoa",    new Spec { Bg1 = C(250,242,234), Bg2 = C(222,199,177), Text = C(84,57,39),   Sub = C(132,101,76),  Tile = C(238,220,203), TileH = C(221,197,174), Accent = C(158,104,64), OnAccent = C(255,255,255), InnerHi = 90 } }
     };
 
     public static bool IsValid(string key)
@@ -1086,7 +1085,7 @@ class IslandForm : HubForm
         hDib = CreateDIBSection(screenDC, ref bi, 0, out ppv, IntPtr.Zero, 0);
         ReleaseDC(IntPtr.Zero, screenDC);
         if (hDib == IntPtr.Zero) return;
-        dibBmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, ppv);
+        dibBmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, ppv);   // ULW 需要预乘 alpha
         dibW = w; dibH = h;
     }
 
@@ -1774,20 +1773,24 @@ class IslandForm : HubForm
     {
         int rad = r.Height / 2;
         int half = r.Width / 2;
-        GraphicsState st = g.Save();
-        using (GraphicsPath gp = HubForm.RoundedPath(r, Math.Max(1, rad))) g.SetClip(gp, CombineMode.Intersect);
-        using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width, r.Height + 1), pal.Bg1, pal.Bg2, 90f))
-            g.FillRectangle(bg, r);
-        using (SolidBrush ab = new SolidBrush(pal.Accent)) g.FillRectangle(ab, r.X, r.Y, half, r.Height);
-        using (SolidBrush seam = new SolidBrush(Color.FromArgb(26, 255, 255, 255)))
-            g.FillRectangle(seam, r.X + half, r.Y, Math.Max(1, S(1)), r.Height);
-        int hh = Math.Max(2, r.Height / 2);
-        using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width + 1, hh), pal.InnerColor, Color.FromArgb(0, 255, 255, 255), 90f))
-            g.FillRectangle(hb, r.X, r.Y, r.Width, hh);
-        g.Restore(st);
-        using (GraphicsPath gp = HubForm.RoundedPath(r, Math.Max(1, rad)))
-        using (Pen pen = new Pen(pal.EdgeColor, Math.Max(1f, Sf(1f))))
-            g.DrawPath(pen, gp);
+        // 先画到离屏位图，再用圆角路径作 TextureBrush 填充：边缘走 AntiAlias，不会被硬裁剪切成锯齿
+        using (Bitmap tex = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppPArgb))
+        {
+            using (Graphics cg = Graphics.FromImage(tex))
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, r.Width, r.Height + 1), pal.Bg1, pal.Bg2, 90f))
+                    cg.FillRectangle(bg, 0, 0, r.Width, r.Height);
+                using (SolidBrush ab = new SolidBrush(pal.Accent)) cg.FillRectangle(ab, 0, 0, half, r.Height);
+                using (SolidBrush seam = new SolidBrush(Color.FromArgb(26, 255, 255, 255)))
+                    cg.FillRectangle(seam, half, 0, Math.Max(1, S(1)), r.Height);
+                int hh = Math.Max(2, r.Height / 2);
+                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(0, 0, r.Width + 1, hh), pal.InnerColor, Color.FromArgb(0, 255, 255, 255), 90f))
+                    cg.FillRectangle(hb, 0, 0, r.Width, hh);
+            }
+            using (GraphicsPath gp = HubForm.RoundedPath(r, Math.Max(1, rad)))
+            using (TextureBrush tb = new TextureBrush(tex, WrapMode.Clamp))
+                g.FillPath(tb, gp);
+        }
 
         float cy = r.Y + r.Height / 2f;
         // 左半：天气
@@ -1855,7 +1858,6 @@ class IslandForm : HubForm
         {
             using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width + 1, r.Height + 1), pal.Bg1, pal.Bg2, 90f))
                 g.FillPath(bg, gp);
-            using (Pen rim = new Pen(pal.EdgeColor, 1f)) g.DrawPath(rim, gp);
         }
         float d = Math.Max(3f, Sf(4));
         using (SolidBrush b = new SolidBrush(pal.Accent))
@@ -2018,18 +2020,20 @@ class IslandForm : HubForm
         if (items == null || tagsCache == null) { RefreshTags(true); EnsureActiveTag(); LoadItems(true); }
         int rad = S(24);
         int barW = S(20);
-        using (GraphicsPath gp = HubForm.RoundedPath(r, rad))
+        using (Bitmap tex = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppPArgb))
         {
-            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width, r.Height + 1), pal.Bg1, pal.Bg2, 90f))
-                g.FillPath(bg, gp);
-            GraphicsState st = g.Save();
-            g.SetClip(gp, CombineMode.Intersect);
-            using (SolidBrush bb = new SolidBrush(pal.Accent)) g.FillRectangle(bb, r.X, r.Y, barW, r.Height);
-            int hh = Math.Max(2, Math.Min(r.Height / 2, S(26)));
-            using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(r.X + barW, r.Y, r.Width - barW, hh), pal.InnerColor, Color.FromArgb(0, 255, 255, 255), 90f))
-                g.FillRectangle(hb, r.X + barW, r.Y, r.Width - barW, hh);
-            g.Restore(st);
-            using (Pen pen = new Pen(pal.EdgeColor, Math.Max(1f, Sf(1f)))) g.DrawPath(pen, gp);
+            using (Graphics cg = Graphics.FromImage(tex))
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, r.Width, r.Height + 1), pal.Bg1, pal.Bg2, 90f))
+                    cg.FillRectangle(bg, 0, 0, r.Width, r.Height);
+                using (SolidBrush bb = new SolidBrush(pal.Accent)) cg.FillRectangle(bb, 0, 0, barW, r.Height);
+                int hh = Math.Max(2, Math.Min(r.Height / 2, S(26)));
+                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(0, 0, r.Width - barW, hh), pal.InnerColor, Color.FromArgb(0, 255, 255, 255), 90f))
+                    cg.FillRectangle(hb, barW, 0, r.Width - barW, hh);
+            }
+            using (GraphicsPath gp = HubForm.RoundedPath(r, rad))
+            using (TextureBrush tb = new TextureBrush(tex, WrapMode.Clamp))
+                g.FillPath(tb, gp);
         }
 
         int left = r.X + barW + S(16), right = r.X + r.Width - S(18), top = r.Y + S(12);
