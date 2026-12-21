@@ -67,7 +67,7 @@ build.bat
 ## 目录结构
 
 ```
-DesktopGrids.cs      格格桌面主程序：方格窗口 / 托盘 / 搜索 / 设置 / I18n / 皮肤 / 宝盒 / 等级
+DesktopGrids.cs      格格桌面主程序：托盘 / 搜索 / 设置 / I18n / 皮肤 / 宝盒 / 等级
 ChuanShu.cs          格格传书：局域网协议、聊天窗、形象头像、远程协助、收件箱
 DownloadManager.cs   格格极磁：HTTP/FTP 下载、任务面板、浏览器桥、HLS
 BtEngine.cs          自研 BT 引擎：BEncode / Tracker / DHT / Peer / 分片校验
@@ -78,8 +78,7 @@ Reminders.cs         提醒 / 待办
 CalendarData.cs      日历、节气与纪念日数据
 WeatherWidget.cs     天气数据
 WidgetStyle.cs       节气挂件风格
-Island.cs            灵动岛：分层窗 per-pixel alpha 渲染、配色、三页、锚点、避让
-GlassDock.cs         玻璃坞：统一玻璃容器、可编辑页签（常驻固定 + 自定义标签 / 删除 / 编辑）
+Island.cs            灵动岛：双色胶囊 + 消息角标、展开标签网格（1/2 排 + 滑条）、8 套配色、锚点/缩放/避让
 DayDetail.cs         前台使用时长（屏幕时间）统计
 Chrome.cs            浏览器探测与扩展引导
 MsgBox.cs            统一弹窗样式

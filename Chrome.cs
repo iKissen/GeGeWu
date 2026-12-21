@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -52,7 +52,6 @@ static class Chrome
         if (f == null || f.IsDisposed) return;
         if (done.Contains(f)) return;
         if (f.FormBorderStyle == FormBorderStyle.None) return;
-        if (f is LayeredGrid) return;
         done.Add(f);
 
         bool sizable = f.FormBorderStyle == FormBorderStyle.Sizable

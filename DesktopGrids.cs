@@ -81,11 +81,9 @@ namespace DesktopGrids
         public static string SetFile;
         public static string LogFile;
         public static List<GridCfg> Grids = new List<GridCfg>();
-        public static bool Hidden;
         public static int Transparency = 95;  // 格子透明度（%），默认 95：越大越透
         public static string ThemeName = "auto";   // auto / dark / light
         public static string Lang = "zh";          // zh 简体中文 / en English
-        public static bool GuideSeen = false;       // 是否已看过使用指引
         // 边框与皮肤
         public static string BorderStyle = "solid"; // solid / dash / pattern
         public static int BorderWidth = 2;          // 1..10 px
@@ -120,19 +118,7 @@ namespace DesktopGrids
         // 液态玻璃材质（甲·渐进改版）：只叠加材质层，不改分层窗口与拖放逻辑、不替换任何皮肤图
         public static bool Glass = true;                        // 默认开启；关掉即回到经典半透明方格
         public static int GlassRadius = 20;                     // 玻璃圆角（px，8..28）；预览 30px 再收小一点
-        // 参考 Atrium Desktop 的三档材质与智能反色：0=清晰 Clear，1=磨砂 Frosted（默认），2=加深 Tinted
         public static int GlassMaterial = 1;
-        public static bool GlassAutoText = true;                // 浅壁纸自动改用深色标题/文件名（智能反色）
-        public static bool GlassSnap = false;                   // 拖动结束后吸附到 30px 网格（默认关，不改变现有布局）
-        // 统一玻璃容器（借鉴 PixelPerch）：一整块玻璃 + 顶部页签带（只有方格页签，不内置功能面板）
-        public static bool GlassDock = false;                // 已并入灵动岛展开态，不再单独开窗（保留字段兼容旧配置读取）
-        public static bool DockV2Seen = false;               // 一次性迁移标记：老配置首次升级时自动打开玻璃坞
-        public static int DockActive = 0;                    // 当前激活页签（下标，兼容旧配置）
-        public static string DockActiveKey = "";             // 当前激活页签的稳定 key（"g:"+方格名）：重命名 / 排序 / 隐藏后仍能停在原页签
-        public static bool GridTitleAlways = false;             // 始终显示方格标题（默认关：标题悬停才显示）
-        public static bool GridUniformSize = false;             // 统一尺寸模式（默认关）
-        public static int GridUniformW = 220;                   // 统一尺寸宽（逻辑像素）
-        public static int GridUniformH = 260;                   // 统一尺寸高（逻辑像素）
         public static bool ShowClock = true;                    // 时间/农历组件开关
         public static bool ShowWeather = true;                  // 天气组件开关
         public static bool MusicEnabled = true;                 // 音乐播放器（本地）开关
@@ -147,12 +133,8 @@ namespace DesktopGrids
         public static string WidgetBg = "";                     // 组件自定义背景图
         public static bool WidgetGlass = true;                  // 组件液态玻璃底
         public static double CalSplit = 0.56;                   // 待办挂历：右侧详情/待办高度比例
-        public static bool SelfHeal = true;                     // 心跳自愈（低频巡检，异常时重建窗口）
         public static string HotkeyNew = "Ctrl+Alt+N";          // 新建方格热键（可自定义）
         public static string HotkeySearch = "Ctrl+Alt+S";       // 格格搜索热键（可自定义）
-        public static string Rules = "";                        // 条件联动规则：条件=值>动作;…
-        public static bool GridOrderSaved = false;              // 方格是否已按自定义顺序排列
-        public static bool GridRightAligned = true;             // 方格启动时靠屏幕右侧排列
         public static bool DeskIconAutoAlign = true;            // 桌面图标自动对齐并避开方格（默认开）
         public static bool GridSlimMigrated = false;            // 方格瘦身（去背景图/边框/标题色）一次性迁移标记
 
@@ -297,7 +279,7 @@ namespace DesktopGrids
             Transparency = 95;
             try
             {
-                if (!File.Exists(SetFile)) { DockV2Seen = true; return; }
+                if (!File.Exists(SetFile)) return;
                 foreach (string raw in File.ReadAllLines(SetFile, Encoding.UTF8))
                 {
                     string[] p = raw.Split(new char[] { '=' }, 2);
@@ -318,7 +300,6 @@ namespace DesktopGrids
                         string lv = p[1].Trim().ToLowerInvariant();
                         if (lv == "en") Lang = "en"; else Lang = "zh";
                     }
-                    else if (k == "guideSeen") GuideSeen = p[1].Trim() == "1";
                     // 主题三态：此前 Saved 却从不读取，导致用户选的深色/浅色重启后丢失
                     else if (k == "theme") { string v = p[1].Trim().ToLowerInvariant(); ThemeName = (v == "dark" || v == "light") ? v : "auto"; }
                     else if (k == "updateUrl") UpdateUrl = p[1].Trim();
@@ -332,16 +313,6 @@ namespace DesktopGrids
                     else if (k == "glass") Glass = p[1].Trim() != "0";
                     else if (k == "glassRadius") { int v; if (int.TryParse(p[1].Trim(), out v)) GlassRadius = Math.Max(8, Math.Min(28, v)); }
                     else if (k == "glassMaterial") { int v; if (int.TryParse(p[1].Trim(), out v)) GlassMaterial = Math.Max(0, Math.Min(1, v)); }
-                    else if (k == "glassAutoText") GlassAutoText = p[1].Trim() != "0";
-                    else if (k == "glassSnap") GlassSnap = p[1].Trim() == "1";
-                    else if (k == "glassDock") GlassDock = false;   // 独立玻璃坞已并入灵动岛，旧配置强制关闭
-                    else if (k == "dockV2Seen") DockV2Seen = p[1].Trim() == "1";
-                    else if (k == "dockActive") { int v; if (int.TryParse(p[1].Trim(), out v)) DockActive = v; }
-                    else if (k == "dockKey") DockActiveKey = p[1].Trim();
-                    else if (k == "gridTitleAlways") GridTitleAlways = p[1].Trim() == "1";
-                    else if (k == "gridUniformSize") GridUniformSize = p[1].Trim() == "1";
-                    else if (k == "gridUniformW") { int v; if (int.TryParse(p[1].Trim(), out v)) GridUniformW = Math.Max(140, Math.Min(400, v)); }
-                    else if (k == "gridUniformH") { int v; if (int.TryParse(p[1].Trim(), out v)) GridUniformH = Math.Max(140, Math.Min(560, v)); }
                     else if (k == "gridSlimMigrated") GridSlimMigrated = p[1].Trim() == "1";
                     else if (k == "showClock") ShowClock = p[1].Trim() != "0";
                     else if (k == "showWeather") ShowWeather = p[1].Trim() != "0";
@@ -357,12 +328,8 @@ namespace DesktopGrids
                     else if (k == "widgetBg") WidgetBg = p[1].Trim();
                     else if (k == "widgetGlass") WidgetGlass = p[1].Trim() != "0";
                     else if (k == "calSplit") { double cv; if (double.TryParse(p[1].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out cv)) CalSplit = Math.Max(0.30, Math.Min(0.80, cv)); }
-                    else if (k == "selfHeal") SelfHeal = p[1].Trim() != "0";
                     else if (k == "hotkeyNew") HotkeyNew = p[1].Trim();
                     else if (k == "hotkeySearch") HotkeySearch = p[1].Trim();
-                    else if (k == "rules") Rules = p[1].Trim();
-                    else if (k == "gridOrderSaved") GridOrderSaved = p[1].Trim() == "1";
-                    else if (k == "gridRight") GridRightAligned = p[1].Trim() != "0";
                     else if (k == "deskIconAlign") DeskIconAutoAlign = p[1].Trim() != "0";
                     else if (k == "borderStyle") { string v = p[1].Trim().ToLowerInvariant(); if (v == "dash" || v == "pattern" || v == "solid") BorderStyle = v; }
                     else if (k == "borderWidth") { int v; if (int.TryParse(p[1].Trim(), out v)) BorderWidth = Math.Max(1, Math.Min(10, v)); }
@@ -495,8 +462,6 @@ namespace DesktopGrids
                 }
             }
             catch { }
-            // 旧版本把玻璃坞默认关掉，导致灵动岛改造看不到；升级后首次启动自动打开一次，之后完全尊重用户开关。
-            if (!DockV2Seen) { DockV2Seen = true; GlassDock = false; }
             if (!global::IslandPalette.IsValid(IslandPalette)) IslandPalette = "obsidian";
             // 旧配置的该键为空串时补上默认快捷短语
             if (CsAutoAway && CsStatus != "away") CsAutoAway = false;
@@ -510,7 +475,6 @@ namespace DesktopGrids
                 "transparency=" + Transparency + Environment.NewLine +
                 "theme=" + ThemeName + Environment.NewLine +
                 "lang=" + Lang + Environment.NewLine +
-                "guideSeen=" + (GuideSeen ? "1" : "0") + Environment.NewLine +
                 "theme=" + ThemeName + Environment.NewLine +
                 "updateUrl=" + UpdateUrl + Environment.NewLine +
                 "rememberWindowPos=" + (RememberWindowPos ? "1" : "0") + Environment.NewLine +
@@ -523,16 +487,6 @@ namespace DesktopGrids
                 "glass=" + (Glass ? "1" : "0") + Environment.NewLine +
                 "glassRadius=" + GlassRadius + Environment.NewLine +
                 "glassMaterial=" + GlassMaterial + Environment.NewLine +
-                "glassAutoText=" + (GlassAutoText ? "1" : "0") + Environment.NewLine +
-                "glassSnap=" + (GlassSnap ? "1" : "0") + Environment.NewLine +
-                "glassDock=" + (GlassDock ? "1" : "0") + Environment.NewLine +
-                "dockV2Seen=" + (DockV2Seen ? "1" : "0") + Environment.NewLine +
-                "dockActive=" + DockActive + Environment.NewLine +
-                "dockKey=" + DockActiveKey + Environment.NewLine +
-                "gridTitleAlways=" + (GridTitleAlways ? "1" : "0") + Environment.NewLine +
-                "gridUniformSize=" + (GridUniformSize ? "1" : "0") + Environment.NewLine +
-                "gridUniformW=" + GridUniformW + Environment.NewLine +
-                "gridUniformH=" + GridUniformH + Environment.NewLine +
                 "gridSlimMigrated=" + (GridSlimMigrated ? "1" : "0") + Environment.NewLine +
                 "showClock=" + (ShowClock ? "1" : "0") + Environment.NewLine +
                 "showWeather=" + (ShowWeather ? "1" : "0") + Environment.NewLine +
@@ -548,12 +502,8 @@ namespace DesktopGrids
                 "widgetBg=" + WidgetBg + Environment.NewLine +
                 "widgetGlass=" + (WidgetGlass ? "1" : "0") + Environment.NewLine +
                 "calSplit=" + CalSplit.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + Environment.NewLine +
-                "selfHeal=" + (SelfHeal ? "1" : "0") + Environment.NewLine +
                 "hotkeyNew=" + HotkeyNew + Environment.NewLine +
                 "hotkeySearch=" + HotkeySearch + Environment.NewLine +
-                "rules=" + Rules + Environment.NewLine +
-                "gridOrderSaved=" + (GridOrderSaved ? "1" : "0") + Environment.NewLine +
-                "gridRight=" + (GridRightAligned ? "1" : "0") + Environment.NewLine +
                 "deskIconAlign=" + (DeskIconAutoAlign ? "1" : "0") + Environment.NewLine +
                 "borderStyle=" + BorderStyle + Environment.NewLine +
                 "borderWidth=" + BorderWidth + Environment.NewLine +
@@ -1367,36 +1317,20 @@ namespace DesktopGrids
             if (lv != IntPtr.Zero && !lvs.Contains(lv)) lvs.Add(lv);
         }
 
-        // 当前显示的方格矩形（物理像素），作为桌面图标禁区。
-        // 优先用真实窗口 Bounds：收起只有 30px 高、文件格抽屉可能只露右缘细条，按 Cfg 会误禁一大片。
+        // 当前屏幕上的灵动岛（物理像素），作为桌面图标对齐时的禁区。
         public static List<Rectangle> Blocks()
         {
             List<Rectangle> rs = new List<Rectangle>();
             try
             {
-                TrayApp app = TrayApp.Current;
-                if (app != null)
-                    foreach (LayeredGrid f in app.AllForms)
-                    {
-                        if (f == null || f.IsDisposed || f.Cfg == null || !f.Cfg.Enabled) continue;
-                        Rectangle r = f.Bounds;
-                        if (r.Width > 0 && r.Height > 0) rs.Add(r);
-                    }
+                IslandForm f = Island.Form;
+                if (f != null && !f.IsDisposed && f.Visible)
+                {
+                    Rectangle r = f.Bounds;
+                    if (r.Width > 0 && r.Height > 0) rs.Add(r);
+                }
             }
             catch { }
-            if (rs.Count == 0)
-            {
-                try
-                {
-                    foreach (GridCfg g in AppData.Grids)
-                    {
-                        if (g == null || !g.Enabled) continue;
-                        int x = Dpi.S(g.X), y = Dpi.S(g.Y), w = Dpi.S(g.W), h = Dpi.S(g.H);
-                        if (w > 0 && h > 0) rs.Add(new Rectangle(x, y, w, h));
-                    }
-                }
-                catch { }
-            }
             return rs;
         }
 
@@ -6423,1932 +6357,18 @@ namespace DesktopGrids
 
     }
 
-    // ---------------------------------------------------------------- 原生 OLE 拖放目标
-    [StructLayout(LayoutKind.Sequential)]
-    public struct POINTL { public int X; public int Y; }
-
-    [ComImport, Guid("00000122-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IGridDropTarget
+    // ---------------------------------------------------------------- 搜索
+    internal class BarRow : Panel
     {
-        void DragEnter(System.Runtime.InteropServices.ComTypes.IDataObject dataObj, int grfKeyState, POINTL pt, ref int pdwEffect);
-        void DragOver(int grfKeyState, POINTL pt, ref int pdwEffect);
-        void DragLeave();
-        void DragDrop(System.Runtime.InteropServices.ComTypes.IDataObject dataObj, int grfKeyState, POINTL pt, ref int pdwEffect);
+        public void FireClick() { OnClick(EventArgs.Empty); }
     }
 
-    [System.Runtime.InteropServices.ComVisible(true)]
-    class GridDropTarget : IGridDropTarget
+    // ---------------------------------------------------------------- 撤销栈
+    // 记录可逆的“移动”操作（文件/文件夹从一个路径移到另一个路径），供 Ctrl+Z 还原。
+    // 只保存路径字符串，最多 24 条，内存可忽略；复制兜底、Shell 拖出到桌面等不可控操作不记录。
+    static class FileUndo
     {
-        [DllImport("ole32.dll")] static extern int RegisterDragDrop(IntPtr hwnd, IGridDropTarget t);
-        [DllImport("ole32.dll")] static extern void RevokeDragDrop(IntPtr hwnd);
-        [DllImport("ole32.dll")] static extern void ReleaseStgMedium(ref System.Runtime.InteropServices.ComTypes.STGMEDIUM m);
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
-
-        readonly LayeredGrid host;
-        bool overLogged;
-        bool allowDrop;
-        public GridDropTarget(LayeredGrid g) { host = g; }
-
-        public int Register(IntPtr hwnd)
-        {
-            RevokeDragDrop(hwnd);
-            return RegisterDragDrop(hwnd, this);
-        }
-
-        static bool HasFileDrop(System.Runtime.InteropServices.ComTypes.IDataObject data)
-        {
-            try
-            {
-                if (data == null) return false;
-                System.Runtime.InteropServices.ComTypes.FORMATETC fmt = new System.Runtime.InteropServices.ComTypes.FORMATETC();
-                fmt.cfFormat = 15; // CF_HDROP
-                fmt.dwAspect = System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT;
-                fmt.lindex = -1;
-                fmt.tymed = System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL;
-                System.Runtime.InteropServices.ComTypes.STGMEDIUM m;
-                data.GetData(ref fmt, out m);
-                ReleaseStgMedium(ref m);
-                return true;
-            }
-            catch { return false; }
-        }
-
-        static string[] ReadHdrop(System.Runtime.InteropServices.ComTypes.IDataObject data)
-        {
-            List<string> res = new List<string>();
-            try
-            {
-                System.Runtime.InteropServices.ComTypes.FORMATETC fmt = new System.Runtime.InteropServices.ComTypes.FORMATETC();
-                fmt.cfFormat = 15;
-                fmt.dwAspect = System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT;
-                fmt.lindex = -1;
-                fmt.tymed = System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL;
-                System.Runtime.InteropServices.ComTypes.STGMEDIUM m;
-                data.GetData(ref fmt, out m);
-                try
-                {
-                    IntPtr hDrop = m.unionmember;
-                    uint count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
-                    for (uint i = 0; i < count; i++)
-                    {
-                        StringBuilder sb = new StringBuilder(1024);
-                        DragQueryFile(hDrop, i, sb, (uint)sb.Capacity);
-                        res.Add(sb.ToString());
-                    }
-                }
-                finally { ReleaseStgMedium(ref m); }
-            }
-            catch { }
-            return res.ToArray();
-        }
-
-        public void DragEnter(System.Runtime.InteropServices.ComTypes.IDataObject dataObj, int grfKeyState, POINTL pt, ref int pdwEffect)
-        {
-            overLogged = false;
-            bool h = HasFileDrop(dataObj);
-            string[] files = h ? ReadHdrop(dataObj) : new string[0];
-            allowDrop = h && host.AcceptDropItems(files);
-            AppData.Log("OLE DragEnter " + host.Cfg.Name + " hdrop=" + h + " allow=" + allowDrop);
-            // 同时接受 复制/移动/链接（Explorer 拖 .lnk 时源会提供 Link 效果，缺失会被 OLE 判为不兼容而 Leave）
-            pdwEffect = allowDrop ? (int)(DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link) : (int)DragDropEffects.None;
-        }
-        public void DragOver(int grfKeyState, POINTL pt, ref int pdwEffect)
-        {
-            if (!overLogged) { overLogged = true; AppData.Log("OLE DragOver " + host.Cfg.Name + " allow=" + allowDrop); }
-            pdwEffect = allowDrop ? (int)(DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link) : (int)DragDropEffects.None;
-        }
-        public void DragLeave() { allowDrop = false; AppData.Log("OLE DragLeave " + host.Cfg.Name); }
-        public void DragDrop(System.Runtime.InteropServices.ComTypes.IDataObject dataObj, int grfKeyState, POINTL pt, ref int pdwEffect)
-        {
-            AppData.Log("OLE Drop " + host.Cfg.Name);
-            string[] files = ReadHdrop(dataObj);
-            host.DropFiles(files);
-        }
-    }
-
-
-    // ---------------------------------------------------------------- 分层自绘格子（ULW + DIBSection，中间全透明）
-    class LayeredGrid : Form
-    {
-        // ---------------- Win32 / ULW ----------------
-        [StructLayout(LayoutKind.Sequential)]
-        struct BLENDFUNCTION { public byte BlendOp; public byte BlendFlags; public byte SourceConstantAlpha; public byte AlphaFormat; }
-        [StructLayout(LayoutKind.Sequential)]
-        struct BITMAPINFOHEADER { public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount; public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant; }
-        [StructLayout(LayoutKind.Sequential)]
-        struct WINDOWPOS { public IntPtr hwnd; public IntPtr hwndInsertAfter; public int x, y, cx, cy; public uint flags; }
-
-        [DllImport("user32.dll", SetLastError=true)] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
-        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
-        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hDC);
-        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObj);
-        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hDC);
-        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr hObj);
-        [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER bi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint dw);
-        [DllImport("shell32.dll")] static extern bool DragAcceptFiles(IntPtr hWnd, bool fAccept);
-        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
-        [DllImport("shell32.dll")] static extern void DragFinish(IntPtr hDrop);
-
-        const uint WS_EX_LAYERED = 0x80000;
-        const uint ULW_ALPHA = 2;
-
-        class Entry
-        {
-            public string Path;
-            public bool IsDir;
-            public Bitmap Icon;
-            public string Name;
-            public string Ext;
-            public Rectangle Rect;
-            public long Size;
-            public DateTime Modified;
-        }
-
-        public GridCfg Cfg;
-        List<Entry> entries = new List<Entry>();
-        public int MemberCount { get { return entries.Count; } }
-
-        bool dragging, resizing;
-        Point dragStart, winStart;
-        bool glassAutoDark;   // 玻璃材质 + 浅壁纸时自动切换深色标题/文件名（智能反色）
-        Point rsStart; Size origSize;
-        bool hovered;
-        int hoverIndex = -1;
-        int selected = -1;
-        int scrollTop;
-        bool scrollDrag; int scrollDragCursorY, scrollDragStartTop;
-        Entry downEntry;
-        Entry dragEntry;     // 本次拖拽自本格的条目（用于同格内排序）
-        Point downPoint;
-        bool itemDragStarted;
-        bool nchLogged;
-        bool overLogged;
-        GridDropTarget oleTarget;
-        IntPtr hitRgn = IntPtr.Zero;
-        IntPtr hDib = IntPtr.Zero;
-        IntPtr dibBits = IntPtr.Zero;
-        Bitmap dibBmp;
-        IntPtr memDC = IntPtr.Zero;
-        Bitmap bgCache;
-        string bgCachePath;
-
-        public LayeredGrid(GridCfg cfg)
-        {
-            Cfg = cfg;
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
-            AutoScaleMode = AutoScaleMode.None;
-            BackColor = Color.Black;
-            Bounds = new Rectangle(Dpi.S(cfg.X), Dpi.S(cfg.Y), Dpi.S(cfg.W), Dpi.S(cfg.H));
-            DoubleBuffered = true;
-            ImeMode = ImeMode.On;
-            InitSink();
-            GlassDock.RegisterGrid(Cfg, this);   // 玻璃坞算自适应高度时按配置找到本窗体
-            // 原生 OLE 拖放目标（在 OnHandleCreated 里挂到分层窗句柄）；托管事件作兜底。
-            AllowDrop = true;
-            DragEnter += delegate(object s, DragEventArgs e)
-            {
-                bool fd = e.Data.GetDataPresent(DataFormats.FileDrop);
-                string[] files = null;
-                if (fd) { try { files = (string[])e.Data.GetData(DataFormats.FileDrop); } catch { } }
-                bool allow = fd && AcceptDropItems(files);
-                AppData.Log("WF DragEnter " + Cfg.Name + " fileDrop=" + fd + " allow=" + allow);
-                if (allow) e.Effect = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link;
-                else e.Effect = DragDropEffects.None;
-            };
-            DragOver += delegate(object s, DragEventArgs e)
-            {
-                bool fd = e.Data.GetDataPresent(DataFormats.FileDrop);
-                string[] files = null;
-                if (fd) { try { files = (string[])e.Data.GetData(DataFormats.FileDrop); } catch { } }
-                bool allow = fd && AcceptDropItems(files);
-                if (!overLogged) { overLogged = true; AppData.Log("WF DragOver " + Cfg.Name + " allow=" + allow); }
-                if (allow) e.Effect = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link;
-                else e.Effect = DragDropEffects.None;
-            };
-            DragLeave += delegate(object s, EventArgs e)
-            {
-                AppData.Log("WF DragLeave " + Cfg.Name);
-            };
-            DragDrop += delegate(object s, DragEventArgs e)
-            {
-                AppData.Log("WF Drop " + Cfg.Name);
-                if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-                string[] files = (string[])e.Data.GetData(DataFormats.FileDrop);
-                DropFiles(files);
-            };
-            ApplyRail();
-
-            Load += delegate
-            {
-                RefreshTiles();
-                ApplyCollapsed();
-                Repaint();
-            };
-            Shown += delegate { Repaint(); };
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                CreateParams cp = base.CreateParams;
-                cp.ExStyle |= (int)WS_EX_LAYERED;
-                cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW
-                return cp;
-            }
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            try
-            {
-                oleTarget = new GridDropTarget(this);
-                oleTarget.Register(Handle);
-                DragAcceptFiles(Handle, true);
-            }
-            catch (Exception ex) { AppData.Log("挂拖放目标失败: " + ex); }
-        }
-
-        // ---------------- 几何 ----------------
-        // 玻璃坞模式下窗体是统一容器：标题栏 / 拖拽带 / 折叠 / 计数角标全部不画，内容改由 GlassDock 的几何接管
-        bool DockMode { get { return AppData.GlassDock; } }
-        int HeaderH { get { return Cfg.Collapsed ? Dpi.S(30) : Dpi.S(42); } }
-        static int TileH { get { return Dpi.S(96); } }
-        static int IconSize { get { return Dpi.S(48); } }
-        static int ListRowH { get { return Dpi.S(32); } }
-        const int IconTopPad = 8;
-        Rectangle GripRect { get { int g = Dpi.S(26); return new Rectangle(Width - g, Height - g, g, g); } }
-        // 右侧 / 下侧边缘缩放带（只覆盖标题栏以下的主体，避免吞掉右上角按钮）
-        Rectangle RightEdge { get { return new Rectangle(Width - Dpi.S(6), HeaderH, Dpi.S(6), Height - HeaderH); } }
-        Rectangle BottomEdge { get { return new Rectangle(0, Height - Dpi.S(6), Width, Dpi.S(6)); } }
-        bool InGrip(Point pt) { if (Cfg.Collapsed || DockMode) return false; return GripRect.Contains(pt) || RightEdge.Contains(pt) || BottomEdge.Contains(pt); }
-        Rectangle HeaderRect { get { return new Rectangle(0, 0, Width, HeaderH); } }
-        Rectangle CollapseRect { get { return new Rectangle(Width - Dpi.S(70), 0, Dpi.S(32), HeaderH); } }
-        Rectangle MenuRect { get { return new Rectangle(Width - Dpi.S(36), 0, Dpi.S(34), HeaderH); } }
-        int SearchH { get { return (IsFileGrid && !DockMode) ? Dpi.S(30) : 0; } }
-        int BodyTop { get { return HeaderH + SearchH; } }
-        // 玻璃坞：内容卡内再内缩 CardPad；文件格（桌面文件搜索格）顶部让出搜索框
-        Rectangle DockBodyRect { get { return GlassDock.BodyRect(Width, Height); } }
-        Rectangle ContentBox
-        {
-            get
-            {
-                if (DockMode)
-                {
-                    Rectangle b = DockBodyRect;
-                    int p = GlassDock.CardPad;
-                    int top = b.Y + p;
-                    if (IsFileGrid) top += Dpi.S(30) + Dpi.S(8);
-                    return new Rectangle(b.X + p, top, Math.Max(1, b.Width - p * 2), Math.Max(1, b.Bottom - p - top));
-                }
-                int pad = Dpi.S(4);
-                return new Rectangle(pad, BodyTop, Math.Max(1, Width - pad * 2), Math.Max(1, Height - BodyTop - pad));
-            }
-        }
-        // 玻璃坞：深色半透明搜索框（贴在内容卡顶部）；经典模式保持原位置
-        Rectangle SearchBoxRect
-        {
-            get
-            {
-                int pad = Dpi.S(4);
-                if (DockMode)
-                {
-                    Rectangle b = DockBodyRect;
-                    int p = GlassDock.CardPad;
-                    return new Rectangle(b.X + p, b.Y + p, Math.Max(1, b.Width - p * 2), Dpi.S(30));
-                }
-                return new Rectangle(pad, HeaderH + Dpi.S(4), Width - pad * 2, Dpi.S(26));
-            }
-        }
-
-        // ---------------- 数据 ----------------
-        public bool IsFileGrid { get { return Cfg.Kind == "file"; } }
-        public bool IsFolderGrid { get { return Cfg.Kind == "folder"; } }
-        bool FileIconMode { get { return IsFileGrid && AppData.SearchView == "icon"; } }
-        int RowH { get { return (IsFileGrid && !FileIconMode) ? ListRowH : TileH; } }
-
-        // 程序图标：.exe / 快捷方式（.lnk / .url）
-        static bool IsProgramPath(string path)
-        {
-            string ext = Path.GetExtension(path).ToLower();
-            return ext == ".exe" || ext == ".lnk" || ext == ".url";
-        }
-
-        static readonly string[] ProgExt = new string[] { ".exe", ".com", ".scr", ".msi", ".bat", ".cmd", ".pif", ".sys" };
-        static bool IsProgExt(string ext)
-        {
-            foreach (string x in ProgExt) if (x == ext) return true;
-            return false;
-        }
-
-        // 解析 .lnk 目标路径（失败返回空串）
-        static string LnkTarget(string lnk)
-        {
-            try
-            {
-                Type wt = Type.GetTypeFromProgID("WScript.Shell");
-                if (wt == null) return "";
-                object sh = Activator.CreateInstance(wt);
-                object sc = wt.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
-                Type sct = sc.GetType();
-                object t = sct.InvokeMember("TargetPath", System.Reflection.BindingFlags.GetProperty, null, sc, null);
-                return t == null ? "" : (string)t;
-            }
-            catch { return ""; }
-        }
-
-        // 文件搜索格只收：非程序的真实文件与文件夹；排除快捷方式、网页快捷方式、隐藏文件
-        static bool FileSearchable(string path)
-        {
-            try { if ((File.GetAttributes(path) & FileAttributes.Hidden) != 0) return false; } catch { return false; }
-            string ext = Path.GetExtension(path).ToLower();
-            if (ext == ".url" || ext == ".lnk") return false;
-            if (IsProgExt(ext)) return false;
-            return true;
-        }
-
-        // 只要含一个程序图标即判定为程序方格（仅分类标记，行为不变）
-        public bool IsProgramGrid
-        {
-            get { foreach (Entry e in entries) if (IsProgramPath(e.Path)) return true; return false; }
-        }
-        string searchText = "";
-        bool searchFocused;
-        string viewFilter = "";   // 格子内就地过滤（仅本会话有效）
-        TextBox sink;   // 隐藏输入框：承接输入法中文上屏（自绘窗口直接收 IME 不可靠）
-        bool caretOn = true;
-        System.Windows.Forms.Timer caretTimer;
-        bool railHidden = false;   // 文件搜索格：是否收起到右缘细条
-        bool railPinned = false;   // 细条被点击固定：展开后不自动收回
-        int railHoverTicks = 0, railLeaveTicks = 0;   // 悬停/离开计时（railTimer 每 120ms 一跳）
-        System.Windows.Forms.Timer railTimer;         // 右缘抽屉：悬停滑出 / 移开收回 轮询
-
-        public void RefreshTiles()
-        {
-            // 图标由 Icons 缓存统一持有，这里只清条目，不能 Dispose 共享位图
-            entries.Clear();
-
-            List<string> paths = new List<string>();
-            if (IsFolderGrid)
-            {
-                try { foreach (string d in Directory.GetDirectories(AppData.Desktop)) paths.Add(d); }
-                catch (Exception ex) { AppData.Log("读取文件夹失败：" + ex.Message); }
-            }
-            else if (IsFileGrid)
-            {
-                Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-                AddFiles(seen, AppData.Desktop);
-                foreach (GridCfg g in AppData.Grids) AddFiles(seen, AppData.GridDir(g));
-                foreach (string p in seen.Keys) if (FileSearchable(p)) paths.Add(p);
-            }
-            else
-            {
-                string dir = AppData.GridDir(Cfg);
-                try
-                {
-                    foreach (string d in Directory.GetDirectories(dir)) AddEntry(d, true);
-                    foreach (string f in Directory.GetFiles(dir))
-                    {
-                        string fn = Path.GetFileName(f);
-                        if (fn.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
-                        if (fn.Equals("order.txt", StringComparison.OrdinalIgnoreCase)) continue;   // 顺序名单是内部文件，不进格子
-                        if (!string.IsNullOrEmpty(Cfg.BgImage) && fn.Equals(Cfg.BgImage, StringComparison.OrdinalIgnoreCase)) continue;   // 背景图不是格子成员
-                        AddEntry(f, false);
-                    }
-                }
-                catch (Exception ex) { AppData.Log("读取方格失败：" + ex.Message); }
-                ApplyOrder();
-                ApplyView();
-                GlassDock.SetCount(Cfg, entries.Count);
-                GrowToFit();   // 图标换行成多行后，按所需高度自动长高并留足底部余量，避免末行被裁、内容微溢出露滑条尾巴
-                if (DockMode) GlassDock.SyncSize();   // 玻璃坞：内容数变了，高度跟着内容自适应
-                return;
-            }
-
-            string q = searchText.Trim().ToLower();
-            foreach (string p in paths)
-            {
-                string name = Path.GetFileName(p);
-                if (q.Length > 0 && name.ToLower().IndexOf(q) < 0) continue;
-                AddEntry(p, IsFolderGrid);
-            }
-            if (IsFileGrid)
-            {
-                entries.Sort(delegate(Entry a, Entry b)
-                {
-                    int c = string.Compare(a.Ext, b.Ext, StringComparison.OrdinalIgnoreCase);
-                    if (c != 0) return c;
-                    return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-                });
-            }
-            ApplyView();
-            Relayout();
-            GlassDock.SetCount(Cfg, entries.Count);
-            if (DockMode) GlassDock.SyncSize();
-        }
-
-        // 就地过滤 + 自定义排序（排序偏好存 GgDb.grid_prefs，按方格 Id）
-        void ApplyView()
-        {
-            if (viewFilter.Length > 0)
-                entries.RemoveAll(delegate(Entry e) { return e.Name.IndexOf(viewFilter, StringComparison.OrdinalIgnoreCase) < 0; });
-            string s = GridPrefs.SortOf(Cfg.Id);
-            if (s.Length == 0) return;
-            bool desc = s.EndsWith("_desc");
-            string key = desc ? s.Substring(0, s.Length - 5) : s;
-            entries.Sort(delegate(Entry a, Entry b)
-            {
-                int c = 0;
-                if (key == "size") c = a.Size.CompareTo(b.Size);
-                else if (key == "time") c = a.Modified.CompareTo(b.Modified);
-                else if (key == "type") c = string.Compare(a.Ext, b.Ext, StringComparison.OrdinalIgnoreCase);
-                if (c == 0) c = string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
-                return desc ? -c : c;
-            });
-        }
-
-        void ShowGridFilter()
-        {
-            using (GridFilterForm dlg = new GridFilterForm(viewFilter, GridPrefs.SortOf(Cfg.Id)))
-            {
-                if (dlg.ShowDialog() != DialogResult.OK) return;
-                viewFilter = dlg.FilterText;
-                GridPrefs.SetSort(Cfg.Id, dlg.SortKey);
-            }
-            RefreshTiles();
-            GrowToFit();
-            Repaint();
-        }
-
-        void DrawTileMark(Graphics g, Entry e, int ix, int iy, int iconSize)
-        {
-            try
-            {
-                if (e == null || string.IsNullOrEmpty(e.Path)) return;
-                string col = TileMarks.ColorOf(e.Path);
-                if (col.Length > 0)
-                {
-                    Color c = TileMarks.DrawColor(col);
-                    if (c != Color.Transparent)
-                    {
-                        int d = Math.Max(Dpi.S(8), iconSize / 4);
-                        Rectangle dr = new Rectangle(ix + iconSize - d + Dpi.S(1), iy + Dpi.S(1), d, d);
-                        using (SolidBrush db = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
-                            g.FillEllipse(db, dr);
-                        using (SolidBrush cb = new SolidBrush(c))
-                            g.FillEllipse(cb, dr.X + 2, dr.Y + 2, dr.Width - 4, dr.Height - 4);
-                    }
-                }
-                if (TileMarks.IsStar(e.Path))
-                {
-                    using (Font sf = new Font("Microsoft YaHei", Math.Max(8f, iconSize * 0.24f), FontStyle.Bold))
-                    using (SolidBrush sb = new SolidBrush(Color.FromArgb(250, 196, 60)))
-                        g.DrawString("★", sf, sb, ix - Dpi.S(3), iy - Dpi.S(2));
-                }
-            }
-            catch { }
-        }
-
-        static Bitmap ColorSwatch(Color c)
-        {
-            Bitmap b = new Bitmap(16, 16);
-            using (Graphics g = Graphics.FromImage(b))
-            using (SolidBrush sb = new SolidBrush(c))
-                g.FillEllipse(sb, 2, 2, 12, 12);
-            return b;
-        }
-
-        static void AddFiles(Dictionary<string, bool> seen, string root)
-        {
-            if (!Directory.Exists(root)) return;
-            try
-            {
-                foreach (string f in Directory.GetFiles(root))
-                {
-                    string nm = Path.GetFileName(f);
-                    if (nm.StartsWith("~$", StringComparison.Ordinal)) continue;
-                    if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!seen.ContainsKey(f)) seen[f] = true;
-                }
-                foreach (string d in Directory.GetDirectories(root))
-                    try { foreach (string f in Directory.GetFiles(d)) if (!seen.ContainsKey(f)) seen[f] = true; } catch { }
-            }
-            catch { }
-        }
-
-        void AddEntry(string path, bool isDir)
-        {
-            Entry e = new Entry();
-            e.Path = path;
-            e.IsDir = isDir;
-            e.Icon = Icons.Get(path, isDir);
-            e.Name = Path.GetFileName(path);
-            e.Ext = Path.GetExtension(path).ToLower();
-            try
-            {
-                if (isDir) { DirectoryInfo di = new DirectoryInfo(path); e.Modified = di.LastWriteTime; }
-                else { FileInfo fi = new FileInfo(path); e.Size = fi.Length; e.Modified = fi.LastWriteTime; }
-            }
-            catch { }
-            if (e.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) e.Name = e.Name.Substring(0, e.Name.Length - 4);
-            entries.Add(e);
-        }
-
-        void Relayout()
-        {
-            if (Width <= 0) return;
-            // 经典模式 = 窗体四周 4px 内边距；玻璃坞 = 统一内容卡内缩后的 ContentBox
-            Rectangle cb = ContentBox;
-            int bodyX = cb.X, bodyY = cb.Y, bodyW = cb.Width, bodyH = cb.Height;
-            if (bodyW <= 0 || bodyH <= 0) return;
-            if (IsFileGrid && !FileIconMode)
-            {
-                int rowH = ListRowH;
-                for (int i = 0; i < entries.Count; i++)
-                    entries[i].Rect = new Rectangle(bodyX, bodyY + i * rowH - scrollTop, bodyW - Dpi.S(10), rowH);
-                return;
-            }
-            int cols = LayoutCols();
-            int tileW = bodyW / cols;
-            int tileH = TileH;
-            for (int i = 0; i < entries.Count; i++)
-            {
-                int row = i / cols, col = i % cols;
-                entries[i].Rect = new Rectangle(bodyX + col * tileW, bodyY + row * tileH - scrollTop, tileW, tileH);
-            }
-        }
-
-        // 实际列数：与 Relayout 保持同一口径，避免布局与滚动度量算出不一致的行数
-        int LayoutCols()
-        {
-            if (IsFileGrid && !FileIconMode) return 1;
-            int bodyW = ContentBox.Width;
-            return Math.Max(1, Math.Min(4, bodyW / Dpi.S(76)));
-        }
-
-        // 玻璃坞：当前方格在内容卡里需要多高（高度随内容自适应，供 GlassDock.Rect 使用）
-        public int DockCardPreferredHeight(int cardW)
-        {
-            int p = GlassDock.CardPad;
-            int innerW = Math.Max(Dpi.S(80), cardW - p * 2);
-            if (IsFileGrid && !FileIconMode)
-            {
-                int n = Math.Max(1, Math.Min(entries.Count, 24));
-                return p * 2 + Dpi.S(30) + Dpi.S(8) + n * ListRowH;
-            }
-            int cols = Math.Max(1, Math.Min(4, innerW / Dpi.S(76)));
-            int rows = Math.Max(1, (entries.Count + cols - 1) / cols);
-            return p * 2 + rows * TileH + Dpi.S(4);
-        }
-
-        // 内容实际行数（按真实列数计算）
-        int LayoutRows()
-        {
-            if (IsFileGrid && !FileIconMode) return entries.Count;
-            int cols = LayoutCols();
-            return (entries.Count + cols - 1) / cols;
-        }
-
-        // 给定宽度下，容纳现有条目所需的高度（文件格超出部分隐藏，只按一行算）
-        int RequiredHeight(int width)
-        {
-            int pad = Dpi.S(4);
-            if (IsFileGrid) return BodyTop + pad + (entries.Count > 0 ? RowH : 0);
-            int bodyW = width - pad * 2;
-            int cols = Math.Max(1, Math.Min(4, bodyW / Dpi.S(76)));
-            int rows = (entries.Count + cols - 1) / cols;
-            return BodyTop + pad + rows * TileH + Dpi.S(24);   // 底部预留余量：末行两行名称不贴边，也留出余量避免误判溢出露滑条尾巴
-        }
-
-        // 拖入新条目后，若当前高度已容不下，自动长高到所需高度，避免缩出滚动条尾巴
-        void GrowToFit()
-        {
-            // 玻璃坞里所有方格共用容器尺寸，不能按条目数改高，也不能触发靠右排布把容器打回原位置
-            if (AppData.GlassDock) { Relayout(); return; }
-            if (IsFileGrid || IsFolderGrid) { Relayout(); return; }
-            // 收起的格子只占标题条高度，不能按内容撑开（否则排布按 30px 算完又长高，压到下方方格）
-            if (Cfg.Collapsed) { Relayout(); return; }
-            int need = RequiredHeight(Width);
-            // 按当前条目数自适应高度：不足则长高，多出整行（幻影条目/删条目后）则收回多余行
-            if (Height < need || Height > need + Dpi.S(24))
-            {
-                int oldH = Dpi.U(Height);
-                Size = new Size(Width, need);
-                Cfg.H = Dpi.U(need);   // 配置存去缩放值，避免下次启动 Dpi.S 二次放大
-                AppData.Log("自适应高度 " + Cfg.Name + " " + oldH + " -> " + Dpi.U(need) + " entries=" + entries.Count);
-                AppData.Save();
-                // 高度变化可能压到相邻方格：靠右自动排布模式下立刻重排（装载期由启动稳定计时器兜底）
-                try { if (AppData.GridRightAligned && TrayApp.Current != null) TrayApp.Current.ArrangeRight(); } catch { }
-            }
-            ClampScroll();
-            Relayout();
-        }
-
-        // 缩放时的最小尺寸：宽至少一列，高至少装下现有全部条目，避免缩出滚动条
-        Size MinResizeSize()
-        {
-            int minW = Dpi.S(160);
-            return new Size(minW, Math.Max(Dpi.S(160), RequiredHeight(Width)));
-        }
-
-        // ---------------- 同格内排序（顺序持久化到格子目录下 order.txt） ----------------
-        string OrderFile { get { return Path.Combine(AppData.GridDir(Cfg), "order.txt"); } }
-
-        List<string> LoadOrder()
-        {
-            var list = new List<string>();
-            try
-            {
-                if (File.Exists(OrderFile))
-                    foreach (string raw in File.ReadAllLines(OrderFile, Encoding.UTF8))
-                    {
-                        string s = raw.Trim();
-                        if (s.Length > 0) list.Add(s);
-                    }
-            }
-            catch (Exception ex) { AppData.Log("读取顺序失败：" + ex.Message); }
-            return list;
-        }
-
-        void SaveOrder()
-        {
-            try { File.WriteAllLines(OrderFile, entries.ConvertAll(e => e.Name).ToArray(), Encoding.UTF8); }
-            catch (Exception ex) { AppData.Log("保存顺序失败：" + ex.Message); }
-        }
-
-        // 按持久化顺序重排：在顺序名单里的按名单先后，未登记的保持原相对顺序追加在后
-        void ApplyOrder()
-        {
-            var order = LoadOrder();
-            if (order.Count == 0) return;
-            var byName = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
-            foreach (Entry e in entries) byName[e.Name] = e;
-            var res = new List<Entry>();
-            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string n in order)
-            {
-                Entry e;
-                if (byName.TryGetValue(n, out e) && e != null && !used.Contains(e.Name))
-                { res.Add(e); used.Add(e.Name); }
-            }
-            foreach (Entry e in entries) if (!used.Contains(e.Name)) res.Add(e);
-            entries = res;
-        }
-
-        // 把拖拽条目放到落点所在条目之前（同格内排序）
-        void ReorderTo(Point pt)
-        {
-            if (dragEntry == null) return;
-            int from = entries.IndexOf(dragEntry);
-            if (from < 0) return;
-            Entry target = TileAt(pt);
-            int to = target == null ? entries.Count - 1 : entries.IndexOf(target);
-            if (to == from) return;
-            entries.RemoveAt(from);
-            if (to > from) to--;
-            if (to < 0) to = 0;
-            if (to > entries.Count) to = entries.Count;
-            entries.Insert(to, dragEntry);
-            SaveOrder();
-            Relayout();
-            Repaint();
-            AppData.Log("同格内排序：" + dragEntry.Name + " -> 位置 " + to);
-        }
-
-        // 把滚动偏移收敛到当前可视范围；尺寸变化后避免残留旧偏移/滑条
-        void ClampScroll()
-        {
-            int bodyH = ContentBox.Height;
-            int rows = LayoutRows();
-            int needH = rows * RowH;
-            int max = Math.Max(0, needH - bodyH - Dpi.S(8));
-            if (scrollTop > max) scrollTop = max;
-            if (scrollTop < 0) scrollTop = 0;
-        }
-
-        public void ScrollBy(int dy)
-        {
-            if (IsFileGrid) return;   // 文件格超出条目直接隐藏，不滚动
-            int bodyH = ContentBox.Height;
-            int rows = LayoutRows();
-            int needH = rows * RowH;
-            int max = Math.Max(0, needH - bodyH - Dpi.S(8));
-            int t = scrollTop + dy;
-            if (t < 0) t = 0;
-            if (t > max) t = max;
-            scrollTop = t;
-            Relayout();
-            Repaint();
-        }
-
-        // 滚动条度量：bodyH 可视高、needH 内容高、thumb 滑块高、thumbY 滑块顶（全部以 ContentBox 为口径）
-        void ScrollMetrics(out int bodyH, out int needH, out int thumb, out int thumbY)
-        {
-            Rectangle cb = ContentBox;
-            bodyH = cb.Height;
-            int rows = LayoutRows();
-            needH = IsFileGrid ? rows * ListRowH : rows * TileH;
-            thumb = Math.Max(Dpi.S(26), (int)(bodyH * (float)bodyH / needH));
-            if (thumb > bodyH) thumb = bodyH;
-            float ratio = needH > bodyH ? (float)scrollTop / (needH - bodyH) : 0;
-            thumbY = cb.Y + (int)((bodyH - thumb) * ratio);
-        }
-
-        Rectangle ScrollBarRect()
-        {
-            int wBar = Dpi.S(5);
-            if (DockMode)
-            {
-                // 坞里滑条贴内容卡右缘（在内容卡的 padding 里，不压内容）
-                Rectangle b = DockBodyRect, cb = ContentBox;
-                return new Rectangle(b.Right - wBar - Dpi.S(5), cb.Y, wBar, Math.Max(1, cb.Height));
-            }
-            return new Rectangle(Width - wBar - Dpi.S(4), BodyTop, wBar, Height - BodyTop - Dpi.S(4));
-        }
-
-        bool ScrollThumbContains(Point pt)
-        {
-            if (IsFileGrid) return false;
-            int bodyH, needH, thumb, thumbY;
-            ScrollMetrics(out bodyH, out needH, out thumb, out thumbY);
-            if (needH <= bodyH + Dpi.S(8)) return false;
-            Rectangle br = ScrollBarRect();
-            return new Rectangle(br.X, thumbY, br.Width, thumb).Contains(pt);
-        }
-
-        // ---------------- 渲染 ----------------
-        public void RefreshView() { Repaint(); }
-
-        // 统一玻璃容器：Bounds 变化后按新尺寸重排条目并立即重绘（不写回 GridCfg 坐标）
-        public void DockRelayout() { ClampScroll(); Relayout(); Repaint(); }
-
-        // 进入玻璃坞：文件格不再走右缘抽屉（页签已经承载它），搜索框常驻在内容卡顶部
-        public void PrepareForDock()
-        {
-            searchFocused = false;
-            HideSink();
-            searchText = "";
-            scrollTop = 0;
-            if (IsFileGrid) { railHidden = false; railPinned = false; railHoverTicks = 0; railLeaveTicks = 0; }
-        }
-
-        // 退出玻璃坞：文件格恢复经典右缘抽屉状态（Bounds 随后由 ArrangeRight 还原）
-        public void LeaveDock()
-        {
-            BlurInput();
-            if (IsFileGrid)
-            {
-                railHidden = true; railPinned = false; railHoverTicks = 0; railLeaveTicks = 0;
-                ApplyRail();
-            }
-        }
-
-        // 收起到右缘细条 / 展开为搜索抽屉
-        void ApplyRail()
-        {
-            if (IsFileGrid && railHidden)
-            {
-                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-                int tw = Dpi.S(12), th = Dpi.S(120);
-                Location = new Point(wa.Right - tw, wa.Top + (wa.Height - th) / 2);
-                Size = new Size(tw, th);
-            }
-            else
-            {
-                Location = new Point(Dpi.S(Cfg.X), Dpi.S(Cfg.Y));
-                Size = new Size(Dpi.S(Cfg.W), Dpi.S(Cfg.H));
-            }
-            Relayout();
-        }
-
-        public void ExpandRail()
-        {
-            if (IsFileGrid && railHidden)
-            {
-                railHidden = false;
-                railHoverTicks = 0;
-                ApplyRail();
-                Repaint();
-                try { Activate(); Focus(); } catch { }
-                searchFocused = true;
-                try { FocusSink(); } catch { }
-            }
-        }
-
-        void CollapseRail()
-        {
-            if (!IsFileGrid || railHidden) return;
-            railHidden = true;
-            railLeaveTicks = 0;
-            searchFocused = false;
-            HideSink();
-            ApplyRail();
-            Repaint();
-        }
-
-        void ToggleRail()
-        {
-            if (!IsFileGrid) return;
-            if (railHidden) { railPinned = true; ExpandRail(); }
-            else { railPinned = false; CollapseRail(); }
-        }
-
-        public void ToggleFileRail() { ToggleRail(); }
-        public bool IsRailHidden { get { return railHidden; } }
-
-        public void ActivateSearch()
-        {
-            ExpandRail();
-            searchFocused = true;
-            try { Activate(); } catch { }
-            FocusSink();
-            Repaint();
-        }
-
-        void InitSink()
-        {
-            sink = new TextBox();
-            sink.BorderStyle = BorderStyle.None;
-            sink.ImeMode = ImeMode.On;
-            sink.BackColor = DockMode ? Color.FromArgb(44, 52, 68) : Theme.FieldBg;
-            sink.ForeColor = DockMode ? Color.FromArgb(240, 246, 250) : Theme.Accent;
-            sink.Font = new Font("Microsoft YaHei", 9.5f);
-            CaretFx.Set(sink);
-            sink.Visible = false;
-            sink.Multiline = false;
-            sink.TextChanged += delegate
-            {
-                if (!searchFocused) return;
-                searchText = sink.Text;
-                RefreshTiles();
-                Repaint();
-            };
-            sink.KeyDown += delegate(object s, KeyEventArgs e)
-            {
-                if (e.KeyCode == Keys.Escape)
-                {
-                    searchText = "";                    sink.Text = "";
-                    searchFocused = false;
-                    HideSink();
-                    RefreshTiles();
-                    Repaint();
-                }
-            };
-            Controls.Add(sink);
-            caretTimer = new System.Windows.Forms.Timer();
-            caretTimer.Interval = 500;
-            caretTimer.Tick += delegate { caretOn = !caretOn; Repaint(); };
-
-            // 右缘搜索抽屉：仅文件格启用，默认收起成细条，120ms 轮询光标位置做悬停滑出 / 移开收回
-            if (IsFileGrid)
-            {
-                railHidden = true;
-                railPinned = false;
-                railTimer = new System.Windows.Forms.Timer();
-                railTimer.Interval = 120;
-                railTimer.Tick += delegate { RailTick(); };
-                railTimer.Start();
-            }
-        }
-
-        void RailTick()
-        {
-            if (!IsFileGrid || IsDisposed) return;
-            if (AppData.GlassDock) return;   // 玻璃坞：文件格由页签承载，右缘抽屉轮流停用（不再乱跳/抢位置）
-            Point cp = Cursor.Position;
-            if (railHidden)
-            {
-                if (Bounds.Contains(cp)) { if (++railHoverTicks >= 1) ExpandRail(); }
-                else railHoverTicks = 0;
-            }
-            else
-            {
-                if (railPinned || searchFocused) { railLeaveTicks = 0; return; }
-                if (!Bounds.Contains(cp)) { if (++railLeaveTicks >= 3) CollapseRail(); }   // ~360ms
-                else railLeaveTicks = 0;
-            }
-        }
-
-        void FocusSink()
-        {
-            if (sink == null) return;
-            Rectangle sb = SearchBoxRect;
-            bool dock = AppData.GlassDock;
-            int ty = dock ? Dpi.S(2) : 0, th = dock ? sb.Height - Dpi.S(4) : sb.Height;
-            sink.BackColor = dock ? Color.FromArgb(44, 52, 68) : Theme.FieldBg;
-            sink.ForeColor = dock ? Color.FromArgb(240, 246, 250) : Theme.Accent;
-            sink.Bounds = new Rectangle(sb.X + Dpi.S(30), sb.Y + ty, sb.Width - Dpi.S(36), th);
-            sink.Text = searchText;
-            sink.Visible = true;
-            sink.SelectionStart = sink.Text.Length;
-            try { sink.Focus(); } catch { }
-            try { Native.HideCaret(sink.Handle); } catch { }
-            caretOn = true;
-            if (caretTimer != null) caretTimer.Start();
-        }
-
-        void HideSink()
-        {
-            if (sink != null) sink.Visible = false;
-            if (caretTimer != null) caretTimer.Stop();
-        }
-
-        public void BlurInput()
-        {
-            searchFocused = false;
-            HideSink();
-        }
-
-        public void Repaint()
-        {
-            if (IsDisposed) return;
-            try
-            {
-            RenderCore();
-            ApplyHitRegion();
-            }
-            catch (Exception ex) { AppData.Log("绘格失败 " + Cfg.Name + "：" + ex); }
-        }
-
-        // 分层窗透明主体默认会被命中测试穿透到下层；这里用整格矩形区域做与透明度无关的硬命中掩码，
-        // 保证拖放/点击在整格范围内都落到本格。
-        void ApplyHitRegion()
-        {
-            if (IsDisposed || !IsHandleCreated || Width <= 0 || Height <= 0) return;
-            IntPtr r = Native.CreateRectRgn(0, 0, Width, Height);
-            if (r == IntPtr.Zero) return;
-            Native.SetWindowRgn(Handle, r, true);
-            if (hitRgn != IntPtr.Zero) Native.DeleteObject(hitRgn);
-            hitRgn = r;
-        }
-
-        void RenderCore()
-        {
-            int w = Width, h = Height;
-            if (w <= 0 || h <= 0) return;
-            ReleaseResources();
-
-            IntPtr screenDC = GetDC(IntPtr.Zero);
-            BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
-            bi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
-            bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32; bi.biCompression = 0;
-            IntPtr ppv;
-            hDib = CreateDIBSection(screenDC, ref bi, 0, out ppv, IntPtr.Zero, 0);
-            dibBits = ppv;
-            dibBmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, ppv);
-            using (Graphics g = Graphics.FromImage(dibBmp))
-            {
-                g.Clear(Color.FromArgb(0, 0, 0, 0));
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                g.CompositingQuality = CompositingQuality.HighQuality;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-                DrawGrid(g);
-            }
-
-            memDC = CreateCompatibleDC(screenDC);
-            IntPtr old = SelectObject(memDC, hDib);
-            Point dst = new Point(Left, Top), src = Point.Empty;
-            Size sz = new Size(w, h);
-            BLENDFUNCTION bf = new BLENDFUNCTION();
-            bf.BlendOp = 0; bf.BlendFlags = 0; bf.SourceConstantAlpha = 255; bf.AlphaFormat = 1;
-            bool ulw = UpdateLayeredWindow(Handle, screenDC, ref dst, ref sz, memDC, ref src, 0, ref bf, ULW_ALPHA);
-            if (!ulw) AppData.Log("ULW失败 err=" + Marshal.GetLastWin32Error());
-            SelectObject(memDC, old);
-            DeleteDC(memDC); memDC = IntPtr.Zero;
-            ReleaseDC(IntPtr.Zero, screenDC);
-        }
-
-        void ReleaseResources()
-        {
-            if (dibBmp != null) { dibBmp.Dispose(); dibBmp = null; }
-            if (memDC != IntPtr.Zero) { DeleteDC(memDC); memDC = IntPtr.Zero; }
-            if (hDib != IntPtr.Zero) { DeleteObject(hDib); hDib = IntPtr.Zero; }
-        }
-
-        GraphicsPath RoundRect(Rectangle r, int radius)
-        {
-            GraphicsPath p = new GraphicsPath();
-            int d = radius * 2;
-            if (d <= 0 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
-        }
-
-        Bitmap BgImage()
-        {
-            if (!string.IsNullOrEmpty(Cfg.BgImage))
-            {
-                string path = Path.Combine(AppData.GridDir(Cfg), Cfg.BgImage);
-                if (!File.Exists(path)) return null;
-                if (bgCache != null && bgCachePath == path) return bgCache;
-                if (bgCache != null) { bgCache.Dispose(); bgCache = null; }
-                bgCachePath = path;
-                try { bgCache = new Bitmap(path); } catch { bgCache = null; }
-                return bgCache;
-            }
-            if (!string.IsNullOrEmpty(Cfg.BgKey))
-                return Skin.BuiltinScenePreview(Cfg.BgKey);
-            return null;
-        }
-
-        // 收起到右侧的小图标按钮
-        void DrawRail(Graphics g)
-        {
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            // 贴右缘的细条：左侧圆角、右侧平齐，深色半透明 + 亮边
-            int rad = Math.Min(Dpi.S(6), Width / 2);
-            using (GraphicsPath p = new GraphicsPath())
-            {
-                p.AddArc(0, 0, rad * 2, rad * 2, 270, 90);
-                p.AddLine(rad, 0, Width, 0);
-                p.AddLine(Width, 0, Width, Height);
-                p.AddLine(Width, Height, rad, Height);
-                p.AddArc(0, Height - rad * 2, rad * 2, rad * 2, 180, 90);
-                p.CloseFigure();
-                using (Brush b = new SolidBrush(Color.FromArgb(216, 44, 50, 64)))
-                    g.FillPath(b, p);
-                using (Pen pen = new Pen(Color.FromArgb(130, 255, 255, 255), Math.Max(1, Dpi.S(1))))
-                    g.DrawPath(pen, p);
-            }
-            // 放大镜图标（居中，避开右缘）
-            int cx = Width / 2 - Dpi.S(1), cy = Height / 2, rr = Math.Max(Dpi.S(3), Dpi.S(4));
-            using (Pen mp = new Pen(Color.FromArgb(240, 250, 250, 250), Math.Max(1.5f, (float)Dpi.S(2))))
-            {
-                g.DrawEllipse(mp, cx - rr, cy - rr, rr * 2, rr * 2);
-                g.DrawLine(mp, cx + rr - Dpi.S(1), cy + rr - Dpi.S(1), cx + rr + Dpi.S(2), cy + rr + Dpi.S(2));
-            }
-        }
-
-void DrawSearchBox(Graphics g)
-        {
-            Rectangle sb = SearchBoxRect;
-            bool dock = DockMode;
-            if (dock)
-            {
-                // 深色半透明搜索框：嵌在内容卡顶部，跟整体烟熏玻璃同一套色系
-                GlassDock.LiquidCard(g, sb, Dpi.S(10), Skin.BaseColor("auto"), searchFocused, 1f);
-            }
-            else
-            {
-                using (GraphicsPath bp = RoundRect(sb, Dpi.S(8)))
-                {
-                    using (Brush bg = new SolidBrush(Color.FromArgb(232, Theme.FieldBg)))
-                        g.FillPath(bg, bp);
-                    Color border = searchFocused ? Theme.Text : Theme.Hint;
-                    using (Pen bd = new Pen(Color.FromArgb(180, border), Dpi.S(1)))
-                        g.DrawPath(bd, bp);
-                }
-            }
-            Color hintCol = dock ? GlassDock.Sub : Theme.Hint;
-            Color textCol = dock ? GlassDock.Text : Theme.Accent;
-            Color iconCol = dock ? Color.FromArgb(220, 214, 226, 244) : Theme.Hint;
-            Color caretCol = dock ? Color.FromArgb(233, 198, 125) : Theme.Accent;
-            int cx = sb.X + Dpi.S(16), cy = sb.Y + sb.Height / 2;
-            int ir = Dpi.S(6);
-            using (Pen mp = new Pen(iconCol, Dpi.S(2)))
-            {
-                g.DrawEllipse(mp, cx - ir, cy - ir, ir * 2, ir * 2);
-                g.DrawLine(mp, cx + ir, cy + ir, cx + ir + Dpi.S(5), cy + ir + Dpi.S(5));
-            }
-            RectangleF tr = new RectangleF(sb.X + Dpi.S(30), sb.Y, sb.Width - Dpi.S(36), sb.Height);
-            bool has = searchText.Length > 0;
-            bool showHint = !has && !searchFocused;
-            if (has || showHint)
-            {
-                Color col = has ? textCol : hintCol;
-                using (Font fn = new Font("Microsoft YaHei", 9.5f))
-                using (Brush b = new SolidBrush(col))
-                {
-                    StringFormat sf = new StringFormat();
-                    sf.LineAlignment = StringAlignment.Center;
-                    g.DrawString(has ? searchText : I18n.T("searchPlaceholder"), fn, b, tr, sf);
-                }
-            }
-            // 自绘橙色闪烁光标（ULW 内嵌输入框的系统光标不稳定，改为自绘）
-            if (searchFocused && caretOn)
-            {
-                using (Font fnc = new Font("Microsoft YaHei", 9.5f))
-                {
-                    float tw = has ? g.MeasureString(searchText, fnc).Width : 0;
-                    int caretX = (int)(tr.X + tw);
-                    int caretY = sb.Y + Dpi.S(6);
-                    int caretH = sb.Height - Dpi.S(12);
-                    using (Pen cp = new Pen(caretCol, Dpi.S(2)))
-                        g.DrawLine(cp, caretX, caretY, caretX, caretY + caretH);
-                }
-            }
-        }
-
-        void DrawGrid(Graphics g)
-        {
-            if (IsFileGrid && railHidden && !DockMode) { DrawRail(g); return; }
-
-            // 按该格覆盖的壁纸亮度决定是否智能反色；每格背景图已移除，仅按全局皮肤判断
-            Rectangle screen = new Rectangle(Left, Top, Width, Height);
-            bool noImage = AppData.Skin == "none";
-            bool dock = DockMode;
-            glassAutoDark = !dock && AppData.Glass && AppData.GlassAutoText && noImage && Frost.Luma(screen) > 0.60;
-
-            // 玻璃材质 hover 浮起：整格内容上移 2px，命中区仍是整格矩形，不影响拖放
-            if (AppData.Glass && hovered && !dock) g.TranslateTransform(0, -Dpi.S(2));
-
-            // 透明度滑条只调描边/文字浓淡；中间始终全透明
-            float k = 0.55f + 0.45f * (AppData.Transparency / 100f);
-            int pad = Dpi.S(4);
-            Rectangle r = new Rectangle(pad, pad, Width - pad * 2, Height - pad * 2);
-
-            // 玻璃材质用独立圆角（默认 20px，比方向预览的 30px 收小）；经典材质沿用可调圆角
-            int radius = Dpi.S(AppData.Glass ? AppData.GlassRadius : AppData.CardRadius);
-            if (dock)
-            {
-                // 方案 B：方格页签和功能面板共用同一块深色烟熏玻璃 + 同一套版式（页签行 → 内容卡 → 状态行）
-                GlassDock.PaintGlass(g, new Rectangle(0, 0, Width, Height), screen, hovered);
-                GlassDock.DrawTabs(g, Width);
-                GlassDock.LiquidCard(g, DockBodyRect, GlassDock.CardRadius, Skin.BaseColor("auto"), false, 0.62f);
-            }
-            else
-            {
-                using (GraphicsPath gp = RoundRect(r, radius))
-                {
-                    if (AppData.Glass) { Skin.GlassShadow(g, r, hovered); if (noImage) Skin.GlassGlow(g, r, hovered); }
-                    // 主体铺底 + 皮肤花纹（分层窗 alpha=0 像素会被命中测试穿透，须保留极小不透明度）
-                    Color accent = Skin.BaseColor("auto");
-                    Skin.Paint(g, gp, r, accent, null, Cfg.BgFill, hovered, screen);
-                    // P1-6 卡片阴影开关：玻璃材质已有自己的外阴影，避免重复描边
-                    if (AppData.CardShadow && !AppData.Glass)
-                        using (Pen shadow = new Pen(Color.FromArgb((int)(36 * k), 0, 0, 0), Dpi.S(4)))
-                            g.DrawPath(shadow, gp);
-                    // 统一为液态玻璃边缘：一圈淡彩内衬 + 一圈白色亮边；不再使用边框线型/粗细/颜色
-                    float gm = Skin.GlassStrength();
-                    Color gtint = Skin.BaseColor("auto");
-                    using (Pen tp = new Pen(Color.FromArgb((int)(56 * gm), gtint), Math.Max(1, Dpi.S(1))))
-                        g.DrawPath(tp, gp);
-                    using (Pen rim = new Pen(Color.FromArgb((int)((hovered ? 158 : 108) * gm), 240, 248, 255), Math.Max(1, Dpi.S(1))))
-                        g.DrawPath(rim, gp);
-                }
-            }
-
-            if (!dock)
-            {
-                // 标题：默认隐藏，悬停或开启「始终显示标题」时显示；颜色取中性（不再用标题色配置）
-                bool showTitle = hovered || AppData.GridTitleAlways;
-                if (showTitle)
-                {
-                    int ta = AppData.GridTitleAlways ? 235 : 245;
-                    using (Font f = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold))
-                    using (StringFormat sf = new StringFormat())
-                    {
-                        sf.LineAlignment = StringAlignment.Center;
-                        sf.Alignment = StringAlignment.Center;
-                        sf.Trimming = StringTrimming.EllipsisCharacter;
-                        sf.FormatFlags = StringFormatFlags.NoWrap;
-                        RectangleF tr = new RectangleF(0, 0, Width, HeaderH);
-                        string ttl = viewFilter.Length > 0 ? Cfg.Name + "  [" + I18n.T("gridFilterTag") + viewFilter + "]" : Cfg.Name;
-                        Color tShadow = glassAutoDark ? Color.FromArgb(110, 255, 255, 255)
-                            : (Theme.Light ? Color.FromArgb(30, 0, 0, 0) : Color.FromArgb(110, 0, 0, 0));
-                        Color tCol = glassAutoDark ? Color.FromArgb(ta, 26, 32, 44) : Color.FromArgb(ta, 250, 248, 244);
-                        using (Brush sh = new SolidBrush(tShadow))
-                            g.DrawString(ttl, f, sh, new RectangleF(tr.X, tr.Y + Dpi.S(1), tr.Width, tr.Height), sf);
-                        using (Brush b = new SolidBrush(tCol))
-                            g.DrawString(ttl, f, b, tr, sf);
-                    }
-                }
-
-                if (AppData.Glass && !Cfg.Collapsed && entries.Count > 0) DrawCountBadge(g);
-
-                if (hovered || Cfg.Collapsed)
-                {
-                    using (Brush b = new SolidBrush(Color.FromArgb(150, 178, 188, 204)))
-                    {
-                        using (Font f2 = new Font("Microsoft YaHei", 9f, FontStyle.Bold))
-                        using (StringFormat c = new StringFormat())
-                        {
-                            c.Alignment = StringAlignment.Center; c.LineAlignment = StringAlignment.Center;
-                            g.DrawString(Cfg.Collapsed ? "▢" : "—", f2, b, CollapseRect, c);
-                        }
-                        if (!Cfg.Collapsed)
-                        {
-                            using (Font f3 = new Font("Microsoft YaHei", 10f, FontStyle.Bold))
-                            using (StringFormat c2 = new StringFormat())
-                            {
-                                c2.Alignment = StringAlignment.Center; c2.LineAlignment = StringAlignment.Center;
-                                g.DrawString("⋯", f3, b, MenuRect, c2);
-                            }
-                        }
-                    }
-                }
-
-                // 右下角缩放抓手：仅在悬停右下角或缩放中显示并加粗；弧线内缩与圆角同心，不超出边框轮廓
-                if (hovered || resizing)
-                {
-                    int rr = Dpi.S(14);
-                    int gripW = Math.Max(1, Math.Max(1, Dpi.S(AppData.BorderWidth)) + Dpi.S(2));
-                    int half = gripW / 2;
-                    int ir = Math.Max(Dpi.S(4), rr - half);
-                    int cx = r.Right - rr, cy = r.Bottom - rr;
-                    Rectangle cr = new Rectangle(cx - ir, cy - ir, ir * 2, ir * 2);
-                    using (Pen gp = new Pen(Skin.BorderColor(220), gripW))
-                        g.DrawArc(gp, cr, 0, 90);
-                }
-
-                if (Cfg.Collapsed) return;
-            }
-
-            if (IsFileGrid) DrawSearchBox(g);
-
-            // 统一内容区：经典 = 四周 4px 内边距；玻璃坞 = 内容卡内缩后的 ContentBox
-            Rectangle cb = ContentBox;
-            int bodyX = cb.X, bodyY = cb.Y, bodyW = cb.Width, bodyH = cb.Height;
-            Rectangle clip = new Rectangle(bodyX, bodyY, bodyW, bodyH);
-            Color nmShadow = dock ? Color.FromArgb(170, 0, 0, 0) : (glassAutoDark ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(165, 0, 0, 0));
-            Color nmColor = dock ? GlassDock.Text : (glassAutoDark ? Color.FromArgb(240, 26, 32, 44) : Theme.GridText);
-
-            if (IsFileGrid && !FileIconMode)
-            {
-                DrawList(g, clip);
-            }
-            else
-            {
-                int cols = LayoutCols();
-                int tileW = bodyW / cols;
-                int iconSize = IconSize;
-                for (int i = 0; i < entries.Count; i++)
-                {
-                    Entry e = entries[i];
-                    if (!clip.IntersectsWith(e.Rect)) continue;
-
-                    if (i == hoverIndex || i == selected)
-                    {
-                        // 高亮贴住图标+文字：左右内缩更多，上下略收；超出格子正文区的部分裁掉
-                        int insetX = Dpi.S(8), insetY = Dpi.S(4);
-                        Rectangle hrect = Rectangle.Intersect(
-                            new Rectangle(e.Rect.X + insetX, e.Rect.Y + insetY, e.Rect.Width - insetX * 2, e.Rect.Height - insetY * 2),
-                            clip);
-                        if (hrect.Width > 0 && hrect.Height > 0)
-                        {
-                            int alpha = i == selected ? 30 : 16;
-                            using (GraphicsPath hp = RoundRect(hrect, Dpi.S(10)))
-                            using (Brush hb = new SolidBrush(Color.FromArgb(alpha, 120, 160, 220)))
-                                g.FillPath(hb, hp);
-                        }
-                    }
-
-                    int ix = e.Rect.X + (e.Rect.Width - iconSize) / 2;
-                    int iy = e.Rect.Y + Dpi.S(IconTopPad);
-                    if (e.Icon != null) g.DrawImage(e.Icon, ix, iy, iconSize, iconSize);
-                    DrawTileMark(g, e, ix, iy, iconSize);
-
-                    using (StringFormat sf = new StringFormat())
-                    {
-                        sf.Alignment = StringAlignment.Center;
-                        sf.LineAlignment = StringAlignment.Near;
-                        sf.Trimming = StringTrimming.EllipsisCharacter;
-                        sf.FormatFlags = StringFormatFlags.LineLimit;
-                        RectangleF lr = new RectangleF(e.Rect.X + Dpi.S(2), iy + iconSize + Dpi.S(4), e.Rect.Width - Dpi.S(4), Dpi.S(36));
-                        using (Font fn = new Font("Microsoft YaHei", 9f))
-                        {
-                            using (Brush sh = new SolidBrush(nmShadow))
-                                g.DrawString(e.Name, fn, sh, new RectangleF(lr.X, lr.Y + Dpi.S(1), lr.Width, lr.Height), sf);
-                            using (Brush b = new SolidBrush(nmColor))
-                                g.DrawString(e.Name, fn, b, lr, sf);
-                        }
-                    }
-                }
-            }
-
-            // 细滚动条（普通格内容确实溢出时绘制；文件格超出条目隐藏，不出滑条）
-            int mBodyH, mNeedH, mThumb, mThumbY;
-            ScrollMetrics(out mBodyH, out mNeedH, out mThumb, out mThumbY);
-            int tol = Dpi.S(8);   // 取整/圆角造成的一两像素余量不算溢出，避免右侧滑条尾巴
-            if (!IsFileGrid && mNeedH > mBodyH + tol)
-            {
-                int wBar = Dpi.S(5);
-                Rectangle br = ScrollBarRect();
-                int x = br.X, barTop = br.Y, barH = br.Height;
-                Region oldClip = g.Clip;
-                Rectangle clipR = dock ? DockBodyRect : new Rectangle(bodyX, bodyY, bodyW, bodyH);
-                using (Region barClip = new Region(clipR))
-                    g.Clip = barClip;
-                using (GraphicsPath tp = RoundRect(new Rectangle(x, barTop, wBar, barH), Math.Max(1, wBar / 2)))
-                using (Brush tb = new SolidBrush(Color.FromArgb(36, 255, 255, 255)))
-                    g.FillPath(tb, tp);
-                int thumbTop = mThumbY;
-                int thumbBot = thumbTop + mThumb;
-                if (thumbTop < barTop) thumbTop = barTop;
-                if (thumbBot > barTop + barH) { thumbBot = barTop + barH; thumbTop = Math.Max(barTop, thumbBot - mThumb); }
-                Color thumbCol = (Theme.Light && !dock) ? Color.FromArgb(150, 90, 100, 120) : Color.FromArgb(150, 210, 220, 235);
-                using (GraphicsPath gp = RoundRect(new Rectangle(x, thumbTop, wBar, mThumb), Math.Max(1, wBar / 2)))
-                using (Brush b = new SolidBrush(thumbCol))
-                    g.FillPath(b, gp);
-                g.Clip = oldClip;
-            }
-
-            if (dock)
-            {
-                // 底部状态行 + hover 全名提示（与面板页签同一条状态行）
-                GlassDock.DrawFooter(g, Width, Height);
-                GlassDock.DrawHoverTip(g, Width, Height);
-            }
-        }
-
-        // 标题栏左侧的格内数量胶囊：一颗品牌色状态点 + 数字，信息密度参考 Arke / Atrium 的玻璃小组件
-        void DrawCountBadge(Graphics g)
-        {
-            string t = entries.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            int h = Dpi.S(18);
-            using (Font fb = new Font("Microsoft YaHei", 8f, FontStyle.Bold))
-            {
-                int tw = TextRenderer.MeasureText(t, fb, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
-                int w = Math.Max(Dpi.S(30), tw + Dpi.S(20));
-                Rectangle br = new Rectangle(Dpi.S(10), (HeaderH - h) / 2, w, h);
-                using (GraphicsPath p = RoundRect(br, h / 2))
-                using (Brush b = new SolidBrush(glassAutoDark ? Color.FromArgb(48, 255, 255, 255) : Color.FromArgb(48, 16, 24, 36)))
-                    g.FillPath(b, p);
-                using (Brush dot = new SolidBrush(Theme.Accent))
-                    g.FillEllipse(dot, new Rectangle(br.X + Dpi.S(5), br.Y + h / 2 - Dpi.S(2), Dpi.S(4), Dpi.S(4)));
-                TextRenderer.DrawText(g, t, fb, new Rectangle(br.X + Dpi.S(12), br.Y, w - Dpi.S(14), h),
-                    glassAutoDark ? Color.FromArgb(230, 26, 32, 44) : Theme.GridText,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
-            }
-        }
-
-        // 文件搜索格：单列列表（小图标 + 文件名，整行高亮）
-        void DrawList(Graphics g, Rectangle clip)
-        {
-            int rowH = ListRowH;
-            int icon = Dpi.S(16);
-            int padX = Dpi.S(8);
-            for (int i = 0; i < entries.Count; i++)
-            {
-                Entry e = entries[i];
-                if (!clip.IntersectsWith(e.Rect)) continue;
-
-                if (i == hoverIndex || i == selected)
-                {
-                    int alpha = i == selected ? 30 : 16;
-                    using (GraphicsPath hp = RoundRect(e.Rect, Dpi.S(6)))
-                    using (Brush hb = new SolidBrush(Color.FromArgb(alpha, 120, 160, 220)))
-                        g.FillPath(hb, hp);
-                }
-
-                int iy = e.Rect.Y + (rowH - icon) / 2;
-                int ix = e.Rect.X + padX;
-                if (e.Icon != null) g.DrawImage(e.Icon, ix, iy, icon, icon);
-                DrawTileMark(g, e, ix, iy, icon);
-
-                RectangleF lr = new RectangleF(ix + icon + Dpi.S(8), e.Rect.Y,
-                    e.Rect.Width - ix - icon - Dpi.S(12), rowH);
-                using (Font fn = new Font("Microsoft YaHei", 9f))
-                using (StringFormat sf = new StringFormat())
-                {
-                    sf.LineAlignment = StringAlignment.Center;
-                    sf.Trimming = StringTrimming.EllipsisCharacter;
-                    sf.FormatFlags = StringFormatFlags.NoWrap;
-                    bool dockList = DockMode;
-                    Color lShadow = dockList ? Color.FromArgb(170, 0, 0, 0) : (glassAutoDark ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(165, 0, 0, 0));
-                    Color lColor = dockList ? GlassDock.Text : (glassAutoDark ? Color.FromArgb(240, 26, 32, 44) : Theme.GridText);
-                    using (Brush sh = new SolidBrush(lShadow))
-                        g.DrawString(e.Name, fn, sh, new RectangleF(lr.X, lr.Y + Dpi.S(1), lr.Width, lr.Height), sf);
-                    using (Brush b = new SolidBrush(lColor))
-                        g.DrawString(e.Name, fn, b, lr, sf);
-                }
-            }
-        }
-
-        // ---------------- 命中测试 ----------------
-        Entry TileAt(Point pt)
-        {
-            for (int i = 0; i < entries.Count; i++)
-                if (entries[i].Rect.Contains(pt)) return entries[i];
-            return null;
-        }
-
-        Point ToLocal(Point p) { return new Point(p.X - Left, p.Y - Top); }
-
-        // ---------------- 鼠标 / 消息 ----------------
-        [StructLayout(LayoutKind.Sequential)]
-        struct TRACKMOUSEEVENT { public int cbSize; public int dwFlags; public IntPtr hwndTrack; public int dwHoverTime; }
-        [DllImport("user32.dll")] static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT lpEventTrack);
-
-        protected override void WndProc(ref Message m)
-        {
-            switch (m.Msg)
-            {
-                case 0x0112:
-                    if ((m.WParam.ToInt32() & 0xFFF0) == 0xF020) return;   // 拒绝「显示桌面」最小化
-                    break;
-                case 0x001A:
-                    Frost.Reset();
-                    Repaint();
-                    break;
-                case 0x0046:
-                    {
-                        WINDOWPOS wp = (WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(WINDOWPOS));
-                        IntPtr host = Native.DesktopHost();
-                        wp.hwndInsertAfter = Native.WinAbove(host);
-                        wp.flags &= ~0x0004u;
-                        Marshal.StructureToPtr(wp, m.LParam, false);
-                    }
-                    break;
-                case 0x0084:   // WM_NCHITTEST：分层窗透明体默认会穿透到桌面图标，这里强制把格子矩形收为本窗命中
-                    {
-                        Point sp = Cursor.Position;
-                        if (sp.X >= Left && sp.X <= Right && sp.Y >= Top && sp.Y <= Bottom)
-                            m.Result = (IntPtr)1; // HTCLIENT
-                        else
-                            m.Result = (IntPtr)(-1); // HTTRANSPARENT
-                        if (!nchLogged) { nchLogged = true; AppData.Log("NCHITTEST 命中本窗 " + Cfg.Name); }
-                        return;
-                    }
-                case 0x0233:
-                    {
-                        HandleDrop(m.WParam);
-                        return;
-                    }
-            }
-            base.WndProc(ref m);
-
-            switch (m.Msg)
-            {
-                case 0x0200: OnMouseMove(ToLocal(Cursor.Position)); break;
-                case 0x0201: OnLDown(ToLocal(Cursor.Position)); break;
-                case 0x0202: OnLUp(ToLocal(Cursor.Position)); break;
-                case 0x0203: OnLDbl(ToLocal(Cursor.Position)); break;
-                case 0x0205: OnRUp(ToLocal(Cursor.Position)); break;
-                case 0x0100: OnKeyDown((int)m.WParam.ToInt32()); break;
-                case 0x0102: OnChar((char)m.WParam.ToInt32()); break;
-                case 0x0286: OnChar((char)m.WParam.ToInt32()); break;   // WM_IME_CHAR：输入法上屏的中文
-                case 0x010F: m.Result = IntPtr.Zero; break;            // WM_IME_COMPOSITION：组合期由输入法处理
-                case 0x02A3:   // WM_MOUSELEAVE：光标离开窗体时清掉 hover 态（避免页签全名提示/高亮残留）
-                    if (DockMode && (GlassDock.HoverTab != -1 || hoverIndex != -1 || hovered))
-                    {
-                        GlassDock.HoverTab = -1; hoverIndex = -1; hovered = false;
-                        Repaint();
-                    }
-                    break;
-            }
-        }
-
-        void OnKeyDown(int vk)
-        {
-            if (!searchFocused)
-            {
-                if (vk == 0x20 && selected >= 0 && selected < entries.Count) { OpenPreview(entries[selected]); return; }
-                if (vk == 0x5A && (Control.ModifierKeys & Keys.Control) != 0)
-                {
-                    if (TrayApp.Current != null) TrayApp.Current.UndoLast();
-                    return;
-                }
-                return;
-            }
-            if (vk == 0x1B) { searchText = ""; searchFocused = false; RefreshTiles(); Repaint(); }
-            else if (vk == 0x08) { if (searchText.Length > 0) { searchText = searchText.Substring(0, searchText.Length - 1); RefreshTiles(); Repaint(); } }
-        }
-
-        void OnChar(char ch)
-        {
-            if (!searchFocused) return;
-            if (ch >= 32) { searchText += ch; RefreshTiles(); Repaint(); }
-        }
-
-        // 把格子约束在主屏幕工作区内：顶部不超出屏幕上沿，左右/底部也保留可见
-        void ClampLocation()
-        {
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            int x = Location.X, y = Location.Y;
-            if (x < wa.Left) x = wa.Left;
-            if (x > wa.Right - Width) x = wa.Right - Width;
-            if (y < wa.Top) y = wa.Top;
-            if (y > wa.Bottom - Height) y = wa.Bottom - Height;
-            Location = new Point(x, y);
-        }
-
-        void OnMouseMove(Point pt)
-        {
-            if (IsHandleCreated)
-            {
-                TRACKMOUSEEVENT tme = new TRACKMOUSEEVENT();
-                tme.cbSize = Marshal.SizeOf(typeof(TRACKMOUSEEVENT));
-                tme.dwFlags = 2;   // TME_LEAVE
-                tme.hwndTrack = Handle;
-                TrackMouseEvent(ref tme);
-            }
-            if (resizing)
-            {
-                Point p = Cursor.Position;
-                int cw = Math.Max(Dpi.S(160), origSize.Width + p.X - rsStart.X);
-                int ch = Math.Max(Dpi.S(160), origSize.Height + p.Y - rsStart.Y);
-                // 高度不得小于按候选宽度容纳现有图标所需的面积，防止缩出滚动条尾巴
-                ch = Math.Max(ch, RequiredHeight(cw));
-                Size = new Size(cw, ch);
-                ClampLocation();
-                ClampScroll();
-                Relayout();
-                Repaint();
-                return;
-            }
-            if (dragging)
-            {
-                Point p = Cursor.Position;
-                Location = new Point(winStart.X + (p.X - dragStart.X), winStart.Y + (p.Y - dragStart.Y));
-                ClampLocation();
-                Repaint();
-                return;
-            }
-            if (scrollDrag)
-            {
-                int bodyH, needH, thumb, thumbY;
-                ScrollMetrics(out bodyH, out needH, out thumb, out thumbY);
-                int range = bodyH - thumb;
-                if (range > 0)
-                {
-                    int dy = Cursor.Position.Y - scrollDragCursorY;
-                    int total = needH - bodyH;
-                    int newTop = scrollDragStartTop + (int)(dy * total / range);
-                    if (newTop < 0) newTop = 0;
-                    if (newTop > total) newTop = total;
-                    scrollTop = newTop;
-                    Relayout();
-                    Repaint();
-                }
-                return;
-            }
-
-            if (downEntry != null && !itemDragStarted)
-            {
-                Size ds = SystemInformation.DragSize;
-                Point cp = Cursor.Position;
-                if (Math.Abs(cp.X - downPoint.X) > ds.Width || Math.Abs(cp.Y - downPoint.Y) > ds.Height)
-                {
-                    itemDragStarted = true;
-                    StartItemDrag();
-                    return;
-                }
-            }
-
-            Entry e = TileAt(pt);
-            int hi = e == null ? -1 : entries.IndexOf(e);
-            bool inside = Bounds.Contains(Cursor.Position);
-            if (DockMode)
-            {
-                // 玻璃坞：页签带 hover 出全名提示；光标不再出现 SizeAll/缩放箭头（坞里不能拖/缩）
-                int th = inside ? GlassDock.TabHit(pt) : -1;
-                bool tabChanged = th != GlassDock.HoverTab;
-                if (tabChanged) GlassDock.HoverTab = th;
-                bool hoverChanged = (hi != hoverIndex || inside != hovered);
-                if (hoverChanged) { hoverIndex = hi; hovered = inside; }
-                if (tabChanged || hoverChanged) Repaint();
-                if (IsFileGrid && SearchBoxRect.Contains(pt)) Cursor = Cursors.IBeam;
-                else if (th >= 0 || GlassDock.TabArrowHit(pt) != 0) Cursor = Cursors.Hand;
-                else Cursor = Cursors.Default;
-                return;
-            }
-            if (hi != hoverIndex || inside != hovered)
-            {
-                hoverIndex = hi; hovered = inside;
-                Repaint();
-            }
-            if (IsFileGrid && SearchBoxRect.Contains(pt)) Cursor = Cursors.IBeam;
-            else if (InGrip(pt)) Cursor = Cursors.SizeNWSE;
-            else if (HeaderRect.Contains(pt)) Cursor = Cursors.SizeAll;
-            else Cursor = Cursors.Default;
-        }
-
-        void OnLDown(Point pt)
-        {
-            if (DockMode)
-            {
-                // 玻璃坞：页签带 = 切页签 / 溢出箭头；其余区域（条目、文件格搜索框、滑条）继续走下面的常规交互
-                int arr = GlassDock.TabArrowHit(pt);
-                if (arr != 0) { GlassDock.ScrollTabs(arr); return; }
-                int ti = GlassDock.TabHit(pt);
-                if (ti >= 0) { GlassDock.Activate(ti); return; }
-                if (pt.Y < GlassDock.TabTop + GlassDock.TabH) return;   // 页签带空白处：不拖动、不弹菜单
-            }
-            if (IsFileGrid && railHidden && !DockMode)
-            {
-                ToggleRail();
-                try { Activate(); Focus(); } catch { }
-                return;
-            }
-            // 重叠时点到哪格，就把哪格顶到最前，保证能拖动/选中最上层那格
-            if (TrayApp.Current != null) TrayApp.Current.RaiseToFront(this);
-            if (IsFileGrid)
-            {
-                if (SearchBoxRect.Contains(pt))
-                {
-                    // 内嵌文件格只在本格范围内就地过滤自己收集的文件，不跳转独立搜索窗
-                    ActivateSearch();
-                    return;
-                }
-                if (searchFocused) { searchFocused = false; HideSink(); Repaint(); }
-                int sBodyH, sNeedH, sThumb, sThumbY;
-                ScrollMetrics(out sBodyH, out sNeedH, out sThumb, out sThumbY);
-                if (sNeedH > sBodyH && ScrollBarRect().Contains(pt))
-                {
-                    if (ScrollThumbContains(pt))
-                    {
-                        scrollDrag = true;
-                        scrollDragCursorY = Cursor.Position.Y;
-                        scrollDragStartTop = scrollTop;
-                        Capture = true;
-                    }
-                    else
-                    {
-                        int thumbMid = sThumbY + sThumb / 2;
-                        ScrollBy(pt.Y < thumbMid ? -sBodyH : sBodyH);
-                    }
-                    return;
-                }
-            }
-            if (InGrip(pt) && !Cfg.Locked)
-            {
-                resizing = true;
-                rsStart = Cursor.Position;
-                origSize = Size;
-                Capture = true;
-                return;
-            }
-            if (!DockMode && HeaderRect.Contains(pt))
-            {
-                if (MenuRect.Contains(pt)) { ShowMenu(); return; }
-                if (CollapseRect.Contains(pt)) { if (IsFileGrid) ToggleRail(); else ToggleCollapse(); return; }
-                if (!Cfg.Locked)
-                {
-                    dragging = true;
-                    dragStart = Cursor.Position;
-                    winStart = Location;
-                    Capture = true;
-                }
-                return;
-            }
-            Entry e = TileAt(pt);
-            downEntry = e;
-            dragEntry = e;
-            downPoint = Cursor.Position;
-            itemDragStarted = false;
-            if (e != null)
-            {
-                int idx = entries.IndexOf(e);
-                selected = idx;
-                Capture = true;
-                try { Focus(); } catch { }
-                Repaint();
-            }
-        }
-
-        void OnLUp(Point pt)
-        {
-            if (scrollDrag) scrollDrag = false;
-            downEntry = null;
-            dragEntry = null;
-            itemDragStarted = false;
-            Capture = false;
-            if (dragging)
-            {
-                dragging = false;
-                // 参考 Atrium Desktop 小组件磁吸 30px 网格：仅在松开时吸附，不改变拖动过程
-                if (AppData.Glass && AppData.GlassSnap)
-                {
-                    int step = Dpi.S(30);
-                    Location = new Point((int)Math.Round(Left / (double)step) * step,
-                                         (int)Math.Round(Top / (double)step) * step);
-                    ClampLocation();
-                }
-                Cfg.X = Dpi.U(Left); Cfg.Y = Dpi.U(Top);
-                AppData.Save();
-                DesktopIconAlign.Schedule();
-            }
-            if (resizing)
-            {
-                resizing = false;
-                Cfg.W = Dpi.U(Width); Cfg.H = Dpi.U(Height);
-                AppData.Save();
-                DesktopIconAlign.Schedule();
-            }
-        }
-
-        void OnLDbl(Point pt)
-        {
-            if (DockMode)
-            {
-                // 玻璃坞里页签带没有「标题栏」概念：双击页签空白不再触发重命名；条目双击照常打开
-                if (pt.Y < GlassDock.TabTop + GlassDock.TabH) return;
-            }
-            else if (HeaderRect.Contains(pt)) { ShowRename(); return; }
-            Entry e = TileAt(pt);
-            if (e != null) OpenEntry(e);
-        }
-
-        void OnRUp(Point pt)
-        {
-            Entry e = TileAt(pt);
-            if (e != null) { ShowTileMenu(e); return; }
-            if (DockMode)
-            {
-                // 页签右键 = 编辑菜单（仅普通方格页签；常驻格与面板页签不弹）
-                int ti = GlassDock.TabHit(pt);
-                if (ti >= 0) GlassDock.ShowTabMenu(ti);
-                return;
-            }
-            if (HeaderRect.Contains(pt)) ShowMenu();
-        }
-
-        void OpenEntry(Entry e)
-        {
-            try { Process.Start(e.Path); }
-            catch (Exception ex) { MsgBox.Show(I18n.T("cannotOpen") + ex.Message); }
-        }
-
-        void OpenPreview(Entry e)
-        {
-            if (e == null) return;
-            List<string> paths = new List<string>();
-            int at = -1;
-            for (int i = 0; i < entries.Count; i++)
-            {
-                paths.Add(entries[i].Path);
-                if (entries[i] == e) at = i;
-            }
-            if (at < 0) { paths.Clear(); paths.Add(e.Path); at = 0; }
-            PreviewForm.Show(e.Path, paths, at);
-        }
-
-        // 从格子里把图标拖出去：拖到桌面、资源管理器或其他格子
-        void StartItemDrag()
-        {
-            if (downEntry == null) return;
-            try
-            {
-                // 文件夹格里的目录是桌面顶层目录的镜像（默认带隐藏属性）；拖出时先取消隐藏，
-                // 拖到桌面后图标就能正常显示出来（拖回本格或拖入其它格会重新归位）。
-                if (IsFolderGrid && Directory.Exists(downEntry.Path))
-                {
-                    try { AppData.UnhideDesktopFolder(downEntry.Path); } catch { }
-                }
-                System.Collections.Specialized.StringCollection files = new System.Collections.Specialized.StringCollection();
-                files.Add(downEntry.Path);
-                DataObject data = new DataObject();
-                data.SetFileDropList(files);
-                DoDragDrop(data, DragDropEffects.Move | DragDropEffects.Copy);
-                dragEntry = null;
-                RefreshTiles();
-                Repaint();
-            }
-            catch (Exception ex) { AppData.Log("拖拽失败：" + ex.Message); }
-        }
-
-        // ---------------- 拖入 ----------------
-        void HandleDrop(IntPtr hDrop)
-        {
-            try
-            {
-                uint count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
-                List<string> items = new List<string>();
-                for (uint i = 0; i < count; i++)
-                {
-                    StringBuilder sb = new StringBuilder(1024);
-                    DragQueryFile(hDrop, i, sb, (uint)sb.Capacity);
-                    items.Add(sb.ToString());
-                }
-                DragFinish(hDrop);
-                BodyDropCore(items.ToArray());
-            }
-            catch (Exception ex) { AppData.Log("拖入失败：" + ex.Message); }
-        }
-
-        public void TakeDrop(string[] items)
-        {
-            if (items != null) AppData.Log("收到拖入 " + Cfg.Name + " 共 " + items.Length + " 项");
-            BodyDropCore(items);
-        }
-
-        // 各格可接收的拖入类型：普通格收文件和文件夹；文件夹格只收文件夹；桌面文件格只收文件
-        public bool AcceptDropItems(string[] items)
-        {
-            if (items == null || items.Length == 0) return false;
-            if (IsFolderGrid)
-            {
-                foreach (string p in items) if (string.IsNullOrEmpty(p) || !Directory.Exists(p)) return false;
-                return true;
-            }
-            if (IsFileGrid)
-            {
-                foreach (string p in items) if (string.IsNullOrEmpty(p) || Directory.Exists(p)) return false;
-                return true;
-            }
-            return true;
-        }
-
-        public void DropFiles(string[] files)
-        {
-            if (files == null || files.Length == 0) return;
-            if (!AcceptDropItems(files)) return;
-            // 同格内拖拽自身条目：按落点排序，不搬运文件（文件夹格 / 文件搜索格不参与）
-            if (dragEntry != null && files.Length == 1
-                && string.Equals(files[0], dragEntry.Path, StringComparison.OrdinalIgnoreCase)
-                && !IsFileGrid && !IsFolderGrid)
-            {
-                ReorderTo(ToLocal(Cursor.Position));
-                return;
-            }
-            TakeDrop(files);
-        }
-
-        void BodyDropCore(string[] items)
-        {
-            if (items == null) return;
-            if (!AcceptDropItems(items)) return;
-            // 文件夹格：把拖入的目录归入桌面顶层并隐藏桌面图标（由文件夹格统一展示，不丢文件）；
-            // 非目录已在 AcceptDropItems 拦截，这里兜底忽略。
-            if (IsFolderGrid)
-            {
-                bool changed = false;
-                foreach (string src in items)
-                {
-                    try
-                    {
-                        if (!Directory.Exists(src)) continue;
-                        string name = Path.GetFileName(src.TrimEnd('\\', '/'));
-                        string dst = Path.Combine(AppData.Desktop, name);
-                        if (!string.Equals(src.TrimEnd('\\', '/'), dst.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
-                        {
-                            dst = UniqueDir(dst);
-                            try { Directory.Move(src, dst); FileUndo.RecordMove(src, dst, true); }
-                            catch
-                            {
-                                AppData.CopyDir(src, dst);
-                                AppData.Log("目录被占用，已复制到桌面：" + name);
-                            }
-                        }
-                        AppData.HideDesktopFolder(dst);
-                        changed = true;
-                    }
-                    catch (Exception ex) { AppData.Log("拖入失败：" + src + " " + ex.Message); }
-                }
-                if (changed) { RefreshTiles(); Repaint(); }
-                return;
-            }
-            // 检测被占用（Excel 等已打开）的文件：提示后中止，不复制副本
-            List<string> locked = new List<string>();
-            foreach (string src in items)
-            {
-                if (File.Exists(src) && AppData.IsFileLocked(src)) locked.Add(Path.GetFileName(src));
-            }
-            if (locked.Count > 0)
-            {
-                Ui.Alert(I18n.T("appName"), I18n.F("fileLocked", string.Join("、", locked.ToArray())));
-                return;
-            }
-            string dir = AppData.GridDir(Cfg);
-            foreach (string src in items)
-            {
-                string name = Path.GetFileName(src);
-                try
-                {
-                    if (IsFileGrid && Directory.Exists(src)) continue;
-                    if (Directory.Exists(src))
-                    {
-                        if (string.Equals(src.TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) continue;
-                        string dst = UniqueDir(Path.Combine(dir, name));
-                        try { Directory.Move(src, dst); FileUndo.RecordMove(src, dst, true); }
-                        catch
-                        {
-                            // 目录被占用/打开中无法移动：复制一份进格子，原目录保留在桌面
-                            AppData.CopyDir(src, dst);
-                            AppData.Log("目录被占用，已复制进方格：" + name);
-                        }
-                    }
-                    else if (File.Exists(src))
-                    {
-                        if (string.Equals(Path.GetDirectoryName(src), dir, StringComparison.OrdinalIgnoreCase)) continue;
-                        string dst = UniqueFile(Path.Combine(dir, name));
-                        try { File.Move(src, dst); FileUndo.RecordMove(src, dst, false); }
-                        catch
-                        {
-                            // 文件正被程序打开占用（如 Excel）：移动会失败，改为复制一份进格子，原文件保留
-                            File.Copy(src, dst, true);
-                            AppData.Log("文件被占用，已复制进方格：" + name);
-                        }
-                    }
-                }
-                catch (Exception ex) { AppData.Log("拖入失败：" + src + " " + ex.Message); }
-            }
-            RefreshTiles();
-            GrowToFit();
-            Repaint();
-        }
-
+        class Op { public string From, To; public bool IsDir; }
         public static string UniqueFile(string p)
         {
             if (!File.Exists(p)) return p;
@@ -8373,455 +6393,6 @@ void DrawSearchBox(Graphics g)
             return p;
         }
 
-        // ---------------- 菜单 / 折叠 / 改名 ----------------
-        public void PickGridBg()
-        {
-            using (OpenFileDialog of = new OpenFileDialog())
-            {
-                of.Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp";
-                if (of.ShowDialog() != DialogResult.OK) return;
-                try
-                {
-                    string dir = AppData.GridDir(Cfg);
-                    string ext = Path.GetExtension(of.FileName).ToLower();
-                    if (ext != ".png" && ext != ".jpg" && ext != ".jpeg") ext = ".png";
-                    string dst = Path.Combine(dir, "bg" + ext);
-                    using (Image src = Image.FromFile(of.FileName))
-                    {
-                        double sc = Math.Min(1.0, 512.0 / Math.Max(src.Width, src.Height));
-                        int nw = Math.Max(1, (int)(src.Width * sc));
-                        int nh = Math.Max(1, (int)(src.Height * sc));
-                        using (Bitmap bmp = new Bitmap(nw, nh))
-                        using (Graphics g = Graphics.FromImage(bmp))
-                        {
-                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                            g.Clear(Color.White);
-                            g.DrawImage(src, 0, 0, nw, nh);
-                            if (ext == ".jpg" || ext == ".jpeg") bmp.Save(dst, ImageFormat.Jpeg);
-                            else bmp.Save(dst, ImageFormat.Png);
-                        }
-                    }
-                    // 清掉上一版本格背景图残留
-                    if (!string.IsNullOrEmpty(Cfg.BgImage) && !Cfg.BgImage.Equals(Path.GetFileName(dst), StringComparison.OrdinalIgnoreCase))
-                    {
-                        try { File.Delete(Path.Combine(dir, Cfg.BgImage)); } catch { }
-                    }
-                    bgCache = null; bgCachePath = null;
-                    Cfg.BgImage = Path.GetFileName(dst);
-                    Cfg.BgKey = "";
-                    AppData.Save();
-                    Repaint();
-                }
-                catch (Exception ex) { AppData.Log("背景图设置失败：" + ex.Message); }
-            }
-        }
-
-        void ToggleBgFill()
-        {
-            Cfg.BgFill = Cfg.BgFill == "tile" ? "stretch" : "tile";
-            AppData.Save();
-            Repaint();
-        }
-
-        public void ClearGridBg()
-        {
-            string dir = AppData.GridDir(Cfg);
-            if (!string.IsNullOrEmpty(Cfg.BgImage))
-            {
-                try { File.Delete(Path.Combine(dir, Cfg.BgImage)); } catch { }
-            }
-            bgCache = null; bgCachePath = null;
-            Cfg.BgImage = "";
-            Cfg.BgKey = "";
-            AppData.Save();
-            Repaint();
-        }
-
-        // 面板单格模式：选用内置生肖/国风背景，仅作用本格
-        public void ApplyGridBuiltin(string key)
-        {
-            string dir = AppData.GridDir(Cfg);
-            if (!string.IsNullOrEmpty(Cfg.BgImage))
-            {
-                try { File.Delete(Path.Combine(dir, Cfg.BgImage)); } catch { }
-            }
-            bgCache = null; bgCachePath = null;
-            Cfg.BgImage = "";
-            Cfg.BgKey = key;
-            AppData.Save();
-            Repaint();
-        }
-
-        void ShowMenu()
-        {
-            ContextMenuStrip m = new ContextMenuStrip();
-            Ui.StyleMenu(m);
-            m.Items.Add(I18n.T("renameGrid"), null, delegate { ShowRename(); });
-            m.Items.Add(I18n.T("gridFilterMenu"), null, delegate { ShowGridFilter(); });
-            if (viewFilter.Length > 0)
-                m.Items.Add(I18n.T("gridFilterClear"), null, delegate { viewFilter = ""; RefreshTiles(); GrowToFit(); Repaint(); });
-            ToolStripMenuItem lockItem = new ToolStripMenuItem(I18n.T("lockPos"));
-            lockItem.Checked = Cfg.Locked;
-            lockItem.Click += delegate { Cfg.Locked = !Cfg.Locked; AppData.Save(); };
-            m.Items.Add(lockItem);
-
-            // 一键收纳：把所有方格/组件按靠右整齐排列（文件搜索细条右键也走这里）
-            m.Items.Add(new ToolStripMenuItem(I18n.T("tidyAllGrids"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.ArrangeRight(true); }));
-
-            // P0-4 启用/禁用方格：隐藏后配置保留，可从托盘「显示已隐藏方格」恢复
-            ToolStripMenuItem enItem = new ToolStripMenuItem(I18n.T("hideGrid"));
-            enItem.Click += delegate { HideGridCore(); };
-            m.Items.Add(enItem);
-
-            // 程序方格判定：含任一 .exe / 快捷方式即标记（仅分类，行为不变）
-            ToolStripMenuItem progItem = new ToolStripMenuItem(IsProgramGrid ? I18n.T("progGrid") : I18n.T("normalGrid"));
-            progItem.Enabled = false;
-            m.Items.Add(progItem);
-
-            // 方格 ↔ 普通文件夹 互转（仅普通方格；文件夹格 / 文件搜索格不参与转换）
-            if (!IsFolderGrid && !IsFileGrid)
-            {
-                ToolStripMenuItem modeItem = new ToolStripMenuItem(Cfg.Mode == "folder" ? I18n.T("toGrid") : I18n.T("toFolder"));
-                modeItem.Click += delegate
-                {
-                    Cfg.Mode = Cfg.Mode == "folder" ? "grid" : "folder";
-                    AppData.Save();
-                    Repaint();
-                };
-                m.Items.Add(modeItem);
-            }
-
-            // 每格背景图已移除；仅保留「全局皮肤」入口（打开偏好设置·外观）
-            ToolStripMenuItem globalItem = new ToolStripMenuItem(I18n.T("globalSkin"));
-            globalItem.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenSettings("appearance", null); };
-            m.Items.Add(globalItem);
-
-            if (!IsFileGrid)
-                m.Items.Add(I18n.T("mergeTo"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.PickMerge(this); });
-            else
-            {
-                // 文件格：列表 / 图标 视图切换
-                ToolStripMenuItem viewItem = new ToolStripMenuItem(FileIconMode ? I18n.T("menuList") : I18n.T("menuIcon"));
-                viewItem.Click += delegate
-                {
-                    AppData.SearchView = FileIconMode ? "list" : "icon";
-                    AppData.SaveSettings();
-                    // 切换视图前先按新视图重算条目布局，避免先用旧坐标/旧图标尺寸画出一帧再定型
-                    RefreshTiles();
-                    Relayout();
-                    if (TrayApp.Current != null) TrayApp.Current.RefreshAll();
-                    Repaint();
-                };
-                m.Items.Add(viewItem);
-                // 跳转到独立格格搜索窗
-                m.Items.Add(I18n.T("searchJump"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.Search(); });
-                ToolStripMenuItem railItem = new ToolStripMenuItem(I18n.T("hideToRail"));
-                railItem.Enabled = !DockMode;   // 玻璃坞里文件格已由页签承载，不再有右缘抽屉
-                railItem.Click += delegate { ToggleRail(); };
-                m.Items.Add(railItem);
-            }
-
-            m.Items.Add(new ToolStripSeparator());
-            // 常驻格（文件夹格 / 文件搜索格）不能解散删除；仅普通方格提供解散
-            if (!IsFileGrid && !IsFolderGrid)
-                m.Items.Add(I18n.T("dissolveGrid"), null, delegate { Dissolve(); });
-            m.Show(Cursor.Position);
-        }
-
-        void ShowTileMenu(Entry e)
-        {
-            ContextMenuStrip m = new ContextMenuStrip();
-            Ui.StyleMenu(m);
-            m.Items.Add(I18n.T("open"), null, delegate { OpenEntry(e); });
-            m.Items.Add(I18n.T("preview"), null, delegate { OpenPreview(e); });
-            ToolStripMenuItem colorMenu = new ToolStripMenuItem(I18n.T("markColor"));
-            string curCol = TileMarks.ColorOf(e.Path);
-            ToolStripMenuItem noneCol = new ToolStripMenuItem(I18n.T("markNone"));
-            noneCol.Checked = curCol.Length == 0;
-            noneCol.Click += delegate { TileMarks.SetColor(e.Path, ""); Repaint(); };
-            colorMenu.DropDownItems.Add(noneCol);
-            string[] ckeys = { "red", "orange", "yellow", "green", "blue", "purple" };
-            foreach (string ck in ckeys)
-            {
-                string cck = ck;
-                ToolStripMenuItem ci = new ToolStripMenuItem(I18n.T("mark_" + cck));
-                ci.Checked = curCol == cck;
-                ci.Image = ColorSwatch(TileMarks.DrawColor(cck));
-                ci.Click += delegate { TileMarks.SetColor(e.Path, cck); Repaint(); };
-                colorMenu.DropDownItems.Add(ci);
-            }
-            m.Items.Add(colorMenu);
-            bool starred = TileMarks.IsStar(e.Path);
-            m.Items.Add(starred ? I18n.T("markUnstar") : I18n.T("markStar"), null, delegate { TileMarks.ToggleStar(e.Path); Repaint(); });
-            if (AppData.CsEnabled && !string.IsNullOrEmpty(e.Path) && (File.Exists(e.Path) || Directory.Exists(e.Path)))
-                m.Items.Add(I18n.T("csSendToFriend"), Ui.MenuIcon("chat"), delegate { ChuanShu.SendPathsInteractive(new string[] { e.Path }); });
-            m.Items.Add(I18n.T("showInExplorer"), null, delegate
-            {
-                try { Process.Start("explorer.exe", "/select,\"" + e.Path + "\""); } catch { }
-            });
-            m.Items.Add(I18n.T("moveToDesktop"), null, delegate
-            {
-                try
-                {
-                    string dest = Path.Combine(AppData.Desktop, Path.GetFileName(e.Path));
-                    if (File.Exists(e.Path)) { string d1 = UniqueFile(dest); File.Move(e.Path, d1); FileUndo.RecordMove(e.Path, d1, false); }
-                    else if (Directory.Exists(e.Path)) { string d2 = UniqueDir(dest); Directory.Move(e.Path, d2); FileUndo.RecordMove(e.Path, d2, true); }
-                    RefreshTiles(); Repaint();
-                }
-                catch (Exception ex) { MsgBox.Show(I18n.T("cannotMove") + ex.Message); }
-            });
-            m.Show(Cursor.Position);
-        }
-
-        void ShowRename()
-        {
-            using (Form d = new Form())
-            {
-                d.Icon = Ui.AppIcon();
-                d.Text = I18n.T("renameGrid");
-                d.FormBorderStyle = FormBorderStyle.FixedDialog;
-                d.StartPosition = FormStartPosition.CenterScreen;
-                d.MaximizeBox = false; d.MinimizeBox = false;
-                d.ShowInTaskbar = false;
-                d.ClientSize = new Size(Dpi.S(300), Dpi.S(116));
-                d.BackColor = Theme.WindowBg;
-                d.ForeColor = Theme.Text;
-                d.Font = new Font("Microsoft YaHei", 9f);
-                TextBox box = new TextBox();
-                box.Text = Cfg.Name;
-                box.BackColor = Theme.FieldBg; box.ForeColor = Theme.Text;
-                box.BorderStyle = BorderStyle.FixedSingle;
-                box.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(268), Dpi.S(28));
-                box.SelectAll();
-                Button cancel = Ui.ModernButton(I18n.T("cancel"), false); cancel.SetBounds(Dpi.S(16), Dpi.S(64), Dpi.S(96), Dpi.S(32));
-                Button ok = Ui.ModernButton(I18n.T("ok"), true); ok.SetBounds(Dpi.S(172), Dpi.S(64), Dpi.S(96), Dpi.S(32));
-                ok.Click += delegate { CommitRename(box.Text.Trim()); d.Close(); };
-                cancel.Click += delegate { d.Close(); };
-                d.Controls.Add(box); d.Controls.Add(ok); d.Controls.Add(cancel);
-                box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { CommitRename(box.Text.Trim()); d.Close(); } };
-                d.ShowDialog();
-            }
-        }
-
-        void CommitRename(string newName)
-        {
-            if (newName.Length == 0 || newName == Cfg.Name) return;
-            string oldDir = AppData.GridDir(Cfg);
-            string newDir = Path.Combine(AppData.DataRoot, AppData.FolderName(newName));
-            try
-            {
-                if (Directory.Exists(oldDir) && !Directory.Exists(newDir)) Directory.Move(oldDir, newDir);
-            }
-            catch (Exception ex) { MsgBox.Show(I18n.T("cannotRename") + ex.Message); return; }
-            Cfg.Name = newName;
-            Cfg.Id = AppData.FolderName(newName);
-            AppData.Save();
-            RefreshTiles();
-            if (AppData.GlassDock) GlassDock.OnGridRenamed(Cfg);   // 页签 key 跟着改，激活项仍停在当前方格
-            Repaint();
-        }
-
-        // ---- 玻璃坞页签的编辑入口（仅非宿驻的普通方格页签会调到） ----
-        public void RenameFromTab() { ShowRename(); }
-        public void EditLabelFromTab() { ShowLabelDialog(); }
-        public void HideFromTab() { HideGridCore(); }
-        public void DissolveFromTab() { Dissolve(); }
-
-        // 页签标签 = 玻璃坞页签上显示的短名（可自定义；留空恢复默认「名称前 2 字」）。只改标签，不动方格名称与文件夹。
-        void ShowLabelDialog()
-        {
-            using (Form d = new Form())
-            {
-                d.Icon = Ui.AppIcon();
-                d.Text = I18n.T("dockLabelTitle");
-                d.FormBorderStyle = FormBorderStyle.FixedDialog;
-                d.StartPosition = FormStartPosition.CenterScreen;
-                d.MaximizeBox = false; d.MinimizeBox = false;
-                d.ShowInTaskbar = false;
-                d.ClientSize = new Size(Dpi.S(340), Dpi.S(156));
-                d.BackColor = Theme.WindowBg;
-                d.ForeColor = Theme.Text;
-                d.Font = new Font("Microsoft YaHei", 9f);
-                TextBox box = new TextBox();
-                box.Text = Cfg.Label ?? "";
-                box.MaxLength = 8;
-                box.BackColor = Theme.FieldBg; box.ForeColor = Theme.Text;
-                box.BorderStyle = BorderStyle.FixedSingle;
-                box.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(308), Dpi.S(28));
-                box.SelectAll();
-                Label hint = new Label();
-                hint.Text = I18n.T("dockLabelHint");
-                hint.ForeColor = Theme.Hint;
-                hint.BackColor = Color.Transparent;
-                hint.AutoEllipsis = true;
-                hint.SetBounds(Dpi.S(16), Dpi.S(50), Dpi.S(308), Dpi.S(22));
-                Button cancel = Ui.ModernButton(I18n.T("cancel"), false); cancel.SetBounds(Dpi.S(16), Dpi.S(104), Dpi.S(96), Dpi.S(32));
-                Button reset = Ui.ModernButton(I18n.T("dockLabelReset"), false); reset.SetBounds(Dpi.S(120), Dpi.S(104), Dpi.S(104), Dpi.S(32));
-                Button ok = Ui.ModernButton(I18n.T("ok"), true); ok.SetBounds(Dpi.S(228), Dpi.S(104), Dpi.S(96), Dpi.S(32));
-                ok.Click += delegate { CommitLabel(box.Text.Trim()); d.Close(); };
-                reset.Click += delegate { CommitLabel(""); d.Close(); };
-                cancel.Click += delegate { d.Close(); };
-                d.Controls.Add(box); d.Controls.Add(hint); d.Controls.Add(ok); d.Controls.Add(reset); d.Controls.Add(cancel);
-                box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { CommitLabel(box.Text.Trim()); d.Close(); } };
-                d.ShowDialog();
-            }
-        }
-
-        void CommitLabel(string label)
-        {
-            string s = (label ?? "").Trim();
-            s = s.Replace("|", "").Replace("\r", "").Replace("\n", "");
-            if (s.Length > 8) s = s.Substring(0, 8);
-
-            // 常驻格（文件搜索格 / 文件夹格）标签固定，不允许自定义
-            if (AppData.GlassDock && GlassDock.IsResidentCfg(Cfg))
-            {
-                string fixedShort = Cfg.Kind == "file" ? I18n.T("dockShortDesk") : I18n.T("dockShortFolder");
-                if (s.Length == 0 || s == fixedShort) return;   // 写回固定短名 = 没改
-                MsgBox.Show(I18n.T("dockLabelResident"), I18n.T("dockLabelTitle"));
-                return;
-            }
-            if (s == (Cfg.Label ?? "")) return;
-            Cfg.Label = s;
-            AppData.Save();
-            if (AppData.GlassDock) GlassDock.OnGridLabelChanged(Cfg);
-            else Repaint();
-        }
-
-        void HideGridCore()
-        {
-            Cfg.Enabled = false;
-            AppData.Save();
-            if (TrayApp.Current != null) { TrayApp.Current.CloseGrid(this); TrayApp.Current.RefreshHiddenMenu(); }
-            if (AppData.GlassDock) GlassDock.OnGridRemoved();   // 从坞里摘掉页签并刷新激活项
-        }
-
-        void ToggleCollapse()
-        {
-            Cfg.Collapsed = !Cfg.Collapsed;
-            ApplyCollapsed();
-            AppData.Save();
-            Repaint();
-        }
-
-        void ApplyCollapsed()
-        {
-            // 玻璃坞里尺寸由统一容器接管（自适应高度），不能按经典模式的 cfg 宽高改窗体
-            if (AppData.GlassDock) { Relayout(); return; }
-            if (IsFileGrid && railHidden) { ApplyRail(); return; }   // 文件搜索格默认收起成右缘细条
-            Width = Dpi.S(Cfg.W);
-            if (Cfg.Collapsed) Height = Dpi.S(30);
-            else Height = Dpi.S(Cfg.H);
-            Relayout();
-        }
-
-        void Dissolve()
-        {
-            // 常驻格不允许解散：文件搜索格改为收起到右缘抽屉；文件夹格保持常驻
-            if (IsFileGrid) { ToggleRail(); return; }
-            if (IsFolderGrid) return;
-            if (MsgBox.Show(I18n.F("dissolveConfirm", Cfg.Name), I18n.T("appName"),
-                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-            string dir = AppData.GridDir(Cfg);
-            foreach (string f in Directory.GetFiles(dir))
-            {
-                try { File.Move(f, UniqueFile(Path.Combine(AppData.Desktop, Path.GetFileName(f)))); }
-                catch (Exception ex) { AppData.Log("解散移回失败：" + f + " " + ex.Message); }
-            }
-            foreach (string d in Directory.GetDirectories(dir))
-            {
-                try { Directory.Move(d, UniqueDir(Path.Combine(AppData.Desktop, Path.GetFileName(d)))); }
-                catch (Exception ex) { AppData.Log("解散移回失败：" + d + " " + ex.Message); }
-            }
-            try { Directory.Delete(dir, true); } catch { }
-            AppData.Grids.Remove(Cfg);
-            AppData.Save();
-            Close();
-            if (AppData.GlassDock) GlassDock.OnGridRemoved();   // 解散后刷新玻璃坞页签
-        }
-
-        // 退出时把本格实体文件/文件夹释放回桌面（保留格子配置、顺序名单与背景图，供下次启动收回）
-        public void ReleaseToDesktop()
-        {
-            if (IsFolderGrid) return;   // 文件夹格仅隐藏桌面目录，不持有实体文件
-            if (IsFileGrid) return;     // 文件搜索格只聚合展示，不持有实体文件
-            if (!IsFileGrid) SaveOrder();   // 普通格先落盘成员名单；文件格无顺序名单
-            string dir = AppData.GridDir(Cfg);
-            if (!Directory.Exists(dir)) return;
-            foreach (string f in Directory.GetFiles(dir))
-            {
-                string nm = Path.GetFileName(f);
-                if (nm.Equals("order.txt", StringComparison.OrdinalIgnoreCase)) continue;
-                if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!string.IsNullOrEmpty(Cfg.BgImage) && nm.Equals(Cfg.BgImage, StringComparison.OrdinalIgnoreCase)) continue;
-                try { File.Move(f, UniqueFile(Path.Combine(AppData.Desktop, nm))); }
-                catch (Exception ex) { AppData.Log("释放到桌面失败：" + f + " " + ex.Message); }
-            }
-            foreach (string d in Directory.GetDirectories(dir))
-            {
-                try { Directory.Move(d, UniqueDir(Path.Combine(AppData.Desktop, Path.GetFileName(d)))); }
-                catch (Exception ex) { AppData.Log("释放目录到桌面失败：" + d + " " + ex.Message); }
-            }
-        }
-
-        // 启动时按持久化顺序名单，把桌面同名条目收回本格
-        public void CollectFromDesktop()
-        {
-            if (IsFileGrid || IsFolderGrid) return;
-            string dir = AppData.GridDir(Cfg);
-            Directory.CreateDirectory(dir);
-            List<string> order = LoadOrder();
-            foreach (string name in order)
-            {
-                if (string.IsNullOrEmpty(name)) continue;
-                string hit = null;
-                foreach (string f in Directory.GetFiles(AppData.Desktop))
-                {
-                    string fn = Path.GetFileName(f);
-                    if (fn.Equals(name, StringComparison.OrdinalIgnoreCase)
-                        || Path.GetFileNameWithoutExtension(fn).Equals(name, StringComparison.OrdinalIgnoreCase))
-                    { hit = f; break; }
-                }
-                if (hit == null)
-                {
-                    foreach (string d in Directory.GetDirectories(AppData.Desktop))
-                    {
-                        if (Path.GetFileName(d).Equals(name, StringComparison.OrdinalIgnoreCase)) { hit = d; break; }
-                    }
-                }
-                if (hit == null) continue;
-                try
-                {
-                    if (File.Exists(hit)) File.Move(hit, UniqueFile(Path.Combine(dir, Path.GetFileName(hit))));
-                    else Directory.Move(hit, UniqueDir(Path.Combine(dir, Path.GetFileName(hit))));
-                }
-                catch (Exception ex) { AppData.Log("收回桌面条目失败：" + hit + " " + ex.Message); }
-            }
-            RefreshTiles();
-        }
-
-        public void UpdateHover(Point screenPt)
-        {
-            bool inside = Bounds.Contains(screenPt);
-            if (inside != hovered) { hovered = inside; Repaint(); }
-        }
-
-        protected override void OnFormClosing(FormClosingEventArgs e) { ReleaseResources(); base.OnFormClosing(e); }
-    }
-
-
-    // ---------------------------------------------------------------- 搜索
-    internal class BarRow : Panel
-    {
-        public void FireClick() { OnClick(EventArgs.Empty); }
-    }
-
-    // ---------------------------------------------------------------- 撤销栈
-    // 记录可逆的“移动”操作（文件/文件夹从一个路径移到另一个路径），供 Ctrl+Z 还原。
-    // 只保存路径字符串，最多 24 条，内存可忽略；复制兜底、Shell 拖出到桌面等不可控操作不记录。
-    static class FileUndo
-    {
-        class Op { public string From, To; public bool IsDir; }
         static readonly List<Op> stack = new List<Op>();
         static readonly object sync = new object();
         const int Max = 24;
@@ -8857,7 +6428,7 @@ void DrawSearchBox(Graphics g)
                     if (!Directory.Exists(op.To)) return UndoLast();
                     string parent = Path.GetDirectoryName(op.From);
                     if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                    string dst = Directory.Exists(op.From) ? LayeredGrid.UniqueDir(op.From) : op.From;
+                    string dst = Directory.Exists(op.From) ? FileUndo.UniqueDir(op.From) : op.From;
                     Directory.Move(op.To, dst);
                 }
                 else
@@ -8865,7 +6436,7 @@ void DrawSearchBox(Graphics g)
                     if (!File.Exists(op.To)) return UndoLast();
                     string parent = Path.GetDirectoryName(op.From);
                     if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
-                    string dst = File.Exists(op.From) ? LayeredGrid.UniqueFile(op.From) : op.From;
+                    string dst = File.Exists(op.From) ? FileUndo.UniqueFile(op.From) : op.From;
                     File.Move(op.To, dst);
                 }
                 return true;
@@ -12230,296 +9801,18 @@ void DrawSearchBox(Graphics g)
         }
     }
 
-    // 靠右布局计算（独立出来便于验证）：从上往下堆叠，超出高度向左开新列
-    static class GridRightPlanner
-    {
-        // 全程在「逻辑像素」域内排布：GridCfg 的 X/Y/W/H 都是逻辑像素，
-        // LayeredGrid 在设置 Bounds 时统一 Dpi.S 成物理像素。切勿在此混用两套单位。
-        // 原实现把物理的 wa/margin/gap 与逻辑的 g.W/g.H 直接相加，换行判断失效，
-        // 所有格子被堆到同一列 → 表现为「挤到一起 / 互相重叠」。
-        public static void Plan(List<GridCfg> gs, Rectangle wa, int margin, int gap)
-        {
-            if (gs == null || gs.Count == 0) return;
-            // 调用方按物理像素传入，先统一换算到逻辑域
-            Rectangle w = new Rectangle(Dpi.U(wa.X), Dpi.U(wa.Y), Dpi.U(wa.Width), Dpi.U(wa.Height));
-            int m = Math.Max(8, Dpi.U(margin));
-            int gp = Math.Max(6, Dpi.U(gap));
-            gs.Sort(delegate(GridCfg a, GridCfg b)
-            {
-                if (a.Order != b.Order) return a.Order.CompareTo(b.Order);   // 已保存的稳定顺序优先，重复排布结果幂等
-                if (a.Y != b.Y) return a.Y.CompareTo(b.Y);
-                return a.X.CompareTo(b.X);
-            });
-            int colW = 0;
-            foreach (GridCfg g in gs) colW = Math.Max(colW, g.W);
-            if (colW < 120) colW = 120;
-            int top = w.Top + m;
-            int bottom = w.Bottom - m;
-            int x = w.Right - m - colW;   // 最右一列
-            int y = top;
-            foreach (GridCfg g in gs)
-            {
-                // 收起的格子实际只有标题条高度（物理30px），排布时按真实高度占位
-                int gh = g.Collapsed ? Dpi.U(Dpi.S(30)) : g.H;
-                if (gh > bottom - top) gh = Math.Max(17, bottom - top); // 单格超高则收缩
-                if (y > top && y + gh > bottom)
-                {
-                    x -= colW + gp;       // 向左开新列
-                    y = top;
-                }
-                if (x < w.Left + m) x = w.Left + m;
-                g.X = x + colW - g.W;     // 列内右对齐（窄格贴列右缘）
-                g.Y = y;
-                y += gh + gp;             // 下一格与上一格留出间距，杜绝重叠
-            }
-        }
-    }
-
     class TrayApp : ApplicationContext
     {
         public static TrayApp Current;
-        public IEnumerable<LayeredGrid> AllForms { get { return forms.Values; } }
-        // 按配置找方格窗体（玻璃坞页签切页/算高度/页签编辑都要用）
-        public LayeredGrid FormOf(GridCfg g)
-        {
-            if (g == null) return null;
-            LayeredGrid f;
-            return forms.TryGetValue(g, out f) ? f : null;
-        }
-        public void RefreshAll() { foreach (LayeredGrid f in forms.Values) if (f != null && !f.IsDisposed) f.RefreshView(); }
+        public void RefreshAll() { try { if (Island.Form != null) Island.Form.RefreshAll(true); } catch { } }
 
-        // P0-4 关闭单个方格窗口（隐藏）；配置里 Enabled 已置 false
-        public void CloseGrid(LayeredGrid f)
-        {
-            if (f == null) return;
-            try
-            {
-                if (forms.ContainsKey(f.Cfg)) forms.Remove(f.Cfg);
-                if (!f.IsDisposed) f.Close();
-                DesktopIconAlign.Schedule();
-            }
-            catch { }
-        }
-
-        // 托盘菜单里的「显示隐藏方格」子菜单内容刷新（重建菜单时调用即可，无需常驻）
-        public void RefreshHiddenMenu() { BuildTray(); }
-
-        // P0-4 恢复一个已隐藏方格
-        void RestoreGrid(GridCfg g)
-        {
-            if (g == null || forms.ContainsKey(g)) return;
-            try
-            {
-                LayeredGrid f = new LayeredGrid(g);
-                forms[g] = f; f.Show();
-                if (host != IntPtr.Zero)
-                    Native.SetWindowPos(f.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
-                if (AppData.GlassDock) { try { GlassDock.Apply(); } catch { } }   // 恢复的方格进坞后只显示当前页签
-                BuildTray();
-                DesktopIconAlign.Schedule();
-            }
-            catch { }
-        }
-
-        // P2-10 布局预设：把方格按屏幕网格整齐/紧凑重排（一次性操作，无轮询）
-        void ApplyLayoutPreset(bool compact)
-        {
-            try
-            {
-                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-                int margin = Dpi.S(24), gap = compact ? Dpi.S(8) : Dpi.S(20);
-                int cw = Dpi.S(compact ? 300 : 320), chh = Dpi.S(compact ? 220 : 240);
-                int cols = Math.Max(1, (wa.Width - margin * 2 + gap) / (cw + gap));
-                List<GridCfg> gs = new List<GridCfg>();
-                foreach (GridCfg g in AppData.Grids) if (g.Enabled) gs.Add(g);
-                gs.Sort(delegate(GridCfg a, GridCfg b) { return a.Order.CompareTo(b.Order); });
-                for (int i = 0; i < gs.Count; i++)
-                {
-                    GridCfg g = gs[i];
-                    g.X = margin + (i % cols) * (cw + gap);
-                    g.Y = margin + (i / cols) * (chh + gap);
-                    g.W = cw; g.H = chh; g.Order = i;
-                    if (g.Y + chh > wa.Bottom) { g.Y = Math.Max(wa.Top, wa.Bottom - chh - margin); }
-                    LayeredGrid f;
-                    if (forms.TryGetValue(g, out f) && f != null && !f.IsDisposed)
-                    {
-                        f.StartPosition = FormStartPosition.Manual;
-                        f.Bounds = new Rectangle(g.X, g.Y, g.W, g.H);
-                    }
-                }
-                AppData.GridOrderSaved = true;
-                AppData.Save();
-                AppData.SaveSettings();
-                DesktopIconAlign.Schedule(500);
-            }
-            catch { }
-        }
-
-        // 靠屏幕右侧排布：按稳定顺序从上往下堆叠，超出高度就向左开新列。
-        // fromVisual=true（用户显式点「靠右排列 / 布局整理」）时按当前视觉位置重建顺序并持久化；
-        // 自动重排（启动稳定、自适应高度）传 false，沿用已保存 Order，保证多次调用布局不变、不抖动。
-        public void ArrangeRight() { ArrangeRight(false); }
-
-        public void ArrangeRight(bool fromVisual)
-        {
-            try
-            {
-                List<GridCfg> gs = new List<GridCfg>();
-                foreach (GridCfg g in AppData.Grids) if (g.Enabled) gs.Add(g);
-                if (gs.Count == 0) return;
-                bool needOrder = fromVisual;
-                if (!fromVisual)
-                {
-                    // 旧配置没有可靠 Order（全 0 或重复）：按当前视觉位置补一次，之后保持幂等
-                    HashSet<int> seen = new HashSet<int>();
-                    foreach (GridCfg g in gs) if (!seen.Add(g.Order)) { needOrder = true; break; }
-                }
-                if (needOrder)
-                {
-                    gs.Sort(delegate(GridCfg a, GridCfg b)
-                    {
-                        if (a.Y != b.Y) return a.Y.CompareTo(b.Y);
-                        return a.X.CompareTo(b.X);
-                    });
-                    for (int i = 0; i < gs.Count; i++) gs[i].Order = i;
-                }
-                gs.Sort(delegate(GridCfg a, GridCfg b)
-                {
-                    if (a.Order != b.Order) return a.Order.CompareTo(b.Order);
-                    if (a.Y != b.Y) return a.Y.CompareTo(b.Y);
-                    return a.X.CompareTo(b.X);
-                });
-
-                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-                int margin = Dpi.S(20), gap = Dpi.S(12);
-                // 统一尺寸模式：靠右排列前把普通格与文件夹格规整为同一大小（文件搜索格为抽屉，不参与）
-                if (AppData.GridUniformSize)
-                    foreach (GridCfg g in gs)
-                        if (g.Kind != "file") { g.W = AppData.GridUniformW; g.H = AppData.GridUniformH; }
-                GridRightPlanner.Plan(gs, wa, margin, gap);
-                string after = "";
-                foreach (GridCfg g in gs) after += g.Name + "(" + g.X + "," + g.Y + "," + g.W + "x" + (g.Collapsed ? 30 : g.H) + ") ";
-                AppData.Log("靠右排布: " + after);
-
-                bool docked = AppData.GlassDock;   // 坞内只记录逻辑坐标，窗体位置归玻璃坞统一管
-                foreach (GridCfg g in gs)
-                {
-                    // Plan 全程在逻辑域计算，写回的 g.X/g.Y 已是逻辑像素，直接存回配置；
-                    // 设置窗口 Bounds 时才统一 Dpi.S 成物理像素（宽高也必须缩放，原来漏了）。
-                    int px = Dpi.S(g.X), py = Dpi.S(g.Y);
-                    int ph = g.Collapsed ? Dpi.S(30) : Dpi.S(g.H); // 收起格只留标题条高度
-                    LayeredGrid f;
-                    if (!docked && forms.TryGetValue(g, out f) && f != null && !f.IsDisposed)
-                    {
-                        f.StartPosition = FormStartPosition.Manual;
-                        f.Bounds = new Rectangle(px, py, Dpi.S(g.W), ph);
-                    }
-                }
-                AppData.GridOrderSaved = true;
-                AppData.Save();
-                if (docked) GlassDock.Apply();
-                DesktopIconAlign.Schedule(500);
-            }
-            catch { }
-        }
-
-        void ExportLayout()
-        {
-            try
-            {
-                using (SaveFileDialog d = new SaveFileDialog())
-                {
-                    d.Title = I18n.T("layoutExport");
-                    d.Filter = "GeGeWu layout (*.ini)|*.ini";
-                    d.FileName = "格格坞布局_" + DateTime.Now.ToString("yyyyMMdd") + ".ini";
-                    if (d.ShowDialog() != DialogResult.OK) return;
-                    AppData.Save();
-                    string src = Path.Combine(AppData.DataRoot, "grids.ini");
-                    if (File.Exists(src)) File.Copy(src, d.FileName, true);
-                    if (tray != null) tray.ShowBalloonTip(1400, I18n.T("appName"), I18n.T("layoutExportOk"), ToolTipIcon.Info);
-                }
-            }
-            catch (Exception ex) { AppData.Log("导出布局失败：" + ex.Message); }
-        }
-
-        void ImportLayout()
-        {
-            try
-            {
-                using (OpenFileDialog d = new OpenFileDialog())
-                {
-                    d.Title = I18n.T("layoutImport");
-                    d.Filter = "GeGeWu layout (*.ini)|*.ini|All files (*.*)|*.*";
-                    if (d.ShowDialog() != DialogResult.OK) return;
-                    string[] lines = File.ReadAllLines(d.FileName, Encoding.UTF8);
-                    int valid = 0;
-                    foreach (string raw in lines)
-                    {
-                        string ln = raw.Trim();
-                        if (ln.Length == 0 || ln.StartsWith("#")) continue;
-                        string[] p = ln.Split('|');
-                        if (p.Length >= 5) valid++;
-                    }
-                    if (valid == 0)
-                    {
-                        MsgBox.Show(I18n.T("layoutImportBad"), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        return;
-                    }
-                    string cfg = Path.Combine(AppData.DataRoot, "grids.ini");
-                    try { if (File.Exists(cfg)) File.Copy(cfg, cfg + ".bak_" + DateTime.Now.ToString("yyyyMMddHHmmss"), true); } catch { }
-                    AppData.Save();
-                    File.Copy(d.FileName, cfg, true);
-                    // 关闭现有方格并按导入的配置重建
-                    foreach (LayeredGrid f in new List<LayeredGrid>(forms.Values))
-                    {
-                        try { if (f != null && !f.IsDisposed) f.Close(); } catch { }
-                    }
-                    forms.Clear();
-                    AppData.Load();
-                    BuildGrids();
-                    BuildTray();
-                    if (AppData.GlassDock) { try { GlassDock.Apply(); } catch { } }
-                    if (tray != null) tray.ShowBalloonTip(1600, I18n.T("appName"), I18n.T("layoutImportOk"), ToolTipIcon.Info);
-                }
-            }
-            catch (Exception ex)
-            {
-                AppData.Log("导入布局失败：" + ex.Message);
-                MsgBox.Show(I18n.T("layoutImportBad") + "\n" + ex.Message, I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-        }
-
-        // P1-8 自愈：配置里有、但窗体已从字典丢失或句柄失效的方格，重新建一个
-        void SelfHealGrids()
-        {
-            try
-            {
-                foreach (GridCfg g in AppData.Grids)
-                {
-                    if (g.Enabled == false) continue;                 // P0-4 禁用的方格不重建
-                    LayeredGrid f;
-                    bool alive = forms.TryGetValue(g, out f) && f != null && !f.IsDisposed && Native.IsWindow(f.Handle);
-                    if (alive) continue;
-                    if (f != null) { try { forms.Remove(g); } catch { } }
-                    LayeredGrid nf = new LayeredGrid(g);
-                    forms[g] = nf;
-                    nf.Show();
-                    if (host != IntPtr.Zero)
-                        Native.SetWindowPos(nf.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
-                    AppData.Log("自愈重建方格 " + g.Name);
-                }
-            }
-            catch { }
-        }
         NotifyIcon tray;
-        ToolStripMenuItem miShow, miFileRail, miTidy, miUndo, miSound, miFlash, miOnlineNotify, miLock, csRoot, miCsToggle, dmRoot, miDmProgress, miBox, miMusic, miEvents, miWeather, miIsland, miIslandPalette;
+        ToolStripMenuItem miTidy, miUndo, miLock, csRoot, miCsToggle, dmRoot, miDmProgress, miBox, miMusic, miEvents, miWeather, miIsland, miIslandPalette;
         bool fullscreenNow;
         System.Windows.Forms.Timer fullWatch;
         ShelfForm shelfForm;
         ClipHistoryForm clipForm;
         volatile bool displayChanged;
-        Dictionary<GridCfg, LayeredGrid> forms = new Dictionary<GridCfg, LayeredGrid>();
-        GuideForm guide;
         SettingsForm settingsForm;
         SearchForm searchForm;
         WallpaperWidget wallWidget;
@@ -12535,7 +9828,6 @@ void DrawSearchBox(Graphics g)
         volatile bool csSendQueued;
         DateTime csSendAt = DateTime.MinValue;
         DateTime cliCheckedAt = DateTime.MinValue;
-        ToolStripMenuItem miDmDoneNotify, miDmDoneOpen, miDmDoneSha, miDmDonePower, miDmDoneSend, miDmDoneKeepAwake;
         public bool SearchQueued;
         public bool CsQueued;
         public string CsSendPath = "";
@@ -12579,28 +9871,11 @@ void DrawSearchBox(Graphics g)
             AppData.ClampToScreens();
             BuildTray();
             BuildGrids();
-            if (AppData.GridRightAligned && !AppData.GlassDock) ArrangeRight();
-            // 方格 Load/自适应高度可能晚于首次排布（COM 取快捷方式图标会泵消息），
-            // 启动后等装载稳定再重排一次，避免「按旧高度排完又被撑高压叠」
-            arrangeSettle = new System.Windows.Forms.Timer();
-            arrangeSettle.Interval = 1200;
-            arrangeSettle.Tick += delegate
-            {
-                arrangeSettle.Stop();
-                try { if (AppData.GridRightAligned && !AppData.Hidden && !AppData.GlassDock) { ArrangeRight(); ArrangeWallWidget(); } } catch { }
-            };
-            arrangeSettle.Start();
             try { SystemEvents.DisplaySettingsChanged += delegate { displayChanged = true; }; } catch { }
             BuildWallWidget();
             // 灵动岛 / 壁纸挂件：按配置显示；隐藏全部、全屏自动隐藏统一由 UpdateHubVisibility 处理
             try { StartFullWatch(); UpdateHubVisibility(); } catch (Exception ex) { AppData.Log("顶部枢纽启动失败：" + ex.Message); }
             try { ReminderEngine.Start(); } catch (Exception ex) { AppData.Log("提醒引擎启动失败：" + ex.Message); }
-            try
-            {
-                if (AppData.GlassDock) GlassDock.Apply();
-                ScreenTimeData.EnsureTimer();   // 只为玻璃坞底部状态行「今日前台使用 X」计时
-            }
-            catch (Exception ex) { AppData.Log("玻璃坞启动失败：" + ex.Message); }
             // 首装：右栏自动显示待办 / 天气 / 音乐组件（仅一次），各可关闭、托盘可再唤回
             if (!AppData.FirstRunWidgets)
             {
@@ -12621,27 +9896,12 @@ void DrawSearchBox(Graphics g)
             ChuanShu.EnsureStarted();
             DmData.Init();
             DmEngine.Init();
-            // 退出时释放回桌面的格子，启动后按顺序名单自动收回
-            foreach (LayeredGrid f in forms.Values)
-                if (f != null && !f.IsDisposed) f.CollectFromDesktop();
             RegisterHotkeys();
 
             // 无论正常退出、会话注销还是进程被结束，都兜底把图标/文件夹释放回桌面
             Application.ApplicationExit += delegate { ReleaseAll(); CsShellMenu.Unregister(); };
             AppDomain.CurrentDomain.ProcessExit += delegate { ReleaseAll(); CsShellMenu.Unregister(); };
             try { SystemEvents.SessionEnding += delegate { ReleaseAll(); CsShellMenu.Unregister(); }; } catch { }
-
-            // 首次启动：延迟弹出使用指引，可跳过；之后可从托盘菜单再次打开
-            if (!AppData.GuideSeen)
-            {
-                AppData.GuideSeen = true;
-                AppData.SaveSettings();
-                System.Windows.Forms.Timer tg = new System.Windows.Forms.Timer();
-                tg.Interval = 600;
-                tg.Tick += delegate { tg.Stop(); tg.Dispose(); ShowGuide(); };
-                tg.Start();
-            }
-
 
             // 跨实例通知：后台事件触发后，由 UI 线程定时取出并执行（新建方格 / 打开设置）
             System.Windows.Forms.Timer tq = new System.Windows.Forms.Timer();
@@ -12668,7 +9928,7 @@ void DrawSearchBox(Graphics g)
                 if (displayChanged)
                 {
                     displayChanged = false;
-                    try { if (AppData.ClampToScreens()) FixGridBounds(); } catch { }
+                    try { AppData.ClampToScreens(); } catch { }
                     DesktopIconAlign.Schedule(900);
                 }
                 RefreshTrayUnread();
@@ -12696,23 +9956,8 @@ void DrawSearchBox(Graphics g)
             t1.Tick += delegate
             {
                 Mem.Trim();
-                // P1-8 窗口自愈：复用本 60s 定时器，仅当窗口句柄被系统回收时重建（不新增定时器/不轮询高频）
-                if (AppData.SelfHeal) SelfHealGrids();
-                // P3-13 条件联动：小时条件每分钟评估一次（仅当有 hour 规则时才会动作，Event-driven）
-                if (!string.IsNullOrEmpty(AppData.Rules) && AppData.Rules.IndexOf("hour", StringComparison.OrdinalIgnoreCase) >= 0)
-                    RulesEngine.Fire("hour", DateTime.Now.Hour);
             };
             t1.Start();
-
-            // 虚拟视图（文件夹格 / 文件搜索格）每 3 秒重新读一次桌面与格子内容
-            System.Windows.Forms.Timer tv = new System.Windows.Forms.Timer();
-            tv.Interval = 3000;
-            tv.Tick += delegate
-            {
-                foreach (LayeredGrid f in forms.Values)
-                    if (f != null && !f.IsDisposed && (f.IsFileGrid || f.IsFolderGrid)) f.RefreshTiles();
-            };
-            tv.Start();
         }
 
         void RegisterHotkeys()
@@ -12875,10 +10120,7 @@ void DrawSearchBox(Graphics g)
             if (tray == null) return;
             int n = ChuanShu.TotalUnread();
             if (n == lastTrayUnread) return;
-            int prev = lastTrayUnread;
             lastTrayUnread = n;
-            // P3-13 条件联动：仅在未读数变化时评估（事件驱动，无轮询开销）
-            if (n > prev && n > 0) RulesEngine.Fire("unread", n);
             try
             {
                 Icon old = tray.Icon;
@@ -12889,72 +10131,11 @@ void DrawSearchBox(Graphics g)
             catch { }
         }
 
-        // 透明度滑条：默认 95%，越大越透；拖动即时预览，松手记住
-        void ShowTransparency()
-        {
-            using (Form d = new Form())
-            {
-                d.Text = I18n.T("transparencyTitle");
-                d.FormBorderStyle = FormBorderStyle.FixedDialog;
-                d.StartPosition = FormStartPosition.CenterScreen;
-                d.MaximizeBox = false;
-                d.MinimizeBox = false;
-                d.ShowInTaskbar = true;
-                d.ClientSize = new Size(Dpi.S(370), Dpi.S(160));
-                d.BackColor = Theme.WindowBg;
-                d.ForeColor = Theme.Text;
-                d.Font = new Font("Microsoft YaHei", 9f);
-
-                Label lab = new Label();
-                lab.Text = I18n.F("transparencyLabel", AppData.Transparency);
-                lab.SetBounds(Dpi.S(20), Dpi.S(16), Dpi.S(330), Dpi.S(24));
-
-                TrackBar tb = new TrackBar();
-                tb.Minimum = 0;
-                tb.Maximum = 100;
-                tb.TickFrequency = 10;
-                tb.SmallChange = 1;
-                tb.LargeChange = 5;
-                tb.Value = AppData.Transparency;
-                tb.SetBounds(Dpi.S(14), Dpi.S(44), Dpi.S(342), Dpi.S(46));
-
-                Label hint = new Label();
-                hint.Text = I18n.T("transparencyHint");
-                hint.ForeColor = Theme.Hint;
-                hint.SetBounds(Dpi.S(20), Dpi.S(96), Dpi.S(330), Dpi.S(20));
-
-                Button ok = new Button();
-                ok.Text = I18n.T("done");
-                ok.SetBounds(Dpi.S(262), Dpi.S(120), Dpi.S(88), Dpi.S(28));
-                ok.BackColor = Theme.BarBg;
-                ok.ForeColor = Theme.Text;
-                ok.FlatStyle = FlatStyle.Flat;
-                ok.FlatAppearance.BorderColor = Theme.Hint;
-
-                tb.ValueChanged += delegate
-                {
-                    AppData.Transparency = tb.Value;
-                    lab.Text = I18n.F("transparencyLabel", tb.Value);
-                    AppData.SaveSettings();
-                    foreach (LayeredGrid f in forms.Values)
-                        if (f != null && !f.IsDisposed) f.RefreshView();
-                };
-                ok.Click += delegate { d.Close(); };
-
-                d.Controls.Add(lab);
-                d.Controls.Add(tb);
-                d.Controls.Add(hint);
-                d.Controls.Add(ok);
-                d.ShowDialog();
-            }
-        }
-
         public void SetTheme(string v)
         {
             AppData.ThemeName = v;
             AppData.SaveSettings();
             Theme.Apply();
-            foreach (LayeredGrid f in forms.Values) if (f != null && !f.IsDisposed) f.RefreshView();
             if (searchForm != null && !searchForm.IsDisposed) searchForm.Reload();
         }
 
@@ -12963,7 +10144,6 @@ void DrawSearchBox(Graphics g)
             AppData.Lang = v;
             AppData.SaveSettings();
             BuildTray();   // 重建托盘菜单以刷新文案
-            foreach (LayeredGrid f in forms.Values) if (f != null && !f.IsDisposed) f.RefreshView();
             if (searchForm != null && !searchForm.IsDisposed) searchForm.Reload();
             if (settingsForm != null && !settingsForm.IsDisposed) settingsForm.RefreshLang();
             ChuanShu.RefreshLang();
@@ -13049,45 +10229,6 @@ void DrawSearchBox(Graphics g)
             catch { }
         }
 
-        void RefreshDmDoneMenu()
-        {
-            if (miDmDoneNotify != null) miDmDoneNotify.Checked = DmData.DoneNotify;
-            if (miDmDoneOpen != null) miDmDoneOpen.Checked = DmData.DoneOpen;
-            if (miDmDoneSha != null) miDmDoneSha.Checked = DmData.DoneSha256;
-            if (miDmDonePower != null) miDmDonePower.Checked = DmData.DonePowerOff;
-            if (miDmDoneKeepAwake != null) miDmDoneKeepAwake.Checked = DmData.AvoidSleep;
-            RefreshAutoSendText();
-        }
-
-        void RefreshAutoSendText()
-        {
-            if (miDmDoneSend == null) return;
-            string uid = DmData.AutoSendCsUid ?? "";
-            if (uid.Length == 0) { miDmDoneSend.Text = I18n.T("dmDoneAutoSend"); return; }
-            string nm = uid;
-            try
-            {
-                CsPeer p;
-                if (CsStore.Peers.TryGetValue(uid, out p) && p != null && !string.IsNullOrEmpty(p.Name)) nm = p.Name;
-            }
-            catch { }
-            miDmDoneSend.Text = I18n.F("dmDoneAutoSendOnFmt", nm);
-        }
-
-        void PickAutoSendFriend()
-        {
-            if (!AppData.CsEnabled) return;
-            try { ChuanShu.EnsureStarted(); } catch { }
-            using (CsGroupPicker dlg = new CsGroupPicker(DmData.AutoSendCsUid, true))
-            {
-                if (dlg.ShowDialog() != DialogResult.OK) return;
-                if (dlg.Selected.Count == 0) return;
-                DmData.AutoSendCsUid = dlg.Selected[0];
-                DmData.Save();
-                RefreshAutoSendText();
-            }
-        }
-
         void AddDmFromClipboard()
         {
             string text = "";
@@ -13132,27 +10273,6 @@ void DrawSearchBox(Graphics g)
         {
             try { using (ShotForm f = new ShotForm()) f.ShowDialog(); }
             catch (Exception ex) { AppData.Log("截图失败：" + ex.Message); }
-        }
-
-        public void FixOffscreenGrids()
-        {
-            bool moved = AppData.ClampToScreens();
-            FixGridBounds();
-            ShowToast(I18n.T("appName"), moved ? I18n.T("fixScreensDone") : I18n.T("fixScreensNone"));
-        }
-
-        public void FixGridBounds()
-        {
-            foreach (LayeredGrid f in new List<LayeredGrid>(forms.Values))
-            {
-                if (f == null || f.IsDisposed) continue;
-                try
-                {
-                    f.Bounds = new Rectangle(Dpi.S(f.Cfg.X), Dpi.S(f.Cfg.Y), Dpi.S(f.Cfg.W), Dpi.S(f.Cfg.H));
-                    f.Repaint();
-                }
-                catch { }
-            }
         }
 
         public void ShowToast(string title, string text)
@@ -13313,7 +10433,7 @@ void DrawSearchBox(Graphics g)
         {
             try
             {
-                bool show = !AppData.Hidden && !fullscreenNow;
+                bool show = !fullscreenNow;
                 Island.SetVisible(show && AppData.IslandEnabled);
                 if (wallWidget == null || wallWidget.IsDisposed) return;
                 if (show && AppData.ShowWallWidget)
@@ -13359,14 +10479,6 @@ void DrawSearchBox(Graphics g)
             int zoneL = Math.Max(0, (sw - Dpi.S(468)) / 2 - Dpi.S(24));
             int zoneR = Math.Min(sw, zoneL + Dpi.S(468) + Dpi.S(48));
             if (zoneR > zoneL) bans.Add(new int[] { zoneL, zoneR });
-            foreach (LayeredGrid f in forms.Values)
-            {
-                if (f == null || f.IsDisposed || !f.Visible) continue;
-                Rectangle fb = f.Bounds;
-                if (fb.Bottom <= 0 || fb.Top >= h) continue;   // 垂直方向不碰顶部条就不影响
-                int pad = Dpi.S(8);
-                bans.Add(new int[] { Math.Max(0, fb.Left - pad), Math.Min(sw, fb.Right + pad) });
-            }
             bans.Sort(delegate(int[] a, int[] b) { return a[0].CompareTo(b[0]); });
 
             int best = -1, bestDist = int.MaxValue;
@@ -13415,13 +10527,11 @@ void DrawSearchBox(Graphics g)
             boxForm.Show(); boxForm.Activate();
         }
 
-        public void OpenSettings() { OpenSettings(null, null); }
-        public void OpenSettings(string page) { OpenSettings(page, null); }
-        public void OpenSettings(string page, LayeredGrid grid)
+        public void OpenSettings() { OpenSettings(null); }
+        public void OpenSettings(string page)
         {
             if (settingsForm != null && !settingsForm.IsDisposed)
             {
-                settingsForm.SetTarget(grid);
                 settingsForm.Text = I18n.T("settings");
                 if (page != null) settingsForm.OpenPage(page);
                 settingsForm.Activate();
@@ -13430,7 +10540,6 @@ void DrawSearchBox(Graphics g)
             }
             settingsForm = new SettingsForm();
             settingsForm.FormClosed += delegate { settingsForm = null; };
-            settingsForm.SetTarget(grid);
             if (page != null) settingsForm.OpenPage(page);
             settingsForm.Show();
         }
@@ -13598,15 +10707,6 @@ void DrawSearchBox(Graphics g)
             orgRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("spaceCheck"), Ui.MenuIcon("search"), delegate { using (SpaceCheckForm f = new SpaceCheckForm()) f.ShowDialog(); }));
             miIsland.DropDownItems.Add(orgRoot);
 
-            // 布局 ▸
-            ToolStripMenuItem layout = new ToolStripMenuItem(I18n.T("trayLayout"));
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutTidy"), null, delegate { ApplyLayoutPreset(false); }));
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutCompact"), null, delegate { ApplyLayoutPreset(true); }));
-            layout.DropDownItems.Add(new ToolStripSeparator());
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutExport"), null, delegate { ExportLayout(); }));
-            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutImport"), null, delegate { ImportLayout(); }));
-            miIsland.DropDownItems.Add(layout);
-
             // 小工具 ▸
             ToolStripMenuItem toolsRoot = new ToolStripMenuItem(I18n.T("trayTools"));
             toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shelfTitle"), Ui.MenuIcon("grid"), delegate { ToggleShelf(); }));
@@ -13707,228 +10807,12 @@ void DrawSearchBox(Graphics g)
             return it;
         }
 
-        // 桌面方格已并入灵动岛展开态：不再创建任何独立 LayeredGrid 窗口。
-        // 保留 LayeredGrid 类（类型引用/布局规划仍在用），这里把桌面成员按 order.txt 收回方格目录并启动监视器。
+        // 桌面方格已并入灵动岛展开态：不创建独立窗口，只把桌面成员按 order.txt 收回方格目录并刷新标签。
         void BuildGrids()
         {
             try { IslandGrids.CollectOnStart(); } catch (Exception ex) { AppData.Log("收回方格成员失败：" + ex.Message); }
-            StartZWatch();
-            StartForegroundWatch();
-            StartHoverWatch();
-            StartWallWatch();
             DesktopIconAlign.Schedule(1600);
             Island.RefreshTags();
-        }
-
-        // 轮询壁纸路径：换壁纸后系统广播有时收不到，这里兜底刷新格子底图
-        System.Windows.Forms.Timer wallWatch;
-        string lastWallPath;
-
-        void StartWallWatch()
-        {
-            if (wallWatch != null) return;
-            lastWallPath = Frost.CurrentPath();
-            wallWatch = new System.Windows.Forms.Timer();
-            wallWatch.Interval = 2500;
-            wallWatch.Tick += delegate
-            {
-                string cur = Frost.CurrentPath();
-                if (cur != lastWallPath)
-                {
-                    lastWallPath = cur;
-                    Frost.Reset();
-                    foreach (LayeredGrid f in forms.Values)
-                        if (f != null && !f.IsDisposed) f.RefreshView();
-                }
-            };
-            wallWatch.Start();
-        }
-
-        // 120ms 轮询鼠标位置：进入格子显示边框高光，移到右下角才露出拉伸抓手（跟桌面整理一个手感）
-        System.Windows.Forms.Timer hoverWatch;
-
-        void StartHoverWatch()
-        {
-            if (hoverWatch != null) return;
-            hoverWatch = new System.Windows.Forms.Timer();
-            hoverWatch.Interval = 120;
-            hoverWatch.Tick += delegate
-            {
-                Point p = Cursor.Position;
-                foreach (LayeredGrid f in forms.Values)
-                {
-                    if (f == null || f.IsDisposed) continue;
-                    f.UpdateHover(p);
-                }
-            };
-            hoverWatch.Start();
-        }
-
-        // 资源管理器重启、切换分辨率/缩放后，窗口的 z 序会被重置；
-        // 这里定时把每个格子重新插回「壁纸之上、普通窗口之下」，避免格子莫名消失。
-        System.Windows.Forms.Timer zWatch;
-        System.Windows.Forms.Timer arrangeSettle;
-
-        void StartZWatch()
-        {
-            if (zWatch != null) return;
-            zWatch = new System.Windows.Forms.Timer();
-            zWatch.Interval = 1500;
-            zWatch.Tick += delegate
-            {
-                RestoreGrids();
-                ArrangeWallWidget();
-            };
-            zWatch.Start();
-        }
-
-        // 焦点回到桌面（或无前台窗口）时，立即把格子还原并插回桌面层，保证常驻显示
-        System.Windows.Forms.Timer fgWatch;
-
-        void StartForegroundWatch()
-        {
-            if (fgWatch != null) return;
-            fgWatch = new System.Windows.Forms.Timer();
-            fgWatch.Interval = 800;
-            fgWatch.Tick += delegate
-            {
-                if (AppData.Hidden) return;
-                IntPtr fg = Native.GetForegroundWindow();
-                if (Native.IsDesktopShell(fg)) RestoreGrids();
-            };
-            fgWatch.Start();
-        }
-
-        // 还原被最小化/隐藏的格子，并重排到桌面壁纸层之上；不置顶到普通窗口之上
-        void RestoreGrids()
-        {
-            if (AppData.Hidden) return;
-            IntPtr h = Native.IconHost();
-            foreach (LayeredGrid f in forms.Values)
-            {
-                if (f == null || f.IsDisposed) continue;
-                // 玻璃坞模式下同一时刻只显示一个方格；zWatch 每 1.5s 调到这里，
-                // 不能把 Apply() 隐藏掉的非活动格又全部 ShowWindow 回来。
-                if (AppData.GlassDock)
-                {
-                    bool active = GlassDock.ActiveTab != null && GlassDock.ActiveTab.Cfg == f.Cfg;
-                    if (!active)
-                    {
-                        if (Native.IsWindowVisible(f.Handle)) f.Hide();
-                        continue;
-                    }
-                }
-                bool restored = false;
-                if (Native.IsIconic(f.Handle)) { Native.ShowWindow(f.Handle, 8); restored = true; }
-                if (!Native.IsWindowVisible(f.Handle)) { Native.ShowWindow(f.Handle, 1); restored = true; }
-                if (h != IntPtr.Zero)
-                    Native.SetWindowPos(f.Handle, Native.WinAbove(h), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
-                if (restored) f.RefreshView();
-            }
-        }
-
-        // 把指定格子顶到同级格子最前（重叠时点到的格子可拖动/选中）
-        public void RaiseToFront(LayeredGrid f)
-        {
-            if (f == null || f.IsDisposed) return;
-            foreach (LayeredGrid o in forms.Values)
-            {
-                if (o == null || o.IsDisposed || o == f) continue;
-                Native.SetWindowPos(o.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
-            }
-            Native.SetWindowPos(f.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
-        }
-
-        void AttachNew(LayeredGrid f)
-        {
-            f.Show();
-            if (host != IntPtr.Zero)
-                Native.SetWindowPos(f.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
-            else
-                Native.SetWindowPos(f.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); // HWND_TOP：抬到桌面图标层之上，保证可点
-            if (AppData.GlassDock) { try { GlassDock.Apply(); } catch { } }   // 新建/启动装载：立刻收进玻璃坞（只显示当前页签）
-        }
-
-        // 把 source 格的全部条目迁入 target 格，确认后删除 source 格
-        public void MergeGrids(LayeredGrid source, LayeredGrid target)
-        {
-            if (source == null || target == null || source == target) return;
-            if (source.IsFileGrid || target.IsFileGrid) return;
-            if (MsgBox.Show(I18n.F("mergeConfirm", source.Cfg.Name, target.Cfg.Name), I18n.T("mergeTitle"),
-                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-
-            string srcDir = AppData.GridDir(source.Cfg);
-            string dstDir = AppData.GridDir(target.Cfg);
-            foreach (string f in Directory.GetFiles(srcDir))
-            {
-                try
-                {
-                    string dd = LayeredGrid.UniqueFile(Path.Combine(dstDir, Path.GetFileName(f)));
-                    File.Move(f, dd); FileUndo.RecordMove(f, dd, false);
-                }
-                catch (Exception ex) { AppData.Log("合并文件失败：" + f + " " + ex.Message); }
-            }
-            foreach (string d in Directory.GetDirectories(srcDir))
-            {
-                try
-                {
-                    string dd = LayeredGrid.UniqueDir(Path.Combine(dstDir, Path.GetFileName(d)));
-                    Directory.Move(d, dd); FileUndo.RecordMove(d, dd, true);
-                }
-                catch (Exception ex) { AppData.Log("合并目录失败：" + d + " " + ex.Message); }
-            }
-            try { Directory.Delete(srcDir, true); } catch { }
-
-            AppData.Grids.Remove(source.Cfg);
-            AppData.Save();
-            forms.Remove(source.Cfg);
-            source.Close();
-            target.RefreshTiles();
-            target.Repaint();
-            if (AppData.GlassDock) { try { GlassDock.OnGridRemoved(); } catch { } }
-        }
-
-        // 列出除 source 与文件格之外的可合并目标，弹窗选择后执行合并
-        public void PickMerge(LayeredGrid source)
-        {
-            List<LayeredGrid> targets = new List<LayeredGrid>();
-            foreach (LayeredGrid f in forms.Values)
-            {
-                if (f == null || f.IsDisposed || f == source || f.IsFileGrid) continue;
-                targets.Add(f);
-            }
-            if (targets.Count == 0)
-            {
-                MsgBox.Show(I18n.T("noTarget"), I18n.T("mergeTitle"));
-                return;
-            }
-            // 合并目标选择弹窗：应用图标 + 主题配色 + 现代扁平按钮
-            Form dlg = new Form();
-            dlg.Text = I18n.T("mergeTitle");
-            dlg.StartPosition = FormStartPosition.CenterParent;
-            dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
-            dlg.MaximizeBox = false; dlg.MinimizeBox = false;
-            dlg.ShowInTaskbar = false;
-            dlg.ClientSize = new Size(Dpi.S(280), Dpi.S(230));
-            dlg.BackColor = Theme.WindowBg; dlg.ForeColor = Theme.Text;
-            dlg.Font = new Font("Microsoft YaHei", 9f);
-            dlg.Icon = Ui.AppIcon();
-            ListBox lb = new ListBox();
-            lb.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(248), Dpi.S(150));
-            lb.BackColor = Theme.FieldBg; lb.ForeColor = Theme.Text;
-            lb.BorderStyle = BorderStyle.FixedSingle; lb.IntegralHeight = false;
-            foreach (LayeredGrid f in targets) lb.Items.Add(f.Cfg.Name);
-            lb.SelectedIndex = 0;
-            Button cancel = Ui.ModernButton(I18n.T("cancel"), false);
-            Button ok = Ui.ModernButton(I18n.T("ok"), true);
-            cancel.SetBounds(Dpi.S(16), Dpi.S(186), Dpi.S(114), Dpi.S(32));
-            ok.SetBounds(Dpi.S(150), Dpi.S(186), Dpi.S(114), Dpi.S(32));
-            cancel.DialogResult = DialogResult.Cancel;
-            ok.DialogResult = DialogResult.OK;
-            dlg.Controls.Add(lb); dlg.Controls.Add(cancel); dlg.Controls.Add(ok);
-            dlg.AcceptButton = ok; dlg.CancelButton = cancel;
-            if (dlg.ShowDialog() == DialogResult.OK && lb.SelectedIndex >= 0)
-                MergeGrids(source, targets[lb.SelectedIndex]);
         }
 
         public void UndoLast()
@@ -13937,7 +10821,6 @@ void DrawSearchBox(Graphics g)
             if (ok)
             {
                 RefreshAll();
-                foreach (LayeredGrid f in forms.Values) { try { f.RefreshTiles(); f.Repaint(); } catch { } }
                 if (tray != null) tray.ShowBalloonTip(1400, I18n.T("appName"), I18n.T("undoDone"), ToolTipIcon.Info);
             }
             else if (tray != null) tray.ShowBalloonTip(1400, I18n.T("appName"), I18n.T("undoEmpty"), ToolTipIcon.Info);
@@ -13945,62 +10828,14 @@ void DrawSearchBox(Graphics g)
 
         public void NewGrid()
         {
-            GridCfg g = new GridCfg();
-            int n = AppData.Grids.Count + 1;
-            g.Name = I18n.F("newGridName", n);
-            g.X = 120 + (n % 5) * 40;
-            g.Y = 120 + (n % 5) * 40;
-            g.W = 300;
-            g.H = 240;
-            AppData.Grids.Add(g);
-            AppData.Save();
-            LayeredGrid f = new LayeredGrid(g);
-            forms[g] = f;
-            AttachNew(f);
-            f.RefreshTiles();
-            // 新增方格后提示一键收纳（仅当已有多个方格）
-            if (AppData.Grids.Count > 1 &&
-                MsgBox.Show(I18n.T("tidyAfterNew"), I18n.T("appName"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
-                ArrangeRight(true);
-            DesktopIconAlign.Schedule();
-        }
-
-        public void ShowGuide()
-        {
             try
             {
-                AppData.Log("打开使用指引");
-                if (guide != null && !guide.IsDisposed) { guide.Activate(); guide.BringToFront(); return; }
-                // 指引独占：先关闭偏好设置面板，让桌面看起来更干净
-                if (settingsForm != null && !settingsForm.IsDisposed) { try { settingsForm.Close(); } catch { } settingsForm = null; }
-                guide = new GuideForm();
-                guide.FormClosed += delegate { guide = null; };
-                guide.Show();
-                guide.Activate();
-                guide.BringToFront();
+                string name = IslandGrids.PromptText(I18n.T("islandTagNew"), "", I18n.T("islandTagName"));
+                if (string.IsNullOrEmpty(name)) return;
+                IslandGrids.NewTag(name);
+                if (Island.Form != null) Island.Form.RefreshAll(true);
             }
-            catch (Exception ex) { AppData.Log("指引失败: " + ex); }
-        }
-
-        LayeredGrid FindFileGrid()
-        {
-            foreach (LayeredGrid f in forms.Values)
-                if (f != null && !f.IsDisposed && f.IsFileGrid) return f;
-            return null;
-        }
-
-        string FileRailText()
-        {
-            LayeredGrid f = FindFileGrid();
-            return (f != null && f.IsRailHidden) ? I18n.T("showFileSearch") : I18n.T("hideFileSearch");
-        }
-
-        void ToggleFileRail()
-        {
-            LayeredGrid f = FindFileGrid();
-            if (f == null) return;
-            f.ToggleFileRail();
-            miFileRail.Text = FileRailText();
+            catch (Exception ex) { AppData.Log("新建标签失败: " + ex.Message); }
         }
 
         public void Search()
@@ -14016,25 +10851,9 @@ void DrawSearchBox(Graphics g)
             searchForm.Show();
         }
 
-        void ToggleShow()
-        {
-            AppData.Hidden = !AppData.Hidden;
-            if (AppData.GlassDock)
-            {
-                // 坞里不能把每个方格都 Visible=true（会全部叠在容器位置闪现）：只走坞自己的显隐
-                if (AppData.Hidden) { foreach (LayeredGrid f in forms.Values) { f.Visible = false; f.BlurInput(); } }
-                else GlassDock.Apply();
-            }
-            else foreach (LayeredGrid f in forms.Values) { f.Visible = !AppData.Hidden; if (AppData.Hidden) f.BlurInput(); }
-            miShow.Text = AppData.Hidden ? I18n.T("showAll") : I18n.T("hideAll");
-            UpdateHubVisibility();   // 灵动岛与壁纸挂件跟随「隐藏全部」
-        }
-
-        public void ToggleShowGrids() { ToggleShow(); }
         public void TidyNow() { TidyDesktop(); }
         public void UninstallNow() { Uninstall(); }
         public void ExitNow() { ExitApp(); }
-        public bool IsHidden { get { return AppData.Hidden; } }
 
         void TidyDesktop()
         {
@@ -14043,7 +10862,7 @@ void DrawSearchBox(Graphics g)
 
             string[] items = Directory.GetFiles(AppData.Desktop);
 
-            // 方案 A：先扫描一遍，按固定顺序（程序/文档/图片/其他）只建立会出现的类别格，保证收纳后顺序稳定
+            // 先扫描一遍，按固定顺序（程序/文档/图片/其他）只建立会出现的类别标签，保证收纳后顺序稳定
             bool hasProg = false, hasDoc = false, hasImg = false, hasOther = false;
             foreach (string path in items)
             {
@@ -14072,31 +10891,9 @@ void DrawSearchBox(Graphics g)
                 }
                 catch (Exception ex) { AppData.Log("整理失败：" + path + " " + ex.Message); }
             }
-            foreach (LayeredGrid f in forms.Values) f.RefreshTiles();
+            try { if (Island.Form != null) Island.Form.RefreshAll(true); } catch { }
 
-            // 收纳后：隐藏 0 项的普通格（常驻文件夹格 / 文件搜索格不动），可从托盘「显示隐藏方格」恢复
-            List<LayeredGrid> empties = new List<LayeredGrid>();
-            foreach (KeyValuePair<GridCfg, LayeredGrid> kv in forms)
-            {
-                LayeredGrid f = kv.Value;
-                if (f == null || f.IsDisposed) continue;
-                if (f.IsFileGrid || f.IsFolderGrid) continue;
-                if (f.MemberCount == 0) { kv.Key.Enabled = false; empties.Add(f); }
-            }
-            foreach (LayeredGrid f in empties) { try { CloseGrid(f); } catch { } }
-            if (empties.Count > 0) { AppData.Save(); try { RefreshHiddenMenu(); } catch { } }
-            if (AppData.GlassDock && empties.Count > 0) { try { GlassDock.OnGridRemoved(); } catch { } }
-
-            // 统一宽度 + 靠右整齐（复用现有例程；文件搜索格为抽屉不参与尺寸规整）
-            foreach (GridCfg g in AppData.Grids)
-            {
-                if (!g.Enabled) continue;
-                if (g.Kind == "file") continue;
-                g.W = AppData.GridUniformW; g.H = AppData.GridUniformH;
-            }
-            ArrangeRight(true);
-
-            if (moved > 0) tray.ShowBalloonTip(1600, I18n.T("appName"), I18n.F("tidyDone", moved), ToolTipIcon.Info);
+            if (moved > 0 && tray != null) tray.ShowBalloonTip(1600, I18n.T("appName"), I18n.F("tidyDone", moved), ToolTipIcon.Info);
         }
 
         static string Uniq(string p)
@@ -14131,14 +10928,10 @@ void DrawSearchBox(Graphics g)
             foreach (GridCfg g in AppData.Grids) if (g.Name == name) return g;
             GridCfg ng = new GridCfg();
             ng.Name = name;
-            ng.X = 120 + AppData.Grids.Count * 30;
-            ng.Y = 120 + AppData.Grids.Count * 30;
-            ng.W = 300; ng.H = 240;
+            ng.Order = AppData.Grids.Count > 0 ? AppData.Grids[AppData.Grids.Count - 1].Order + 1 : 1;
             AppData.Grids.Add(ng);
             AppData.Save();
-            LayeredGrid f = new LayeredGrid(ng);
-            forms[ng] = f;
-            AttachNew(f);
+            Island.RefreshTags();
             return ng;
         }
 
@@ -14183,11 +10976,6 @@ void DrawSearchBox(Graphics g)
             try { CsService.Stop(); } catch { }
             try
             {
-                foreach (LayeredGrid f in forms.Values)
-                {
-                    if (f == null || f.IsDisposed) continue;
-                    f.ReleaseToDesktop();
-                }
                 IslandGrids.ReleaseOnExit();   // 无窗口版：把各标签方格里的文件移回桌面
                 AppData.RestoreDesktopFolders();
             }
@@ -14326,233 +11114,6 @@ void DrawSearchBox(Graphics g)
 
     // ---------------- 使用指引向导（分步，可跳过，托盘菜单可再次打开） ----------------
     // 全屏可点穿的聚光灯叠加层：柔和压暗 + 手指指示 + 云朵气泡（真分层 ULW 渲染）
-    class GuideOverlay : Form
-    {
-        [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
-        [DllImport("user32.dll", SetLastError = true)] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
-        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
-        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hDC);
-        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObj);
-        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hDC);
-        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr hObj);
-        [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER bi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint dw);
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct BLENDFUNCTION { public byte BlendOp; public byte BlendFlags; public byte SourceConstantAlpha; public byte AlphaFormat; }
-        [StructLayout(LayoutKind.Sequential)]
-        struct BITMAPINFOHEADER { public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount; public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant; }
-
-        public Point Finger = Point.Empty;
-        public Rectangle Target = Rectangle.Empty;
-        public string Title = "";
-        public string Body = "";
-        int pulse;
-        System.Windows.Forms.Timer tmr;
-        IntPtr hDib = IntPtr.Zero, memDC = IntPtr.Zero;
-        Bitmap dibBmp;
-
-        public new void Refresh() { Render(); }
-
-        public GuideOverlay()
-        {
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
-            AutoScaleMode = AutoScaleMode.None;
-            Bounds = new Rectangle(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
-            BackColor = Color.Black;
-            TopMost = true;
-            tmr = new System.Windows.Forms.Timer();
-            tmr.Interval = 110;
-            tmr.Tick += delegate { pulse++; Render(); };
-            tmr.Start();
-            Render();
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ExStyle |= 0x80000 | 0x20 | 0x80;   // layered | click-through | toolwindow
-                return cp;
-            }
-        }
-
-        protected override bool ShowWithoutActivation { get { return true; } }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            Render();
-        }
-
-        static GraphicsPath CloudPath(Rectangle r)
-        {
-            GraphicsPath p = new GraphicsPath();
-            p.AddEllipse(r.X, r.Y + r.Height * 0.16f, r.Width * 0.34f, r.Height * 0.72f);
-            p.AddEllipse(r.X + r.Width * 0.26f, r.Y - r.Height * 0.02f, r.Width * 0.42f, r.Height * 0.88f);
-            p.AddEllipse(r.X + r.Width * 0.62f, r.Y + r.Height * 0.16f, r.Width * 0.34f, r.Height * 0.72f);
-            p.AddRectangle(r);
-            p.FillMode = FillMode.Winding;
-            return p;
-        }
-
-        void Render()
-        {
-            if (IsDisposed || !IsHandleCreated || Width <= 0 || Height <= 0) return;
-            try
-            {
-                Release();
-                int w = Width, h = Height;
-                IntPtr screenDC = GetDC(IntPtr.Zero);
-                BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
-                bi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
-                bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32; bi.biCompression = 0;
-                IntPtr ppv;
-                hDib = CreateDIBSection(screenDC, ref bi, 0, out ppv, IntPtr.Zero, 0);
-                dibBmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, ppv);
-                using (Graphics g = Graphics.FromImage(dibBmp))
-                {
-                    g.Clear(Color.Transparent);
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
-
-                    // 柔和压暗整屏（偏深，营造干净桌面观感）
-                    using (SolidBrush dim = new SolidBrush(Color.FromArgb(178, 11, 15, 27)))
-                        g.FillRectangle(dim, 0, 0, w, h);
-
-                    // 目标格子：柔和圆角高亮（不用椭圆）
-                    if (!Target.IsEmpty)
-                    {
-                        using (SolidBrush hl = new SolidBrush(Color.FromArgb(46, 255, 176, 64)))
-                            g.FillRectangle(hl, Target);
-                        using (Pen hlp = new Pen(Color.FromArgb(255, 176, 64), 2.5f))
-                            g.DrawRectangle(hlp, Target.X, Target.Y, Target.Width - 1, Target.Height - 1);
-                    }
-
-                    // 云朵气泡
-                    using (Font titleF = new Font("Microsoft YaHei", 13f, FontStyle.Bold))
-                    using (Font bodyF = new Font("Microsoft YaHei", 10.5f))
-                    {
-                        int bw = Dpi.S(292);
-                        SizeF titleSz = g.MeasureString(Title, titleF);
-                        SizeF bodySz = g.MeasureString(Body, bodyF, bw - Dpi.S(36));
-                        int bh = Dpi.S(20) + (int)titleSz.Height + Dpi.S(8) + (int)bodySz.Height + Dpi.S(22);
-
-                        int bx, by;
-                        if (!Finger.IsEmpty)
-                        {
-                            bx = Finger.X + Dpi.S(42);
-                            if (bx + bw > w - Dpi.S(12)) bx = Finger.X - bw - Dpi.S(42);
-                            by = Finger.Y - bh / 2;
-                        }
-                        else
-                        {
-                            bx = (w - bw) / 2;
-                            by = h / 2 - bh / 2;
-                        }
-                        if (by < Dpi.S(12)) by = Dpi.S(12);
-                        if (bx < Dpi.S(12)) bx = Dpi.S(12);
-
-                        Rectangle bubble = new Rectangle(bx, by, bw, bh);
-                        // 气泡指向手指的小尾巴
-                        if (!Finger.IsEmpty)
-                        {
-                            int tailX = Finger.X;
-                            int tailY = by + bh;
-                            using (SolidBrush tb = new SolidBrush(Color.FromArgb(248, 250, 253)))
-                            {
-                            GraphicsPath tail = new GraphicsPath();
-                            PointF t1 = new PointF(tailX - Dpi.S(9), tailY - Dpi.S(2));
-                            PointF t2 = new PointF(tailX + Dpi.S(9), tailY - Dpi.S(2));
-                            PointF t3 = new PointF(tailX, tailY + Dpi.S(16));
-                            tail.AddLine(t1, t2);
-                            tail.AddLine(t2, t3);
-                            tail.AddLine(t3, t1);
-                            tail.CloseFigure();
-                            g.FillPath(tb, tail);
-                        }
-                        using (GraphicsPath cloud = CloudPath(bubble))
-                        {
-                            using (SolidBrush cb = new SolidBrush(Color.FromArgb(248, 250, 253)))
-                                g.FillPath(cb, cloud);
-                            using (Pen cp = new Pen(Color.FromArgb(208, 219, 233), 1.5f))
-                                g.DrawPath(cp, cloud);
-                        }
-                        using (SolidBrush tbTitle = new SolidBrush(Color.FromArgb(28, 34, 48)))
-                        using (SolidBrush tbBody = new SolidBrush(Color.FromArgb(92, 104, 128)))
-                        {
-                            g.DrawString(Title, titleF, tbTitle, bubble.X + Dpi.S(18), bubble.Y + Dpi.S(14));
-                            RectangleF bodyRect = new RectangleF(bubble.X + Dpi.S(18), bubble.Y + Dpi.S(14) + titleSz.Height + Dpi.S(8), bw - Dpi.S(36), bodySz.Height);
-                            g.DrawString(Body, bodyF, tbBody, bodyRect);
-                        }
-                    }
-                    }
-
-                    // 手指指示（带上下浮动动画 + 指尖扩散圈）
-                    if (!Finger.IsEmpty)
-                    {
-                        int bob = (int)Math.Round(Math.Sin(pulse * 0.22) * 4);
-                        int fx = Finger.X, fy = Finger.Y + bob;
-
-                        int ringR = Dpi.S(10) + (pulse % 18);
-                        int ringA = Math.Max(0, 150 - (pulse % 18) * 8);
-                        using (Pen ring = new Pen(Color.FromArgb(ringA, 255, 176, 64), 2f))
-                            g.DrawEllipse(ring, fx - ringR, fy - ringR, ringR * 2, ringR * 2);
-
-                        // 掌心
-                        using (SolidBrush palm = new SolidBrush(Color.FromArgb(242, 201, 168)))
-                            g.FillEllipse(palm, fx - Dpi.S(15), fy + Dpi.S(22), Dpi.S(30), Dpi.S(24));
-                        using (Pen palmO = new Pen(Color.FromArgb(178, 122, 84), 1.5f))
-                            g.DrawEllipse(palmO, fx - Dpi.S(15), fy + Dpi.S(22), Dpi.S(30), Dpi.S(24));
-
-                        // 食指（竖直向上，指尖对准目标）
-                        int fw = Dpi.S(13), fl = Dpi.S(32);
-                        RectangleF fr = new RectangleF(fx - fw / 2f, fy - fl + Dpi.S(8), fw, fl);
-                        GraphicsPath finger = new GraphicsPath();
-                        finger.AddArc(fr, 180, 180);
-                        finger.AddArc(fr, 0, 180);
-                        finger.CloseFigure();
-                        using (SolidBrush fb = new SolidBrush(Color.FromArgb(255, 217, 179)))
-                            g.FillPath(fb, finger);
-                        using (Pen fo = new Pen(Color.FromArgb(178, 122, 84), 1.5f))
-                            g.DrawPath(fo, finger);
-                        // 指甲
-                        using (SolidBrush nail = new SolidBrush(Color.FromArgb(250, 235, 224)))
-                            g.FillEllipse(nail, fx - Dpi.S(4), fy - fl + Dpi.S(11), Dpi.S(8), Dpi.S(10));
-                    }
-                }
-                memDC = CreateCompatibleDC(screenDC);
-                IntPtr old = SelectObject(memDC, hDib);
-                Point dst = new Point(Left, Top), src = Point.Empty;
-                Size sz = new Size(w, h);
-                BLENDFUNCTION bf = new BLENDFUNCTION();
-                bf.BlendOp = 0; bf.BlendFlags = 0; bf.SourceConstantAlpha = 255; bf.AlphaFormat = 1;
-                UpdateLayeredWindow(Handle, screenDC, ref dst, ref sz, memDC, ref src, 0, ref bf, 2);
-                SelectObject(memDC, old);
-                DeleteDC(memDC); memDC = IntPtr.Zero;
-                ReleaseDC(IntPtr.Zero, screenDC);
-            }
-            catch (Exception ex) { AppData.Log("指引遮罩失败: " + ex); }
-        }
-
-        void Release()
-        {
-            if (dibBmp != null) { dibBmp.Dispose(); dibBmp = null; }
-            if (memDC != IntPtr.Zero) { DeleteDC(memDC); memDC = IntPtr.Zero; }
-            if (hDib != IntPtr.Zero) { DeleteObject(hDib); hDib = IntPtr.Zero; }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            try { tmr.Stop(); } catch { }
-            Release();
-            base.Dispose(disposing);
-        }
-    }
-
     // 顶部悬浮枢纽公共基类：统一无边框 / TopMost / 不抢焦点 / 圆角 Region / 定时器登记与随窗口释放
     class HubForm : Form
     {
@@ -14981,514 +11542,6 @@ void DrawSearchBox(Graphics g)
         {
             if (disposing && autoClose != null) { autoClose.Stop(); autoClose.Dispose(); autoClose = null; }
             base.Dispose(disposing);
-        }
-    }
-
-    // 指引弹窗按钮基类：用圆角 Region 裁剪，四角不露出方形底色块
-    public class GuideRoundedButton : Button
-    {
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            UpdateRegion();
-        }
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            UpdateRegion();
-        }
-        void UpdateRegion()
-        {
-            if (Width <= 0 || Height <= 0) return;
-            using (GraphicsPath p = GuideForm.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), Dpi.S(8)))
-                Region = new Region(p);
-        }
-    }
-
-    // 指引弹窗次级按钮：实心中性底 + 描边文字
-    public class GuideGhostButton : GuideRoundedButton
-    {
-        bool hover;
-        public GuideGhostButton()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            FlatStyle = FlatStyle.Flat;
-            BackColor = Theme.FieldBg;
-            ForeColor = Theme.Hint;
-            Font = new Font("Microsoft YaHei", 9f);
-            Cursor = Cursors.Hand;
-            MouseEnter += delegate { hover = true; Invalidate(); };
-            MouseLeave += delegate { hover = false; Invalidate(); };
-        }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = new Rectangle(0, 0, Width, Height);
-            Color fill = hover ? Theme.Panel : Theme.FieldBg;
-            Color fg = hover ? Theme.Text : Theme.Hint;
-            using (GraphicsPath p = GuideForm.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), Dpi.S(8)))
-            {
-                using (SolidBrush fb = new SolidBrush(fill)) g.FillPath(fb, p);
-                using (Pen pn = new Pen(Color.FromArgb(hover ? 120 : 70, fg.R, fg.G, fg.B), 1))
-                    g.DrawPath(pn, p);
-            }
-            StringFormat sf = new StringFormat();
-            sf.Alignment = StringAlignment.Center;
-            sf.LineAlignment = StringAlignment.Center;
-            using (SolidBrush tb = new SolidBrush(fg))
-                g.DrawString(Text, Font, tb, r, sf);
-        }
-    }
-
-    public class GuidePrimaryButton : GuideRoundedButton
-    {
-        bool hover;
-        public GuidePrimaryButton()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            FlatStyle = FlatStyle.Flat;
-            BackColor = Color.FromArgb(64, 120, 255);
-            ForeColor = Color.White;
-            Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
-            Cursor = Cursors.Hand;
-            MouseEnter += delegate { hover = true; Invalidate(); };
-            MouseLeave += delegate { hover = false; Invalidate(); };
-        }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = new Rectangle(0, 0, Width, Height);
-            Color fill = hover ? Color.FromArgb(86, 142, 255) : Color.FromArgb(64, 120, 255);
-            using (GraphicsPath p = GuideForm.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), Dpi.S(8)))
-            using (SolidBrush b = new SolidBrush(fill))
-                g.FillPath(b, p);
-            StringFormat sf = new StringFormat();
-            sf.Alignment = StringAlignment.Center;
-            sf.LineAlignment = StringAlignment.Center;
-            using (SolidBrush fb = new SolidBrush(ForeColor))
-                g.DrawString(Text, Font, fb, r, sf);
-        }
-    }
-
-    class GuideForm : Form
-    {
-        Form card;
-        Label stepLbl, titleLbl, bodyLbl;
-        Button btnBack, btnNext, btnSkip;
-        System.Windows.Forms.Timer poll;
-        int step;
-        int baseline, memberBaseline;
-        bool finished;
-        readonly string[] titles, bodies;
-        const int CardW = 380;
-
-        public GuideForm()
-        {
-            baseline = CountForms();
-            memberBaseline = MemberSum();
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
-            Bounds = new Rectangle(-32000, -32000, 1, 1);
-            Opacity = 0;
-            bool en = AppData.Lang == "en";
-            if (en)
-            {
-                titles = new[] { "Create a grid", "Drag an icon in" };
-                bodies = new[] {
-                    "Right-click an empty area of the desktop, choose “New → GeGeWu Grid”, and a panel appears.",
-                    "Press and hold a desktop icon, drag it into the new panel, and it will be organized."
-                };
-            }
-            else
-            {
-                titles = new[] { "新建一个格格坞方格", "把图标拖进方格" };
-                bodies = new[] {
-                    "在桌面空白处单击右键，选择「新建 → 格格坞方格」，桌面上就会出现一个新方格。",
-                    "按住桌面上的图标，直接拖进新建的方格，它就会被归类收纳。"
-                };
-            }
-
-            BuildCard();
-
-            poll = new System.Windows.Forms.Timer();
-            poll.Interval = 400;
-            poll.Tick += delegate { OnPoll(); };
-            poll.Start();
-
-            RefreshStep();
-        }
-
-        int CountForms()
-        {
-            int n = 0;
-            if (TrayApp.Current != null)
-                foreach (LayeredGrid f in TrayApp.Current.AllForms) n++;
-            return n;
-        }
-
-        int MemberSum()
-        {
-            int n = 0;
-            if (TrayApp.Current == null) return n;
-            foreach (LayeredGrid f in TrayApp.Current.AllForms)
-                if (!f.IsFileGrid && !f.IsFolderGrid) n += f.MemberCount;
-            return n;
-        }
-
-        LayeredGrid FirstGrid()
-        {
-            if (TrayApp.Current == null) return null;
-            foreach (LayeredGrid f in TrayApp.Current.AllForms)
-                if (f != null && !f.IsFileGrid) return f;
-            return null;
-        }
-
-        void BuildCard()
-        {
-            bool en = AppData.Lang == "en";
-            card = new Form();
-            card.FormBorderStyle = FormBorderStyle.None;
-            card.ShowInTaskbar = false;
-            card.TopMost = true;
-            card.Owner = this;
-            card.StartPosition = FormStartPosition.Manual;
-            card.BackColor = Theme.RowBg;
-            card.Size = new Size(Dpi.S(CardW), Dpi.S(186));
-            card.Paint += delegate(object s, PaintEventArgs e)
-            {
-                Graphics g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                Rectangle r = new Rectangle(0, 0, card.Width - 1, card.Height - 1);
-                using (GraphicsPath p = RoundedRect(r, Dpi.S(14)))
-                {
-                    g.SetClip(p, CombineMode.Replace);
-                    using (Brush br = new SolidBrush(Theme.RowBg)) g.FillRectangle(br, r);
-                    Bitmap bg = Skin.DialogBgImage();
-                    if (bg != null) g.DrawImage(bg, r);
-                    // 指引卡片用固定较强遮罩，避免背景图压在文字上难以辨认
-                    Color veil = Theme.Light ? Color.FromArgb(255, 255, 255) : Color.FromArgb(18, 22, 31);
-                    int veilA = Theme.Light ? 150 : 110;
-                    using (SolidBrush vb = new SolidBrush(Color.FromArgb(veilA, veil.R, veil.G, veil.B)))
-                        g.FillRectangle(vb, r);
-                    g.ResetClip();
-                    using (Pen pn = new Pen(Theme.Border, 1)) g.DrawPath(pn, p);
-                }
-            };
-            card.Region = new Region(RoundedRect(new Rectangle(0, 0, card.Width, card.Height), Dpi.S(14)));
-
-            stepLbl = new Label();
-            stepLbl.BackColor = Color.Transparent;
-            stepLbl.ForeColor = Theme.Accent;
-            stepLbl.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
-            stepLbl.AutoSize = true;
-            stepLbl.Location = new Point(Dpi.S(20), Dpi.S(16));
-            card.Controls.Add(stepLbl);
-
-            titleLbl = new Label();
-            titleLbl.BackColor = Color.Transparent;
-            titleLbl.ForeColor = Theme.Text;
-            titleLbl.Font = new Font("Microsoft YaHei", 13f, FontStyle.Bold);
-            titleLbl.AutoSize = true;
-            titleLbl.Location = new Point(Dpi.S(20), Dpi.S(40));
-            card.Controls.Add(titleLbl);
-
-            bodyLbl = new Label();
-            bodyLbl.BackColor = Color.Transparent;
-            bodyLbl.ForeColor = Theme.Text;
-            bodyLbl.Font = new Font("Microsoft YaHei", 10.5f);
-            bodyLbl.Location = new Point(Dpi.S(20), Dpi.S(74));
-            bodyLbl.Width = Dpi.S(CardW - 40);
-            bodyLbl.Height = Dpi.S(48);
-            card.Controls.Add(bodyLbl);
-
-            btnSkip = new GuideGhostButton();
-            btnSkip.Text = en ? "Skip" : "跳过";
-            btnSkip.Click += delegate { Close(); };
-
-            btnBack = new GuideGhostButton();
-            btnBack.Text = en ? "← Back" : "← 上一步";
-            btnBack.Click += delegate { if (step > 0) { step--; RefreshStep(); } };
-
-            btnNext = new GuidePrimaryButton();
-            btnNext.Click += delegate { OnNext(); };
-
-            card.Controls.Add(btnSkip);
-            card.Controls.Add(btnBack);
-            card.Controls.Add(btnNext);
-            LayoutCard();
-            card.Show();
-            card.BringToFront();
-        }
-
-        internal static GraphicsPath RoundedRect(Rectangle r, int radius)
-        {
-            GraphicsPath p = new GraphicsPath();
-            int d = radius * 2;
-            if (d <= 0 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
-        }
-
-        void LayoutCard()
-        {
-            if (card == null) return;
-            int m = Dpi.S(16), h = Dpi.S(30);
-            int wNext = Dpi.S(92), wBack = Dpi.S(92), wSkip = Dpi.S(60);
-            btnSkip.Bounds = new Rectangle(m, card.Height - m - h, wSkip, h);
-            btnNext.Bounds = new Rectangle(card.Width - m - wNext, card.Height - m - h, wNext, h);
-            btnBack.Bounds = new Rectangle(btnNext.Left - m - wBack, card.Height - m - h, wBack, h);
-        }
-
-        void OnNext()
-        {
-            if (step >= titles.Length - 1) { Close(); return; }
-            step++;
-            RefreshStep();
-        }
-
-        void OnPoll()
-        {
-            if (finished) return;
-            if (step == 0)
-            {
-                if (CountForms() > baseline)
-                {
-                    step = 1;
-                    memberBaseline = MemberSum();
-                    RefreshStep();
-                }
-            }
-            else
-            {
-                if (MemberSum() > memberBaseline)
-                {
-                    finished = true;
-                    System.Windows.Forms.Timer done = new System.Windows.Forms.Timer();
-                    done.Interval = 900;
-                    done.Tick += delegate { done.Stop(); done.Dispose(); Close(); };
-                    done.Start();
-                }
-            }
-        }
-
-        void RefreshStep()
-        {
-            bool en = AppData.Lang == "en";
-            stepLbl.Text = en ? "Step " + (step + 1) + " of " + titles.Length : "第 " + (step + 1) + " 步 / 共 " + titles.Length + " 步";
-            titleLbl.Text = titles[step];
-            bodyLbl.Text = bodies[step];
-
-            // 定位：优先贴在目标格子上方；否则居中靠上
-            LayeredGrid f = FirstGrid();
-            Rectangle vs = SystemInformation.VirtualScreen;
-            if (f != null)
-            {
-                int cx = f.Bounds.X + f.Bounds.Width / 2 - card.Width / 2;
-                int cy = f.Bounds.Y - card.Height - Dpi.S(12);
-                if (cy < vs.Y) cy = f.Bounds.Bottom + Dpi.S(12);
-                card.Location = new Point(Math.Max(vs.X, Math.Min(vs.Right - card.Width, cx)), Math.Max(vs.Y, cy));
-            }
-            else
-            {
-                card.Location = new Point(vs.X + (vs.Width - card.Width) / 2, vs.Y + Dpi.S(40));
-            }
-
-            if (btnBack != null) { btnBack.Enabled = step > 0; btnBack.Visible = step > 0; }
-            if (btnNext != null)
-                btnNext.Text = step >= titles.Length - 1
-                    ? (en ? "Finish" : "完成")
-                    : (en ? "Next →" : "下一步 →");
-        }
-
-        protected override void OnFormClosed(FormClosedEventArgs e)
-        {
-            try { poll.Stop(); } catch { }
-            try { if (card != null && !card.IsDisposed) card.Close(); } catch { }
-            base.OnFormClosed(e);
-        }
-    }
-
-    // ===================== 桌面增强：颜色标签 / 星标 =====================
-    static class TileMarks
-    {
-        public static readonly string[] Colors = { "red", "orange", "yellow", "green", "blue", "purple" };
-        static Dictionary<string, string> cache;   // 小写路径 -> "color|star"
-        static readonly object gate = new object();
-
-        static void Ensure()
-        {
-            if (cache != null) return;
-            lock (gate)
-            {
-                if (cache != null) return;
-                Dictionary<string, string> m = new Dictionary<string, string>();
-                try
-                {
-                    foreach (string k in GgDb.Keys("tile_marks"))
-                    {
-                        string v = GgDb.Get("tile_marks", k);
-                        if (!string.IsNullOrEmpty(v)) m[k] = v;
-                    }
-                }
-                catch { }
-                cache = m;
-            }
-        }
-
-        static string KeyOf(string path)
-        {
-            if (string.IsNullOrEmpty(path)) return "";
-            try { return path.TrimEnd('\\').ToLowerInvariant(); } catch { return path.ToLowerInvariant(); }
-        }
-
-        public static string ColorOf(string path)
-        {
-            Ensure();
-            string v;
-            lock (gate) if (!cache.TryGetValue(KeyOf(path), out v)) return "";
-            string[] a = v.Split('|');
-            return a.Length > 0 ? a[0] : "";
-        }
-
-        public static bool IsStar(string path)
-        {
-            Ensure();
-            string v;
-            lock (gate) if (!cache.TryGetValue(KeyOf(path), out v)) return false;
-            string[] a = v.Split('|');
-            return a.Length > 1 && a[1] == "1";
-        }
-
-        static void SaveOne(string path, string color, bool star)
-        {
-            Ensure();
-            string key = KeyOf(path);
-            if (key.Length == 0) return;
-            color = color ?? "";
-            lock (gate)
-            {
-                if (color.Length == 0 && !star)
-                {
-                    cache.Remove(key);
-                    try { GgDb.Delete("tile_marks", key); } catch { }
-                }
-                else
-                {
-                    cache[key] = color + "|" + (star ? "1" : "0");
-                    try { GgDb.Put("tile_marks", key, cache[key]); } catch { }
-                }
-            }
-        }
-
-        public static void SetColor(string path, string color) { SaveOne(path, color, IsStar(path)); }
-        public static void ToggleStar(string path) { SaveOne(path, ColorOf(path), !IsStar(path)); }
-
-        public static Color DrawColor(string key)
-        {
-            switch (key)
-            {
-                case "red": return Color.FromArgb(235, 76, 76);
-                case "orange": return Color.FromArgb(245, 150, 50);
-                case "yellow": return Color.FromArgb(240, 200, 60);
-                case "green": return Color.FromArgb(70, 190, 110);
-                case "blue": return Color.FromArgb(70, 140, 235);
-                case "purple": return Color.FromArgb(160, 110, 230);
-            }
-            return Color.Transparent;
-        }
-    }
-
-    // 方格筛选/排序偏好（属于界面偏好，存 gege.db 的 grid_prefs 表）
-    static class GridPrefs
-    {
-        static Dictionary<string, string> cache;
-        static void Ensure()
-        {
-            if (cache != null) return;
-            Dictionary<string, string> c = new Dictionary<string, string>();
-            try { foreach (string k in GgDb.Keys("grid_prefs")) c[k] = GgDb.Get("grid_prefs", k) ?? ""; } catch { }
-            cache = c;
-        }
-        public static string SortOf(string id)
-        {
-            Ensure();
-            string v;
-            return cache.TryGetValue(id ?? "", out v) ? (v ?? "") : "";
-        }
-        public static void SetSort(string id, string sort)
-        {
-            Ensure();
-            if (string.IsNullOrEmpty(id)) return;
-            sort = sort ?? "";
-            cache[id] = sort;
-            try
-            {
-                if (sort.Length == 0) GgDb.Delete("grid_prefs", id);
-                else GgDb.Put("grid_prefs", id, sort);
-            }
-            catch { }
-        }
-    }
-
-    class GridFilterForm : Form
-    {
-        TextBox box;
-        ComboBox sort;
-        public string FilterText = "";
-        public string SortKey = "";
-        static readonly string[] Keys = { "", "name", "name_desc", "size", "size_desc", "time", "time_desc", "type", "type_desc" };
-
-        public GridFilterForm(string filter, string sortKey)
-        {
-            Text = I18n.T("gridFilterTitle");
-            Icon = Ui.AppIcon();
-            AutoScaleMode = AutoScaleMode.None;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(Dpi.S(340), Dpi.S(178));
-            BackColor = Theme.WindowBg; ForeColor = Theme.Text;
-            Ui.ApplyDialogStyle(this);
-            Font = new Font("Microsoft YaHei", 9f);
-
-            Label l1 = new Label(); l1.Text = I18n.T("gridFilterText"); l1.AutoSize = true; l1.Location = new Point(Dpi.S(18), Dpi.S(16));
-            box = new TextBox(); box.Location = new Point(Dpi.S(18), Dpi.S(40)); box.Width = Dpi.S(304);
-            box.Text = filter ?? "";
-            Label l2 = new Label(); l2.Text = I18n.T("gridFilterSort"); l2.AutoSize = true; l2.Location = new Point(Dpi.S(18), Dpi.S(74));
-            sort = new ComboBox(); sort.DropDownStyle = ComboBoxStyle.DropDownList;
-            sort.Location = new Point(Dpi.S(18), Dpi.S(98)); sort.Width = Dpi.S(304);
-            sort.Items.Add(I18n.T("gridSortDefault"));
-            sort.Items.Add(I18n.T("gridSortName"));
-            sort.Items.Add(I18n.T("gridSortNameDesc"));
-            sort.Items.Add(I18n.T("gridSortSize"));
-            sort.Items.Add(I18n.T("gridSortSizeDesc"));
-            sort.Items.Add(I18n.T("gridSortTime"));
-            sort.Items.Add(I18n.T("gridSortTimeDesc"));
-            sort.Items.Add(I18n.T("gridSortType"));
-            sort.Items.Add(I18n.T("gridSortTypeDesc"));
-            int si = Array.IndexOf(Keys, sortKey ?? "");
-            sort.SelectedIndex = si >= 0 ? si : 0;
-            Button ok = Ui.ModernButton(I18n.T("ok"), true);
-            ok.SetBounds(Dpi.S(184), Dpi.S(134), Dpi.S(138), Dpi.S(32));
-            ok.Click += delegate
-            {
-                FilterText = (box.Text ?? "").Trim();
-                SortKey = Keys[Math.Max(0, sort.SelectedIndex)];
-                DialogResult = DialogResult.OK;
-                Close();
-            };
-            Button cancel = Ui.ModernButton(I18n.T("dmCancel"), false);
-            cancel.SetBounds(Dpi.S(18), Dpi.S(134), Dpi.S(138), Dpi.S(32));
-            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
-            Controls.AddRange(new Control[] { l1, box, l2, sort, cancel, ok });
-            AcceptButton = ok; CancelButton = cancel;
         }
     }
 
@@ -16080,7 +12133,6 @@ void DrawSearchBox(Graphics g)
             catch { }
             try { Ux.Dark(); } catch { }
             Application.EnableVisualStyles();            Application.SetCompatibleTextRenderingDefault(false);
-            Application.AddMessageFilter(new WheelRouter());
 
             Mem.Opaque = Array.IndexOf(args, "--opaque") >= 0 || Environment.GetEnvironmentVariable("DT_OPAQUE") == "1";
             string pm = Environment.GetEnvironmentVariable("DT_PARENT");
@@ -16152,29 +12204,6 @@ void DrawSearchBox(Graphics g)
             }
             try { CsShellMenu.Unregister(); } catch { }
             GC.KeepAlive(mtx);
-        }
-    }
-
-    // 全局滚轮路由：格子窗口不抢焦点，滚轮默认收不到，这里统一转给鼠标下的格子
-    class WheelRouter : IMessageFilter
-    {
-        public bool PreFilterMessage(ref Message m)
-        {
-            if (m.Msg != 0x020A) return false;           // WM_MOUSEWHEEL
-            TrayApp app = TrayApp.Current;
-            if (app == null) return false;
-            Point p = Cursor.Position;
-            int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
-            // 玻璃坞：滚轮落在页签行上 = 横向滚动页签（>8 个页签时）
-            if (GlassDock.On && GlassDock.HandleDockWheel(p, delta)) return true;
-            foreach (LayeredGrid f in app.AllForms)
-            {
-                if (f == null || f.IsDisposed || !f.Visible) continue;
-                if (!f.Bounds.Contains(p)) continue;
-                f.ScrollBy(-delta / 2);
-                return true;
-            }
-            return false;
         }
     }
 
@@ -16782,64 +12811,6 @@ void DrawSearchBox(Graphics g)
         }
     }
 
-    // 条件联动：纯事件驱动，不轮询。仅在事件发生时评估规则（解析结果缓存）。
-    // 规则格式：条件=阈值>动作;…  条件：unread(未读数)/online(在线数)/hour(小时)；动作：深色/浅色/提示/检索/闪动
-    static class RulesEngine
-    {
-        class Rule { public string Cond; public int Val; public string Action; }
-        static List<Rule> rules = new List<Rule>();
-        static string cachedRaw = null;
-
-        public static void Reload() { cachedRaw = null; }
-
-        static void EnsureParsed()
-        {
-            if (cachedRaw == AppData.Rules) return;
-            cachedRaw = AppData.Rules;
-            rules.Clear();
-            if (string.IsNullOrEmpty(cachedRaw)) return;
-            foreach (string seg in cachedRaw.Split(';'))
-            {
-                string s = seg.Trim();
-                if (s.Length == 0) continue;
-                int gt = s.IndexOf('>'); int eq = s.IndexOf('=');
-                if (eq <= 0 || gt <= eq) continue;
-                string cond = s.Substring(0, eq).Trim().ToLowerInvariant();
-                int val; if (!int.TryParse(s.Substring(eq + 1, gt - eq - 1).Trim(), out val)) continue;
-                string act = s.Substring(gt + 1).Trim();
-                rules.Add(new Rule { Cond = cond, Val = val, Action = act });
-            }
-        }
-
-        // 事件入口：cond = unread / online / hour, value = 当前值
-        public static void Fire(string cond, int value)
-        {
-            if (!AppData.CsEnabled && cond != "hour") return;
-            EnsureParsed();
-            if (rules.Count == 0) return;
-            cond = (cond ?? "").ToLowerInvariant();
-            foreach (Rule r in rules)
-            {
-                if (r.Cond != cond) continue;
-                if (value < r.Val) continue;
-                try { Apply(r.Action); } catch { }
-            }
-        }
-
-        static void Apply(string act)
-        {
-            if (string.IsNullOrEmpty(act)) return;
-            string a = act.ToLowerInvariant();
-            if (a == "深色" || a == "dark") { if (AppData.ThemeName != "dark") TrayApp.Current.SetTheme("dark"); }
-            else if (a == "浅色" || a == "light") { if (AppData.ThemeName != "light") TrayApp.Current.SetTheme("light"); }
-            else if (a == "提示" || a == "balloon")
-            {
-                if (TrayApp.Current != null) TrayApp.Current.ShowCsBalloon(I18n.T("appName"), string.Format("{0}={1}", act, I18n.T("rulesEngine")));
-            }
-            else if (a == "检索" || a == "search") { if (TrayApp.Current != null) TrayApp.Current.Search(); }
-        }
-    }
-
     // 偏好设置面板：左侧导航 + 右侧可滚动分组卡片
     class SettingsForm : Form
     {
@@ -16849,11 +12820,9 @@ void DrawSearchBox(Graphics g)
         string page = "general";
         // 高级折叠：每页「高级 ▸」展开态（默认收起），同会话内记忆
         Dictionary<string, bool> adv = new Dictionary<string, bool>();
-        LayeredGrid target;   // 非空：背景选择仅作用于该方格；空：全局生效
         FigureTile setMale, setFemale, setCustom;   // 个人形象：图片直选
         Action refreshSelfAvatar;   // 切换形象后刷新本页头像预览
 
-        public void SetTarget(LayeredGrid g) { target = g; }
 
         // 另一处（我的资料 / 聊天窗）改了形象后同步到这里
         public void RefreshFigure()
@@ -17905,15 +13874,8 @@ void DrawSearchBox(Graphics g)
 
         static RectangleF rectangleF(Rectangle r) { return new RectangleF(r.X, r.Y, r.Width, r.Height); }
 
-        // 背景选中态：目标为单格时读本格配置，否则读全局配置
         bool SkinSelected(string key)
         {
-            if (target != null)
-            {
-                if (key == "") return string.IsNullOrEmpty(target.Cfg.BgImage) && string.IsNullOrEmpty(target.Cfg.BgKey);
-                if (key == "custom") return !string.IsNullOrEmpty(target.Cfg.BgImage);
-                return target.Cfg.BgKey == key;
-            }
             return key == "" ? AppData.Skin == "none"
                  : key == "custom" ? AppData.Skin == "custom"
                  : AppData.Skin == "image" && AppData.SkinKey == key;
@@ -17964,15 +13926,6 @@ void DrawSearchBox(Graphics g)
             string k = key;
             p.Click += delegate
             {
-                if (target != null)
-                {
-                    // 单格目标：背景只作用当前方格
-                    if (k == "") target.ClearGridBg();
-                    else if (k == "custom") target.PickGridBg();
-                    else target.ApplyGridBuiltin(k);
-                    RefreshItems(parent);
-                    return;
-                }
                 if (k == "") AppData.Skin = "none";
                 else if (k == "custom") AppData.Skin = "custom";
                 else { AppData.Skin = "image"; AppData.SkinKey = k; if (Skin.IsZodiac(k)) AppData.Animal = k; }
@@ -19024,18 +14977,12 @@ void DrawSearchBox(Graphics g)
             };
             card.Controls.Add(chk);
 
-            // 使用指引 + 卸载 并排居中，按钮文字居中、样式统一
-            int bw = Dpi.S(150), bg = Dpi.S(18);
-            int bx = (card.Width - (bw * 2 + bg)) / 2;
-            Button guide = Ui.ModernButton(I18n.T("guide"), false);
-            guide.Size = new Size(bw, Dpi.S(38));
-            guide.Location = new Point(bx, Dpi.S(276));
-            guide.Click += delegate { TrayApp.Current.ShowGuide(); };
-            card.Controls.Add(guide);
-
+            // 卸载按钮居中，按钮文字居中、样式统一
+            int bw = Dpi.S(150);
+            int bx = (card.Width - bw) / 2;
             Button uninstall = Ui.ModernButton(I18n.T("uninstall"), false);
             uninstall.Size = new Size(bw, Dpi.S(38));
-            uninstall.Location = new Point(bx + bw + bg, Dpi.S(276));
+            uninstall.Location = new Point(bx, Dpi.S(276));
             uninstall.Click += delegate { TrayApp.Current.UninstallNow(); };
             card.Controls.Add(uninstall);
         }

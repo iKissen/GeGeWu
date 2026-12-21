@@ -146,7 +146,7 @@ GgDb.cs             嵌入式文件数据库（gege.db）
 Notes.cs            便签
 MusicPlayer.cs      音乐播放器与灵动岛 Music 桥
 Reminders.cs / CalendarData.cs / WeatherWidget.cs  提醒、日历节气、天气
-Island.cs / GlassDock.cs  灵动岛与玻璃坞
+Island.cs  灵动岛（双色胶囊 + 展开标签网格 + 消息区）
 DayDetail.cs / Chrome.cs / MsgBox.cs / WidgetStyle.cs  屏幕时间、浏览器探测、统一弹窗、挂件风格
 Setup.cs / Uninstall.cs  安装 / 卸载
 QrCode.cs           二维码生成（内置）
