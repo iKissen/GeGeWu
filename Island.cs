@@ -951,8 +951,8 @@ class IslandForm : HubForm
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
     const int ExpW = 720, ExpH = 210;
-    const int RailW = 64, RailBarW = 11, RailBarX = 8, RailDockX = 25, RailCapW = 38, RailCapH = 124;
-    const int RailTileSz = 26, RailGlyphSz = 15, RailSlotH = 28, RailCapPadY = 6;
+    const int RailW = 64, RailBarW = 11, RailBarX = 8, RailDockX = 25, RailSlotW = 38;
+    const int RailTileSz = 22, RailGlyphSz = 18, RailInsetY = 12;
     const int RailViewSlots = 4;
     const int Cols = 10, IconSz = 44, ItemH = 68, RowGap = 10;
     const int TagIconSz = 28, TagIconGap = 13;
@@ -965,6 +965,7 @@ class IslandForm : HubForm
     int sliderTx, sliderTw;
     readonly List<HitItem> hits = new List<HitItem>();
     readonly Dictionary<string, Rectangle> railSlots = new Dictionary<string, Rectangle>();
+    Rectangle railBarRect;
     readonly Dictionary<string, Rectangle> tagSlots = new Dictionary<string, Rectangle>();
 
     // 数据
@@ -1094,6 +1095,7 @@ class IslandForm : HubForm
         Rectangle r;
         return key != null && railSlots.TryGetValue(key, out r) ? r : Rectangle.Empty;
     }
+    public Rectangle RailBarRectForProbe { get { return railBarRect; } }
 
     // ---------------- 数据读取 ----------------
     static bool HasWeather()
@@ -3046,15 +3048,17 @@ void ShowItemMenu(HitItem h)
         List<RailItem> pageItems = pages[railPage];
         bool light = IsLightColor(pal.Bg1);
 
-        int slotH = S(RailSlotH), padY = S(RailCapPadY);
-        int capW = S(RailCapW), capH = padY * 2 + RailViewSlots * slotH;
-        int dockX = r.X + S(RailDockX), dockY = r.Y + (r.Height - capH) / 2;
-        Rectangle capR = new Rectangle(dockX, dockY, capW, capH);
-        int capRad = Math.Max(1, capW / 2);
+        int slotW = S(RailSlotW), dockX = r.X + S(RailDockX);
+        int insetY = S(RailInsetY);
+        int areaTop = r.Y + insetY, areaH = Math.Max(1, r.Height - insetY * 2);
+        int slotH = Math.Max(1, areaH / RailViewSlots);
+        int cx = dockX + slotW / 2;
+        railBarRect = Rectangle.Empty;
 
-        // 独立强调色竖条：不承载图标、不跟图标槽同底
-        int barW = S(RailBarW), barH = S(112);
-        Rectangle barR = new Rectangle(r.X + S(RailBarX), r.Y + (r.Height - barH) / 2, barW, barH);
+        // 强调色竖条：上下撑满（留出圆角安全边距）
+        int barW = S(RailBarW), barH = areaH;
+        Rectangle barR = new Rectangle(r.X + S(RailBarX), areaTop, barW, barH);
+        railBarRect = barR;
         int barRad = Math.Max(2, barW / 2);
         // 柔和阴影
         using (GraphicsPath sp = HubForm.RoundedPath(new Rectangle(barR.X, barR.Y + S(4), barR.Width, barR.Height), barRad))
@@ -3069,71 +3073,35 @@ void ShowItemMenu(HitItem h)
             try
             {
                 g.SetClip(bp, CombineMode.Intersect);
-                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(barR.X, barR.Y, barR.Width, S(18) + 1), Color.FromArgb(120, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                    g.FillRectangle(hb, barR.X, barR.Y, barR.Width, S(18));
+                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(barR.X, barR.Y, barR.Width, S(24) + 1), Color.FromArgb(120, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                    g.FillRectangle(hb, barR.X, barR.Y, barR.Width, S(24));
             }
             finally { g.Restore(hs); }
         }
 
-        // 中性图标槽：独立胶囊底，不带强调色条
-        Color dockTop = light ? Color.White : MixColor(pal.Bg1, Color.White, 0.055f);
-        Color dockBot = light ? MixColor(pal.Bg2, Color.White, 0.58f) : MixColor(pal.Bg1, pal.Bg2, 0.62f);
-        Color dockBd = light ? MixColor(pal.Bg2, pal.Text, 0.08f) : Color.FromArgb(24, 255, 255, 255);
-        Color dockMid = MixColor(dockTop, dockBot, 0.5f);
-        using (GraphicsPath cp = HubForm.RoundedPath(capR, capRad))
-        {
-            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, capR.Width, capR.Height + 1), dockTop, dockBot, 90f))
-                g.FillPath(bg, cp);
-            using (Pen pen = new Pen(dockBd, Math.Max(1f, Sf(1f)))) g.DrawPath(pen, cp);
-            GraphicsState st = g.Save();
-            try
-            {
-                g.SetClip(cp, CombineMode.Intersect);
-                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, capR.Width, S(20) + 1), Color.FromArgb(light ? 150 : 18, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                    g.FillRectangle(hb, capR.X, capR.Y, capR.Width, S(20));
-            }
-            finally { g.Restore(st); }
-        }
-
-        int cx = capR.X + capR.Width / 2;
-        int tileSz = S(RailTileSz), tileRad = S(9);
+        // 图标列：无底板、无描边、无单项方框，纯图标上下均匀撑满
+        Color railRing = light ? MixColor(pal.Bg1, pal.Bg2, 0.45f) : MixColor(pal.Bg1, pal.Bg2, 0.28f);
+        int tileSz = S(RailTileSz);
         int contentH = pageItems.Count * slotH;
-        int y = dockY + padY + Math.Max(0, (RailViewSlots * slotH - contentH) / 2);
+        int y = areaTop + Math.Max(0, (areaH - contentH) / 2);
         float glyphSz = Sf(RailGlyphSz);
-        float sw = Math.Max(1.2f, Sf(1.55f));
+        float sw = Math.Max(1.2f, Sf(1.65f));
         Color idleGlyph = light ? MixColor(pal.Sub, pal.Text, 0.25f) : Color.FromArgb(174, 189, 210);
-        Color selectBgTop = light ? Color.White : Color.FromArgb(54, 255, 255, 255);
-        Color selectBgBot = light ? MixColor(pal.Bg2, Color.White, 0.42f) : Color.FromArgb(26, 255, 255, 255);
-        Color selectBd = light ? MixColor(pal.Bg2, pal.Text, 0.08f) : Color.FromArgb(36, 255, 255, 255);
 
         foreach (RailItem it in pageItems)
         {
-            it.Slot = new Rectangle(capR.X, y, capR.Width, slotH);
+            it.Slot = new Rectangle(dockX, y, slotW, slotH);
             railSlots[it.Key] = it.Slot;
             int ty = y + (slotH - tileSz) / 2;
             it.Tile = new Rectangle(cx - tileSz / 2, ty, tileSz, tileSz);
             bool hov = it.Slot.Contains(mp);
             if (hov) hover = it;
 
-            Color fg = it.Active ? (light ? pal.Accent : Color.White) : (hov ? pal.Text : idleGlyph);
-            if (it.Active)
-            {
-                using (GraphicsPath tp = HubForm.RoundedPath(it.Tile, tileRad))
-                {
-                    using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(it.Tile.X, it.Tile.Y, it.Tile.Width, it.Tile.Height + 1), selectBgTop, selectBgBot, 90f))
-                        g.FillPath(lb, tp);
-                    using (Pen bp = new Pen(selectBd, Math.Max(1f, Sf(1f)))) g.DrawPath(bp, tp);
-                }
-            }
-            else if (hov)
-            {
-                using (GraphicsPath tp = HubForm.RoundedPath(it.Tile, tileRad))
-                using (SolidBrush sb = new SolidBrush(light ? Color.FromArgb(20, pal.Text) : Color.FromArgb(18, 255, 255, 255))) g.FillPath(sb, tp);
-            }
-            RectangleF gr = new RectangleF(it.Tile.X + (it.Tile.Width - glyphSz) / 2f, it.Tile.Y + (it.Tile.Height - glyphSz) / 2f, glyphSz, glyphSz);
+            Color fg = it.Active ? pal.Accent : (hov ? pal.Text : idleGlyph);
+            RectangleF gr = new RectangleF(cx - glyphSz / 2f, y + (slotH - glyphSz) / 2f, glyphSz, glyphSz);
             DrawRailIcon(g, it.Icon, gr, fg, sw);
             if (it.Eq) DrawRailEq(g, it.Tile, pal);
-            else if (!string.IsNullOrEmpty(it.Badge)) DrawRailBadge(g, it.Tile, it.Badge, pal, dockMid);
+            else if (!string.IsNullOrEmpty(it.Badge)) DrawRailBadge(g, it.Tile, it.Badge, pal, railRing);
 
             string key = it.Key;
             AddHit(it.Slot, "rail", delegate { OpenModule(key); });
