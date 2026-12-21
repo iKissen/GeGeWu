@@ -123,7 +123,7 @@ namespace DesktopGrids
         public static int GlassMaterial = 1;
         public static bool ShowClock = true;                    // 时间/农历组件开关
         public static bool ShowWeather = true;                  // 天气组件开关
-        public static bool MusicEnabled = true;                 // 音乐播放器（本地）开关
+        public static bool MusicEnabled = true;                 // 格格音乐开关
         public static int MusicVolume = 70;                     // 播放器音量 0..100
         public static bool EventsEnabled = true;                // 待办提醒开关
         public static bool WeatherEnabled = true;               // 桌面天气卡开关
@@ -5943,7 +5943,7 @@ namespace DesktopGrids
             { "boxCatParent",   "育儿", "Parenting" },
             { "boxCatMail",     "邮箱", "Mail" },
             { "musicTitle",     "音乐播放器", "Music player" },
-            { "musicEnabled",   "启用音乐播放器（本地）", "Enable local music player" },
+            { "musicEnabled",   "启用格格音乐", "Enable GeGe Music" },
             { "musicNoTrack",   "未选择歌曲", "No track selected" },
             { "musicAddFiles",  "添加文件", "Add files" },
             { "musicAddFolder", "添加文件夹", "Add folder" },
