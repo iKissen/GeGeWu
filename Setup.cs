@@ -72,7 +72,7 @@ namespace GeGeWuSetup
 
         public static void KillApp()
         {
-            foreach (string n in new string[] { "DesktopTidy", "GeGeWu", "格格坞" })
+            foreach (string n in new string[] { "GeGeWu", "格格坞" })
             {
                 foreach (Process p in Process.GetProcessesByName(n))
                 {
@@ -130,11 +130,11 @@ namespace GeGeWuSetup
                 Directory.CreateDirectory(dir);
                 string mainPath = Path.Combine(dir, MainExe);
                 Report(progress, 24, "正在释放主程序…");
-                if (!Extract("DesktopTidy.exe", mainPath)) { msg = "安装包缺少主程序资源"; return "fail"; }
+                if (!Extract("GeGeWu.exe", mainPath)) { msg = "安装包缺少主程序资源"; return "fail"; }
                 Extract("Uninstall.exe", Path.Combine(dir, "Uninstall.exe"));
                 Extract("app.ico", Path.Combine(dir, "app.ico"));
                 // .NET 运行配置：Win7 用自带的 3.5，只有 4.x 的机器自动滚到 4.x
-                Extract("DesktopTidy.exe.config", Path.Combine(dir, MainConfig));
+                Extract("GeGeWu.exe.config", Path.Combine(dir, MainConfig));
                 Extract("Uninstall.exe.config", Path.Combine(dir, "Uninstall.exe.config"));
                 // 浏览器扩展：装到程序目录 browser-extension\gege-magnet，供偏好设置里「打开扩展文件夹」一键加载
                 Report(progress, 48, "正在释放卸载程序与浏览器扩展…");
@@ -154,10 +154,6 @@ namespace GeGeWuSetup
                 }
                 catch { }
 
-                // 清理旧版遗留文件
-                try { File.Delete(Path.Combine(dir, "DesktopTidy.exe")); } catch { }
-                try { File.Delete(Path.Combine(dir, "DesktopTidy.exe.config")); } catch { }
-
                 Report(progress, 68, "正在写入运行项与开机启动…");
                 // 自启（受限策略下写入失败只记日志，不中断主体安装）
                 try
@@ -166,8 +162,7 @@ namespace GeGeWuSetup
                     {
                         if (k != null)
                         {
-                            try { k.DeleteValue("DesktopTidyGrids", false); } catch { }
-                            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\DesktopTidy"); } catch { }
+                            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\GeGeWu"); } catch { }
                             if (autostart) k.SetValue(RunName, "\"" + mainPath + "\"");
                             else k.DeleteValue(RunName, false);
                         }
@@ -843,7 +838,7 @@ namespace GeGeWuSetup
                 {
                     try
                     {
-                        // 安装释放的主程序名为 Inst.MainExe（格格坞.exe），不是旧文件名 DesktopTidy.exe
+                        // 安装释放的主程序名为 Inst.MainExe（格格坞.exe）
                         ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(installDir, Inst.MainExe));
                         psi.WorkingDirectory = installDir;
                         Process.Start(psi);

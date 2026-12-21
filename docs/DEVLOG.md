@@ -1,4 +1,4 @@
-﻿﻿# 桌面格子 DesktopTidy 1.0.0 Beta
+﻿﻿# 桌面格子 GeGeWu 1.0.0 Beta
 
 > 架构、非功能要求与验收口径见 **[ARCHITECTURE.md](ARCHITECTURE.md)**。
 
@@ -15,7 +15,7 @@ Windows 桌面整理工具：在桌面上放几个毛玻璃格子，把桌面文
 | `使用协议.txt` | 使用协议（安装程序会内嵌） |
 | `使用说明.txt` | 面向使用者的说明 |
 | `build.bat` | 一键编译（调用系统自带 .NET Framework 的 csc，无需 SDK） |
-| `DesktopTidy.exe` / `Uninstall.exe` / `安装程序.exe` | 已编译好的成品 |
+| `GeGeWu.exe` / `Uninstall.exe` / `安装程序.exe` | 已编译好的成品 |
 
 ## 编译
 
@@ -107,7 +107,7 @@ python tools/make_sheets.py                    # 生成 style_*_preview.png 与 
 - 开关：面板右上角「+」菜单 → **贴边自动隐藏（鼠标移到屏幕顶部唤出）**
 - 状态存 `%LOCALAPPDATA%\GeGeWu\data\chuanshu\ui.txt`（`panAutoHide=1/0`）
 - 动画 15ms 一步、按剩余距离的 1/3 逼近，收放都是匀速滑动，不闪
-- 验证：`tools/AutoHideTest.exe DesktopTidy.exe` —— 用真实鼠标坐标模拟「移进面板 / 移开 / 移到顶部」，
+- 验证：`tools/AutoHideTest.exe GeGeWu.exe` —— 用真实鼠标坐标模拟「移进面板 / 移开 / 移到顶部」，
   打印三次窗口位置并截图 `auto_hide_hidden.png` / `auto_hide_shown.png`
 
 ## 聊天窗口：截图 / 粘贴入输入框、多图折叠显示
@@ -395,7 +395,7 @@ build.bat                                                    # 编译
 
 ## 2026-12-15 19:40 安装/卸载真实流程测试、便签探针与修复
 
-- 修复安装完成「立即体验」启动旧文件名 DesktopTidy.exe（实际释放的是 格格坞.exe）导致点击无反应：改为启动 `Inst.MainExe` 并把工作目录设为安装目录；启动失败弹窗提示并保留窗口可重试。
+- 修复安装完成「立即体验」启动旧文件名 GeGeWu.exe（实际释放的是 格格坞.exe）导致点击无反应：改为启动 `Inst.MainExe` 并把工作目录设为安装目录；启动失败弹窗提示并保留窗口可重试。
 - 安装程序：安装进行中拦截右上角关闭（避免进程退出留下半成品安装目录）；失败时把无权限 / 路径含无效字符 / 路径无效或磁盘不可写映射为中文可操作提示；开机启动与卸载登记改为 best-effort，受限策略下只记 `%TEMP%\GeGeWuSetup\setup.log`，不再中断主体安装。
 - 卸载程序：延迟清理命令先 `cd /d` 到临时目录并设置 `WorkingDirectory`，避免当前目录仍在安装目录内时 `rmdir` 失败；保留数据模式额外清理 `格格坞.exe.config / Uninstall.exe.config / app.ico / browser-extension` 与卸载器自身，只保留 `data`；抽出 `Un.CleanupFiles(keepData, dir, selfPath)` 供探针直测。
 - 格格极磁：补齐缺失的 I18n 键 `dmNetFail`（下载探测失败提示，中英文）；格格宝盒内置「文本对比 Diff」占位链接 `jianshu.com/p/?` 改为 `https://www.diffchecker.com/`；便签预览净化把 `\r\n` 折叠为一个空格。
@@ -712,7 +712,7 @@ I18n 新增 `csNickRank`（中英文）。部署 `%LOCALAPPDATA%\GeGeWu\格格�
 - `GlassDock.cs` 顶部约 1020 行重写：`DockTab` 增加 `Short/Icon`（2 字短名 + 矢量图标，中文前 2 字 / 英文前 4 字；file→桌面、folder→文件）；页签单行放不下自动改「图标上、短名下」堆叠；角标=方格条目数（金色）/快捷未读（红）；hover 页签下方画全名「名 · N 项」；超过 8 个页签两侧出箭头可滚轮/点击横向滚动，激活页签强制可见；去掉原 42px 空白带（`TabTop=10/TabH=40/CardGap=10/SidePad=18/CardPad=12/PanelPad=14/FooterH=44`）；`BodyRect/PanelBody/PanelContentH/PreferredHeight/Rect` 高度随页签内容自适应（夹 320..maxH，顶边锚定切页签不跳）；`Apply()` 统一安排激活格 Show+RaiseToFront / 其余隐藏 / 面板页签走 `DockForm` + `PinToDesktop`，带防重入；`Restore()` 还原；`SetCount/RegisterGrid/SyncSize`；页签编辑 `CanEdit`（常驻 file/folder 不可编辑；3 个功能面板固定；普通方格可编辑）→ `ShowTabMenu`：重命名 / 上移 / 下移 / 隐藏此方格 / 解散；`MoveTab` 先固化全部普通格 Order 再交换相邻普通格；`OnGridRemoved/OnGridRenamed` 维持 `dockKey`。
 - `DockForm`：`TopMost=false`、`WS_EX_TOOLWINDOW`、`WM_WINDOWPOSCHANGING` 钉在桌面层（与 LayeredGrid 同层），右键页签→编辑菜单，页签行不触发面板点击，输入框改深色半透明放在内容卡底部。
 - `DesktopGrids.cs`：新增 `DockMode/ContentBox/SearchBoxRect(坞内 12px 内缩 30 高)/DockBodyRect/DockCardPreferredHeight`；`DrawGrid/DrawList/DrawSearchBox` 坞内共用同一块烟熏玻璃 + 18px 内嵌内容卡 + 统一底部状态行 `HH:mm · 今日前台使用 X`，标题/计数胶囊/—⋯/grip/经典右键菜单在坞内不再绘制；`RefreshTiles` 出口 `SetCount + SyncSize`；滚动/夹取/滑条全走 `ContentBox`；`OnMouseMove/OnLDown/OnLDbl/OnRUp` 坞内分支（无 SizeAll 光标、无双击重命名、页签/箭头 Hand、搜索框 IBeam，`WM_MOUSELEAVE` 清 hover）；`PrepareForDock/LeaveDock` 修掉文件格 rail 乱跳与假「—」；`WM_MOUSELEAVE` 处理；`AppData.DockActiveKey`（`dockKey`）记住上次激活页签；`I18n` 新增 dockShort*/dockItemsN/hideGrid/dockMoveUp/dockMoveDown 中英成对；`TrayApp.FormOf`；`AttachNew/RestoreGrid/MergeGrids/TidyDesktop/ImportLayout/ToggleShow/ArrangeRight` 坞内接入（新建/恢复/合并/整理/导入布局后刷新页签；隐藏全部同时藏 DockForm；坞内 ArrangeRight 只记逻辑坐标不写回窗体 Bounds）；`WheelRouter` 坞内先走 `HandleDockWheel`。
-- 探针：`DockProbe` 重写 **92/0**（含动态高度、溢出滚动、dockKey、CanEdit/MoveTab、DockForm 非 TopMost + 0x90080、快照 `dock_ui_check/dock_time_glass/dock_ai_glass/dock_tabs_badge_hover/dock_tabs_overflow/dock_screen_check.png`）；`DockGridViewProbe` 重写 **19/0**（真实 LayeredGrid 方格页签 420×324、内容区 360×196、文件格 rail 600ms 不乱跳、截图 `dock_grid_tab/dock_file_tab/dock_panel_tab.png`）；`SearchBoxProbe` 重写 **6/0**（坞内搜索框 (30,72,360,30)、经典不变，`searchbox_fixed.png`）。`build.bat` Build OK（DesktopTidy.exe 10,915,840 字节）。
+- 探针：`DockProbe` 重写 **92/0**（含动态高度、溢出滚动、dockKey、CanEdit/MoveTab、DockForm 非 TopMost + 0x90080、快照 `dock_ui_check/dock_time_glass/dock_ai_glass/dock_tabs_badge_hover/dock_tabs_overflow/dock_screen_check.png`）；`DockGridViewProbe` 重写 **19/0**（真实 LayeredGrid 方格页签 420×324、内容区 360×196、文件格 rail 600ms 不乱跳、截图 `dock_grid_tab/dock_file_tab/dock_panel_tab.png`）；`SearchBoxProbe` 重写 **6/0**（坞内搜索框 (30,72,360,30)、经典不变，`searchbox_fixed.png`）。`build.bat` Build OK（GeGeWu.exe 10,915,840 字节）。
 
 ## 2026-12-21 09:25 玻璃坞精简：去掉 3 个功能面板，页签只留方格（常驻固定 + 其余可自定义标签 / 删除 / 编辑）
 - 用户反馈「屏幕时间、快捷控制、AI 与效率太乱了，可以去掉；除了桌面文件夹和桌面文件是固定的，其他都允许用户自定义标签和删除编辑」。
@@ -721,7 +721,7 @@ I18n 新增 `csNickRank`（中英文）。部署 `%LOCALAPPDATA%\GeGeWu\格格�
 - 自定义标签：`GridCfg.Label`（`grids.ini` 第 15 列；旧 14 列读成空字符串）。`GlassDock.ShortFor` 优先用 Label，空则默认（中文名称前 2 字 / 英文前 4 字母）；`LayeredGrid.EditLabelFromTab → ShowLabelDialog → CommitLabel`（最多 8 字、去掉 `|` 与换行、写回 `grids.ini`、`GlassDock.OnGridLabelChanged` 重建短名；常驻格调用不生效；留空/「恢复默认」清空 Label）。
 - 页签右键菜单（仅普通方格）：**编辑标签…**（粗体）/ 重命名方格 / ── / 页签上移 / 页签下移 / ── / 删除页签（隐藏方格，可从托盘「显示隐藏方格」恢复）/ 解散方格（文件移回桌面）。新 I18n 词条：`dockEditLabel` / `dockLabelTitle` / `dockLabelHint` / `dockLabelReset` / `dockLabelResident` / `dockRemoveTab`；删除面板词条（dockQuick/dockTime/dockAi/dockShortQuick…/dockMute…/dockAiHint 等）。
 - 其它：`AppData` 去掉 `DockMute/DockDnd/DockNight/DockDailyWallpaper/DockSpacePreview` 及读写行；启动处去掉 `SpacePreview.Sync()` / `DailyWallpaper.Apply()`；`ToggleShow` 去掉 `GlassDock.HideForm()`；zWatch 去掉 `ActiveIsPanel`；旧配置 `dockKey=p:*` 回退到第一个页签；`I18n` `dockKey` 注释同步。长标签在窄页签里自动改「图标上、文字下」并省略号。
-- 探针：`DockProbe` 重写 **87/0**（只有方格页签、常驻置顶、可编辑权限、自定义标签/持久化/旧配置兼容/重命名保留、上移下移写回 grids.ini、隐藏后 key 对齐、溢出滚动、面板类型已移除，快照 `dock_tabs_badge_hover.png`、`dock_tabs_label.png`、`dock_tabs_overflow.png`、`dock_ui_check.png`）；`DockGridViewProbe` 重写 **27/0**（真实 LayeredGrid：4 页签 文件/桌面/研发/运维、高 324、CommitLabel 真实路径与 `dock_grid_label.png`、常驻标签不可改、文件格 rail 不乱跳，快照 `dock_grid_tab.png`、`dock_grid_label.png`、`dock_file_tab.png`）；`SearchBoxProbe` **6/0**；`IslandProbe` 回归通过。已删除过时的面板快照（dock_panel_tab / dock_time_glass / dock_ai_glass / dock_screen_check）。`build.bat` Build OK（DesktopTidy.exe 10,895,360 字节，MD5 DEECE897…）。
+- 探针：`DockProbe` 重写 **87/0**（只有方格页签、常驻置顶、可编辑权限、自定义标签/持久化/旧配置兼容/重命名保留、上移下移写回 grids.ini、隐藏后 key 对齐、溢出滚动、面板类型已移除，快照 `dock_tabs_badge_hover.png`、`dock_tabs_label.png`、`dock_tabs_overflow.png`、`dock_ui_check.png`）；`DockGridViewProbe` 重写 **27/0**（真实 LayeredGrid：4 页签 文件/桌面/研发/运维、高 324、CommitLabel 真实路径与 `dock_grid_label.png`、常驻标签不可改、文件格 rail 不乱跳，快照 `dock_grid_tab.png`、`dock_grid_label.png`、`dock_file_tab.png`）；`SearchBoxProbe` **6/0**；`IslandProbe` 回归通过。已删除过时的面板快照（dock_panel_tab / dock_time_glass / dock_ai_glass / dock_screen_check）。`build.bat` Build OK（GeGeWu.exe 10,895,360 字节，MD5 DEECE897…）。
 
 `_layout_probe/DockProbe.cs + dockprobe.bat` **50/50 PASS**：默认开启、一次性迁移、settings 往返、页签清单与 Order、
 越界夹取、容器矩形、玻璃底/页签绘制与命中、三档面板绘制、开关点击分派、自然语言 7 组用例、
@@ -747,7 +747,7 @@ I18n 新增 `csNickRank`（中英文）。部署 `%LOCALAPPDATA%\GeGeWu\格格�
   - P1：收起态常驻栏 `PaintStrip`（状态点固定在左，天气 / 正在播放+均衡器 / 待办 N / 传书未读红标 / 下载 % / 时间，内容整体靠右；只显示有内容的项，宽度 `Max(168, 内容宽)`）；展开态 468×196 = 3 页（今日 / 音乐 / 工具），底部圆点 + ‹ › 箭头 + 滚轮（`IslandWheelFilter` 应用级 WM_MOUSEWHEEL，不抢焦点）翻页；右键菜单「页面」（今日固定，音乐/工具开关）「常驻栏」（5 项开关）。数据源：`CsWeather.Current`、`Music`（MusicPlayer 静态桥）、`Reminders.Items/TodayOpenCount`、`ChuanShu.TotalUnread`、`DmData.Tasks`、`ScreenTimeData`。
   - P2：四锚点 tc/tl/tr/bc（`Island.NearestAnchor` 拖动松手吸附，写 `islandAnchor`）；80/100/140% 缩放（`IslandScale`）；图钉按钮（展开态右上角）+ 右键开关（`islandPinned`）；被前台窗口压住时 `Island.CoveredByWindow`（WindowFromPoint 根窗口非桌面/任务栏/自身）+ `UpdateAvoidance` 收 160×6 细线，鼠标靠近细线或窗口让开恢复。新增设置行 `islandAnchor / islandScale / islandPinned / islandPages / islandStrip`（Load/Save 带校验）。
   - 探针：`IslandProbe` 重写为 61 项断言（默认值、收起尺寸、9 套配色、三页、页面开关、Music 桥变宽、图钉、四锚点、80/140% 缩放、细线避让、en 日期、配置持久化），**61 PASS / 0 FAIL**；产物 `island_palette_*.png`、`island_page_today/music_empty/music_playing/tools.png`、`island_strip_music.png`、`island_pinned_today.png`、`island_scale80/140*.png`、`island_thin.png`、`island_en_today.png`、`island_contact*.png`。
-- 回归：`build.bat` OK（DesktopTidy.exe 10,928,128 字节，MD5 1D7555B915A76471CB4FAF28EE3DB68A）；DockProbe 87/0、DockGridViewProbe 27/0、SearchBoxProbe 6/0。
+- 回归：`build.bat` OK（GeGeWu.exe 10,928,128 字节，MD5 1D7555B915A76471CB4FAF28EE3DB68A）；DockProbe 87/0、DockGridViewProbe 27/0、SearchBoxProbe 6/0。
 - 已安装版 `%LOCALAPPDATA%\GeGeWu\格格坞.exe` 已同步为同一 MD5。
 
 ## 2026-12-21 10:05 灵动岛圆角抗锯齿修复（分层窗 per-pixel alpha）
@@ -755,4 +755,4 @@ I18n 新增 `csNickRank`（中英文）。部署 `%LOCALAPPDATA%\GeGeWu\格格�
 - 根因：`IslandForm` 走普通窗体 + `HubForm.SetRoundRegion`（GDI Region 硬裁剪），圆角无过渡像素 → 台阶锯齿。
 - 改法（`Island.cs`）：窗体加 `WS_EX_LAYERED`，新增 `EnsureDib / Present / Snapshot / Render`：每帧画进 32bpp DIB（`CreateDIBSection`）再 `UpdateLayeredWindow`（ULW_ALPHA）整窗贴出；删掉 `ApplyRegion` 与 `SetRoundRegion` 调用，圆角/描边由 GDI+ 抗锯齿 + 每像素 alpha 决定；文字在分层窗上改用 `TextRenderingHint.AntiAlias`；透明区域点击自动穿透，点击/拖拽/悬停逻辑不变；DIB 缓存只在尺寸变化时重建，`Dispose` 时释放。
 - 探针（`IslandProbe`）：`Shot` 对 `IslandForm` 改走 `Snapshot()`（ULW 窗 PrintWindow 不可靠，Palette 截图现为带 alpha 的 PNG）；新增第 12 节 9 项断言（无 Region、四角 alpha=0、中心 alpha=255、展开圆角 59 / 胶囊圆角 41 个半透明过渡像素）→ **70 PASS / 0 FAIL**；`_layout_probe/island_corner_fix.png` 为放大前后对比图（`make_corner_fix.ps1` 生成）。
-- 回归：`build.bat` OK（DesktopTidy.exe 10,932,224 字节，MD5 FA5A8DE44B0E716741C31183AEE0B44F）；DockProbe 87/0、DockGridViewProbe 27/0、SearchBoxProbe 6/0；已安装版已同步同 MD5。
+- 回归：`build.bat` OK（GeGeWu.exe 10,932,224 字节，MD5 FA5A8DE44B0E716741C31183AEE0B44F）；DockProbe 87/0、DockGridViewProbe 27/0、SearchBoxProbe 6/0；已安装版已同步同 MD5。

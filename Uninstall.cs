@@ -8,7 +8,7 @@ using System.Text;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace DesktopTidyUninstall
+namespace GeGeWuUninstall
 {
     static class Un
     {
@@ -61,7 +61,6 @@ namespace DesktopTidyUninstall
         static bool IsAppShortcut(string nm)
         {
             return nm.Equals("格格坞.lnk", StringComparison.OrdinalIgnoreCase)
-                || nm.Equals("DesktopTidy.lnk", StringComparison.OrdinalIgnoreCase)
                 || nm.Equals("格格坞 桌面整理.lnk", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -88,8 +87,7 @@ namespace DesktopTidyUninstall
             {
                 string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 string[] roots = new string[] {
-                    Path.Combine(Path.Combine(local, "GeGeWu"), "data"),
-                    Path.Combine(Path.Combine(local, "DesktopTidy"), "data")
+                    Path.Combine(Path.Combine(local, "GeGeWu"), "data")
                 };
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 foreach (string root in roots)
@@ -134,8 +132,6 @@ namespace DesktopTidyUninstall
                 string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 string root = Path.Combine(Path.Combine(local, "GeGeWu"), "data");
                 string hf = Path.Combine(root, "hidden_folders.txt");
-                if (!File.Exists(hf))
-                    hf = Path.Combine(Path.Combine(Path.Combine(local, "DesktopTidy"), "data"), "hidden_folders.txt");
                 if (!File.Exists(hf)) return;
                 foreach (string line in File.ReadAllLines(hf, Encoding.UTF8))
                 {
@@ -176,7 +172,7 @@ namespace DesktopTidyUninstall
 
         public static void KillApp()
         {
-            foreach (string n in new string[] { "GeGeWu", "DesktopTidy", "格格坞", "TestGrid" })
+            foreach (string n in new string[] { "GeGeWu", "格格坞", "TestGrid" })
             {
                 foreach (Process p in Process.GetProcessesByName(n))
                 {
@@ -224,7 +220,6 @@ namespace DesktopTidyUninstall
             sb.Append("cd /d \"").Append(tempDir).Append("\" & ");
             sb.Append("ping -n 2 127.0.0.1 >nul & ");
             sb.Append("del /f /q \"").Append(Path.Combine(dir, "格格坞.exe")).Append("\" >nul 2>nul & ");
-            sb.Append("del /f /q \"").Append(Path.Combine(dir, "DesktopTidy.exe")).Append("\" >nul 2>nul & ");
             sb.Append("del /f /q \"").Append(Path.Combine(dir, "使用协议.txt")).Append("\" >nul 2>nul & ");
             if (!keepData)
             {

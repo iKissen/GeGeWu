@@ -11,7 +11,7 @@
 
 ## 它是什么
 
-格格坞（项目代号 DesktopTidy）想解决一个很朴素的问题：**桌面太乱、好工具太臃肿**。
+格格坞（项目代号 GeGeWu）想解决一个很朴素的问题：**桌面太乱、好工具太臃肿**。
 传统“桌面整理软件”要么捆绑弹窗，要么把数据传到云端；格格坞选择另一条路：
 
 - **轻**：一个 exe，零第三方 DLL，系统自带 .NET Framework 即可运行；
@@ -58,7 +58,7 @@
 build.bat
 ```
 
-脚本调用系统自带的 `csc.exe`（.NET Framework 3.5）依次输出 `DesktopTidy.exe`、`Uninstall.exe`、`Setup.exe`。
+脚本调用系统自带的 `csc.exe`（.NET Framework 3.5）依次输出 `GeGeWu.exe`、`Uninstall.exe`、`Setup.exe`。
 
 - 编译参数固定 `/target:winexe /codepage:65001`，缺 `codepage` 会导致中文字面量乱码；
 - 源码按 C# 5 语法编写（无字符串插值、无 `?.`），也无须安装 Visual Studio 或任何 SDK；

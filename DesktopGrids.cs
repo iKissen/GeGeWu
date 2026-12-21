@@ -1,4 +1,4 @@
-﻿// DesktopTidy 2.0 —— 桌面格子（透明格 + 拖放 + 搜索 + 安装卸载）
+﻿// GeGeWu 2.0 —— 桌面格子（透明格 + 拖放 + 搜索 + 安装卸载）
 // 纯 WinForms / .NET Framework 4.x，无第三方依赖
 using System;
 using System.Collections.Generic;
@@ -75,7 +75,7 @@ namespace DesktopGrids
 
     static class AppData
     {
-        public static string Root;          // %LOCALAPPDATA%\DesktopTidy
+        public static string Root;          // %LOCALAPPDATA%\GeGeWu
         public static string DataRoot;      // 数据（格子文件夹）
         public static string CfgFile;
         public static string SetFile;
@@ -251,12 +251,6 @@ namespace DesktopGrids
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             Root = Path.Combine(local, "GeGeWu");
-            string old = Path.Combine(local, "DesktopTidy");
-            string oldData = Path.Combine(old, "data");
-            if (!File.Exists(Path.Combine(Path.Combine(Root, "data"), "grids.ini")) && Directory.Exists(oldData))
-            {
-                try { CopyDir(oldData, Path.Combine(Root, "data")); } catch { }   // 老版本格子数据搬过来，不丢
-            }
             DataRoot = Path.Combine(Root, "data");
             CfgFile = Path.Combine(DataRoot, "grids.ini");
             SetFile = Path.Combine(DataRoot, "settings.ini");
@@ -4554,7 +4548,7 @@ namespace DesktopGrids
         // 固定任务栏应用标识，避免不同窗口被拆成多个图标
         public static void SetAppIdentity()
         {
-            try { SetCurrentProcessExplicitAppUserModelID("GeGeWu.DesktopTidy"); } catch { }
+            try { SetCurrentProcessExplicitAppUserModelID("GeGeWu"); } catch { }
         }
 
         public static Icon AppIcon()
@@ -10986,16 +10980,13 @@ namespace DesktopGrids
         // ---------------- 自启 ----------------
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunName = "GeGeWuAutoStart";
-        const string OldRunName = "DesktopTidyGrids";   // 旧版自启项名，迁移后清理
 
         public static bool IsAutoStart()
         {
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, false))
-                {
-                    return k != null && (k.GetValue(RunName) != null || k.GetValue(OldRunName) != null);
-                }
+                    return k != null && k.GetValue(RunName) != null;
             }
             catch { return false; }
         }
@@ -11007,15 +10998,8 @@ namespace DesktopGrids
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 {
                     if (k == null) return;
-                    // 迁移：旧名条目并入新名后删除旧名
-                    object old = k.GetValue(OldRunName);
-                    if (on)
-                    {
-                        if (old != null) k.SetValue(RunName, old);
-                        else k.SetValue(RunName, "\"" + Application.ExecutablePath + "\"");
-                    }
-                    k.DeleteValue(OldRunName, false);
-                    if (!on) k.DeleteValue(RunName, false);
+                    if (on) k.SetValue(RunName, "\"" + Application.ExecutablePath + "\"");
+                    else k.DeleteValue(RunName, false);
                 }
             }
             catch (Exception ex) { AppData.Log("自启设置失败：" + ex.Message); }
@@ -12158,13 +12142,13 @@ namespace DesktopGrids
             int snIdx = Array.IndexOf(args, "--send");                      // 命令行按 好友昵称/备注/uid 发送
             string snTo = (snIdx >= 0 && snIdx + 1 < args.Length) ? args[snIdx + 1] : "";
             string snPath = (snIdx >= 0 && snIdx + 2 < args.Length) ? args[snIdx + 2] : "";
-            const string EvName = "DesktopTidy_NewGrid_Event";
-            const string SetEvName = "DesktopTidy_ShowSettings_Event";
+            const string EvName = "GeGeWu_NewGrid_Event";
+            const string SetEvName = "GeGeWu_ShowSettings_Event";
             bool created = true;
             Mutex mtx = null;
             if (!multi)
             {
-                mtx = new Mutex(true, "DesktopTidyGrids_SingleInstance", out created);
+                mtx = new Mutex(true, "GeGeWu_SingleInstance", out created);
                 if (!created)
                 {
                     // 已有实例在运行：按需通知它新建方格 / 打开设置；普通唤起不做任何动作，然后退出

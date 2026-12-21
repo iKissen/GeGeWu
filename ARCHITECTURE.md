@@ -156,7 +156,7 @@ Logo.cs             品牌多尺寸图标
 skins/**            皮肤、头像精灵图、全身立绘（编译期内嵌）
 res/**              内置音频资源（编译期内嵌）
 browser-extension/  浏览器下载接管扩展
-build.bat           一键构建（DesktopTidy.exe / Uninstall.exe / Setup.exe）
+build.bat           一键构建（GeGeWu.exe / Uninstall.exe / Setup.exe）
 README.md           项目介绍与快速开始
 docs/DEVLOG.md      逐轮改动记录
 ARCHITECTURE.md     架构与基础规范（本文）

@@ -7870,8 +7870,8 @@ static class CsUi
         const string Verb = "GeGeWuSendCs";
         const string FileKey = @"Software\Classes\*\shell\" + Verb;
         const string DirKey = @"Software\Classes\Directory\shell\" + Verb;
-        public const string EventName = "DesktopTidy_CsSend_Event";
-        const string QMutex = "DesktopTidy_CsSend_QueueMutex";
+        public const string EventName = "GeGeWu_CsSend_Event";
+        const string QMutex = "GeGeWu_CsSend_QueueMutex";
 
         [DllImport("shell32.dll")]
         static extern void SHChangeNotify(int eventId, int flags, IntPtr item1, IntPtr item2);
