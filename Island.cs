@@ -144,7 +144,7 @@ static class Island
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
 }
 
-// 滚轮 / Tab：展开态且鼠标在岛内时生效（应用级消息过滤 + 低级键盘钩子，不抢其他窗口的 Tab）
+// 滚轮 / Tab / 方向键：展开态且鼠标在岛内时生效（应用级消息过滤 + 低级键盘钩子，不抢其他窗口的 Tab 与方向键）
 class IslandWheelFilter : IMessageFilter, IDisposable
 {
     delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
@@ -185,13 +185,19 @@ class IslandWheelFilter : IMessageFilter, IDisposable
             if (nCode >= 0 && (wParam == (IntPtr)0x0100 || wParam == (IntPtr)0x0104))   // WM_KEYDOWN / WM_SYSKEYDOWN
             {
                 int vk = Marshal.ReadInt32(lParam);
-                if (vk == 0x09)   // VK_TAB
+                bool isTab = vk == 0x09;                                  // VK_TAB
+                bool isArrow = vk == 0x25 || vk == 0x26 || vk == 0x27 || vk == 0x28;   // 左 / 上 / 右 / 下
+                if (isTab || isArrow)
                 {
                     IslandForm f = Island.Form;
                     if (f != null && !f.IsDisposed && f.Visible && f.Expanded && f.Bounds.Contains(Cursor.Position))
                     {
-                        bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0;
-                        if (f.HandleTabKey(shift)) return (IntPtr)1;
+                        if (isTab)
+                        {
+                            bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0;
+                            if (f.HandleTabKey(shift)) return (IntPtr)1;
+                        }
+                        else if (f.HandleArrowKey(vk)) return (IntPtr)1;
                     }
                 }
             }
@@ -1370,6 +1376,14 @@ class IslandForm : HubForm
         int pc = PageCount();
         if (pc <= 1) return false;
         return GoPage(PageIndex() + (shift ? -1 : 1));
+    }
+
+    // 方向键整页翻：左/上与上一页一致，右/下与下一页一致，同样首尾循环，只在方格页多页时生效
+    public bool HandleArrowKey(int vk)
+    {
+        if (vk == 0x25 || vk == 0x26) return HandleTabKey(true);   // ← / ↑：上一页
+        if (vk == 0x27 || vk == 0x28) return HandleTabKey(false);  // → / ↓：下一页
+        return false;
     }
 
     // 滚轮统一入口：鼠标在左侧竖栏内翻页（隐式）；天气页切时段；其余横向滚动图标列
