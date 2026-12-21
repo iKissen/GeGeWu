@@ -286,10 +286,15 @@ static class IslandPalette
 // 待办 / 传书读原生计数；微信 / 钉钉 / 飞书 / QQ 低频(约 5s)读窗口标题里的未读数字 (3) / (12)，读不到不显示，不装钩子不读内容
 static class IslandMsgs
 {
-    public class Src { public string Key; public int Count; public bool Hot; public string Label; }
+    public class Src { public string Key; public int Count; public bool Hot; public string Label; public bool Newest; }
 
     public static readonly string[] Order = { "todo", "wechat", "ding", "feishu", "qq", "chuanshu" };
     static readonly Dictionary<string, int> outside = new Dictionary<string, int>();
+    static readonly Dictionary<string, int> knownCounts = new Dictionary<string, int>();
+    static readonly Dictionary<string, long> changeSeq = new Dictionary<string, long>();
+    static long seqCounter;
+    static string newestKey = "";
+    public static string NewestKeyForProbe { get { return newestKey; } }
     static DateTime lastPoll = DateTime.MinValue;
     static readonly Regex UnreadRe = new Regex(@"[\(（\[]\s*(\d+)\s*[\)）\]]", RegexOptions.Compiled);
 
@@ -435,8 +440,66 @@ static class IslandMsgs
             }
             if (s.Count > 0) l.Add(s);
         }
+        ApplyTracking(l);
         return l;
     }
+
+    // 记录各来源未读数变化顺序：数量增加的来源成为「最新消息」，用于图标闪烁
+    static void ApplyTracking(List<Src> l)
+    {
+        foreach (string k in Order)
+        {
+            bool present = false;
+            foreach (Src s in l) if (s.Key == k) { present = true; break; }
+            if (!present) knownCounts[k] = 0;
+        }
+        foreach (Src s in l)
+        {
+            int old; bool had = knownCounts.TryGetValue(s.Key, out old);
+            if (!had || s.Count > old) changeSeq[s.Key] = ++seqCounter;
+            knownCounts[s.Key] = s.Count;
+        }
+        long best = -1; newestKey = "";
+        foreach (Src s in l)
+        {
+            long q;
+            if (changeSeq.TryGetValue(s.Key, out q) && q > best) { best = q; newestKey = s.Key; }
+        }
+        foreach (Src s in l) s.Newest = (s.Key == newestKey);
+    }
+
+    public static void ResetTrackForProbe() { knownCounts.Clear(); changeSeq.Clear(); seqCounter = 0; newestKey = ""; }
+    public static List<Src> TrackForProbe(Dictionary<string, int> counts)
+    {
+        List<Src> l = new List<Src>();
+        foreach (string k in Order)
+        {
+            int v;
+            if (counts != null && counts.TryGetValue(k, out v) && v > 0)
+            {
+                Src s = new Src(); s.Key = k; s.Count = v; s.Label = I18n.T("islandSrc_" + k);
+                l.Add(s);
+            }
+        }
+        ApplyTracking(l);
+        return l;
+    }
+
+    public static Src NewestSrc(List<Src> l)
+    {
+        if (l == null || l.Count == 0) return null;
+        foreach (Src s in l) if (s.Newest) return s;
+        return l[0];
+    }
+
+    public static int TotalCount(List<Src> l)
+    {
+        int n = 0;
+        if (l != null) foreach (Src s in l) if (s.Count > 0) n += s.Count;
+        return n;
+    }
+
+    public static string CountText(int n) { return n > 99 ? "99+" : n.ToString(); }
 
     public static string Summary()
     {
@@ -976,6 +1039,7 @@ class IslandForm : HubForm
     DateTime itemsAt = DateTime.MinValue;
     int rowsCur = 1, scrollCols = 0, railPage = 0, msgTick = 0;
     string modulePage = "grid";       // grid / music / todo / weather
+    bool msgCenterOpen;               // 方格页上叠加统一消息中心（点击消息入口进入）
     string weatherTab = "hour";       // hour / day
     int weatherHourOffset = 0;
     string hoverTagKey = "";
@@ -1011,6 +1075,19 @@ class IslandForm : HubForm
 
     public bool Expanded { get { return expanded; } }
     public bool IsThin { get { return thin; } }
+    public bool MsgCenterOpenForProbe { get { return msgCenterOpen; } }
+    public void SetMsgTickForProbe(int v) { msgTick = v; }
+    public bool HasHitForProbe(string kind)
+    {
+        foreach (HitItem h in hits) if (h.Kind == kind) return true;
+        return false;
+    }
+    public bool TriggerHitKindForProbe(string kind)
+    {
+        foreach (HitItem h in hits)
+            if (h.Kind == kind && h.Act != null) { h.Act(); Invalidate(); return true; }
+        return false;
+    }
     public string ActiveTagKey { get { return AppData.IslandActiveTag; } }
 
     // 探针用：当前竖栏模块顺序（| 为分组线）、当前页可见项、页码与槽位（物理像素，客户区坐标）
@@ -1456,6 +1533,13 @@ class IslandForm : HubForm
         return b;
     }
 
+    // 探针用：在指定 msgTick（闪烁相位）下同步渲染，避免定时器跨拍干扰
+    public Bitmap SnapshotAtTickForProbe(int tick)
+    {
+        msgTick = tick;
+        return Snapshot();
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
@@ -1509,7 +1593,7 @@ class IslandForm : HubForm
         if (expanded == on) return;
         expanded = on;
         if (on) { thin = false; RefreshTags(true); LoadItems(true); try { CsWeather.Start(null); } catch { } }
-        else { modulePage = "grid"; weatherTab = "hour"; weatherHourOffset = 0; hoverTagKey = ""; }
+        else { modulePage = "grid"; msgCenterOpen = false; weatherTab = "hour"; weatherHourOffset = 0; hoverTagKey = ""; }
         UpdateTargets();
         if (!animTimer.Enabled) animTimer.Start();
         Invalidate();
@@ -1519,6 +1603,7 @@ class IslandForm : HubForm
     public void ShowModulePage(string key)
     {
         if (!expanded) { expanded = true; thin = false; RefreshTags(true); LoadItems(true); UpdateTargets(); }
+        msgCenterOpen = false;
         modulePage = (key == "music" || key == "todo" || key == "weather") ? key : "grid";
         if (modulePage == "music") { try { Music.EnsureEngine(); } catch { } }
         if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; try { CsWeather.Start(null); } catch { } }
@@ -2244,29 +2329,28 @@ void ShowItemMenu(HitItem h)
             }
             return;
         }
-        int total2 = ms.Count, max = 2;
-        int off = 0;
-        if (total2 > max && !hoverPill) off = (msgTick / 3) % total2;
-        List<IslandMsgs.Src> shown = new List<IslandMsgs.Src>();
-        for (int i = 0; i < Math.Min(max, total2); i++) shown.Add(ms[(off + i) % total2]);
-        int more = total2 > max ? total2 - max : 0;
-        int ic = S(20), gap2 = S(8);
-        Font fm = more > 0 ? F(10.5f, FontStyle.Bold) : null;
-        float moreW = more > 0 ? MW(g, "+" + more, fm) : 0f;
-        float totalW = shown.Count * ic + (shown.Count - 1) * gap2 + (more > 0 ? gap2 + moreW : 0);
-        float x2 = rx + (rw - totalW) / 2f;
-        foreach (IslandMsgs.Src s in shown)
+        // 统一消息入口：最新消息来源图标 + 未读总数；图标 1Hz 呼吸闪烁；点击展开并进入消息中心
+        IslandMsgs.Src newest = IslandMsgs.NewestSrc(ms);
+        int total2 = IslandMsgs.TotalCount(ms);
+        string totalTxt = IslandMsgs.CountText(total2);
+        bool pulse = (msgTick % 2 == 0);
+        using (Font fm = F(12.5f, FontStyle.Bold))
         {
+            float ic = S(20), gap2 = S(5);
+            float tw = MW(g, totalTxt, fm);
+            float totalW = ic + gap2 + tw;
+            float x2 = rx + (rw - totalW) / 2f;
             RectangleF ir = new RectangleF(x2, cy - ic / 2f, ic, ic);
-            DrawMsgIcon(g, s.Key, ir);
-            DrawBadge(g, ir, s.Count, AppData.IslandBadgeMode, pal.Accent, pal.OnAccent, pal.Bg1, false, s.Hot, pal.Accent);
-            x2 += ic + gap2;
+            if (newest != null && pulse)
+            {
+                RectangleF gr = RectangleF.Inflate(ir, Sf(2.4f), Sf(2.4f));
+                using (GraphicsPath gp = HubForm.RoundedPath(Rectangle.Round(gr), Math.Max(3, (int)Math.Round(gr.Width * 0.32f))))
+                using (Pen pen = new Pen(Color.FromArgb(220, pal.Accent), Math.Max(1f, Sf(1.4f)))) g.DrawPath(pen, gp);
+            }
+            if (newest != null) DrawMsgIcon(g, newest.Key, ir);
+            Txt(g, totalTxt, fm, pulse ? pal.Accent : pal.Text, x2 + ic + gap2, cy - fm.GetHeight() / 2f + S(0.5f));
         }
-        if (more > 0)
-        {
-            Txt(g, "+" + more, fm, pal.Sub, x2, cy - fm.GetHeight() / 2f + S(0.5f));
-            fm.Dispose();
-        }
+        AddHit(new Rectangle((int)Math.Floor(rx), r.Y, (int)Math.Ceiling(rw), r.Height), "msgentry", delegate { OpenMsgCenter(); });
     }
 
     void PaintThin(Graphics g, Rectangle r, IslandPalette.Spec pal)
@@ -2398,55 +2482,168 @@ void ShowItemMenu(HitItem h)
         }
     }
 
-    int MeasureMTags(Graphics g, List<IslandMsgs.Src> ms, int max)
+    int MsgEntryW = 82;
+    int MeasureMsgEntry(Graphics g, List<IslandMsgs.Src> ms, int max)
     {
-        if (ms == null || ms.Count == 0) return 0;
-        int n = Math.Min(max, ms.Count), more = ms.Count - n;
-        int w = n * S(34) + (n - 1) * S(4);
-        if (more > 0)
-        {
-            using (Font fm = F(11f, FontStyle.Bold))
-                w += S(6) + (int)Math.Ceiling(MW(g, "+" + more, fm));
-        }
-        return w;
+        return ms != null && ms.Count > 0 ? S(MsgEntryW) : 0;
     }
 
-    // 标签行右侧消息小标签：18px 图标 + 角标，最多 3 个 +N（有消息时优先于天气/时间）
-    void DrawMTags(Graphics g, List<IslandMsgs.Src> ms, int max, int right, int top, IslandPalette.Spec pal)
+    // 右上角统一消息入口：最新来源图标 + 未读总数；图标随 msgTick 1Hz 闪烁；点击打开统一消息中心
+    void DrawMsgEntry(Graphics g, List<IslandMsgs.Src> ms, int right, int top, IslandPalette.Spec pal)
     {
         if (ms == null || ms.Count == 0) return;
-        int totalW = MeasureMTags(g, ms, max);
-        int x = right - totalW;
-        int n = Math.Min(max, ms.Count), more = ms.Count - n;
-        int cw = S(34), ch = S(26);
-        int cy = top + S(2);
-        for (int i = 0; i < n; i++)
+        int w = S(MsgEntryW), h = S(26);
+        Rectangle cr = new Rectangle(right - w, top + S(2), w, h);
+        bool pulse = (msgTick % 2 == 0);
+        using (GraphicsPath gp = HubForm.RoundedPath(cr, h / 2))
+        {
+            using (SolidBrush b = new SolidBrush(pal.Tile)) g.FillPath(b, gp);
+            Color bd = pulse ? Color.FromArgb(150, pal.Accent) : (IsLightColor(pal.Bg1) ? Color.FromArgb(26, pal.Text) : Color.FromArgb(26, 255, 255, 255));
+            using (Pen pen = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(pen, gp);
+        }
+        IslandMsgs.Src newest = IslandMsgs.NewestSrc(ms);
+        string txt = IslandMsgs.CountText(IslandMsgs.TotalCount(ms));
+        using (Font ft = F(12f, FontStyle.Bold))
+        {
+            float isz = S(18), gap = S(5);
+            float tw = MW(g, txt, ft);
+            float totalW = isz + gap + tw;
+            float sx = cr.X + (cr.Width - totalW) / 2f;
+            RectangleF ir = new RectangleF(sx, cr.Y + (cr.Height - isz) / 2f, isz, isz);
+            if (newest != null && pulse)
+            {
+                RectangleF gr = RectangleF.Inflate(ir, Sf(2f), Sf(2f));
+                using (GraphicsPath hp = HubForm.RoundedPath(Rectangle.Round(gr), Math.Max(3, (int)Math.Round(gr.Width * 0.32f))))
+                using (Pen pen = new Pen(Color.FromArgb(210, pal.Accent), Math.Max(1f, Sf(1.3f)))) g.DrawPath(pen, hp);
+            }
+            if (newest != null) DrawMsgIcon(g, newest.Key, ir);
+            Txt(g, txt, ft, pulse ? pal.Accent : pal.Text, sx + isz + gap, cr.Y + (cr.Height - ft.GetHeight()) / 2f + S(0.5f));
+        }
+        AddHit(cr, "msgentry", delegate { msgCenterOpen = true; Invalidate(); });
+    }
+
+    // 统一消息中心（方格页子视图）：每个来源一张卡片，显示图标/未读数；最新消息来源的图标闪烁并带「最新」标记
+    void PaintMsgCenterPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
+    {
+        List<IslandMsgs.Src> ms = IslandMsgs.Active();
+        int total = IslandMsgs.TotalCount(ms);
+        Point mp;
+        try { mp = PointToClient(Cursor.Position); } catch { mp = new Point(-1, -1); }
+        int cy = top + S(11);
+        using (Font ft = F(13f, FontStyle.Bold))
+        {
+            string title = I18n.T("islandMsgCenter");
+            float tw = MW(g, title, ft);
+            Txt(g, title, ft, pal.Text, left + S(2), cy - ft.GetHeight() / 2f + S(0.5f));
+            if (ms.Count > 0)
+            {
+                using (Font fs = F(10.5f, FontStyle.Regular))
+                {
+                    string sub = I18n.F("islandMsgCenterSubFmt", ms.Count, total);
+                    Txt(g, sub, fs, pal.Sub, left + S(2) + tw + S(8), cy - fs.GetHeight() / 2f + S(1f));
+                }
+            }
+        }
+        bool light = IsLightColor(pal.Bg1);
+        using (Font fp = F(10f, FontStyle.Regular))
+        {
+            string bt = I18n.T("islandMsgBack");
+            float bw = MW(g, bt, fp);
+            int w = (int)Math.Ceiling(bw) + S(20), h = S(21);
+            Rectangle br = new Rectangle(right - w, cy - h / 2, w, h);
+            using (GraphicsPath gp = HubForm.RoundedPath(br, h / 2))
+            {
+                using (SolidBrush b = new SolidBrush(light ? Color.FromArgb(16, pal.Text) : Color.FromArgb(15, 255, 255, 255))) g.FillPath(b, gp);
+                using (Pen pen = new Pen(light ? Color.FromArgb(24, pal.Text) : Color.FromArgb(22, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(pen, gp);
+            }
+            Txt(g, bt, fp, pal.Sub, br.X + (br.Width - bw) / 2f, br.Y + (br.Height - fp.GetHeight()) / 2f + S(0.5f));
+            AddHit(Rectangle.Inflate(br, S(3), S(3)), "msgback", delegate { msgCenterOpen = false; Invalidate(); });
+        }
+
+        int bodyTop = top + S(34), bodyBottom = r.Bottom - S(15);
+        if (ms.Count == 0)
+        {
+            using (Font fe = F(11.5f, FontStyle.Regular))
+            {
+                string es = I18n.T("islandMsgEmpty");
+                float ew = MW(g, es, fe);
+                Txt(g, es, fe, pal.Sub, left + (right - left - ew) / 2f, (bodyTop + bodyBottom) / 2f - fe.GetHeight() / 2f);
+            }
+            return;
+        }
+        IslandMsgs.Src newest = IslandMsgs.NewestSrc(ms);
+        bool pulse = (msgTick % 2 == 0);
+        int cols = 3, gapX = S(9), gapY = S(8), cardH = S(62);
+        int cardW = Math.Max(1, (right - left - (cols - 1) * gapX) / cols);
+        int rows = Math.Min(2, (ms.Count + cols - 1) / cols);
+        int blockH = rows * cardH + (rows - 1) * gapY;
+        int startY = bodyTop + Math.Max(0, (bodyBottom - bodyTop - blockH) / 2);
+        Color cardBg = pal.Tile;
+        Color cardBd = light ? Color.FromArgb(22, pal.Text) : Color.FromArgb(22, 255, 255, 255);
+
+        for (int i = 0; i < ms.Count && i < cols * 2; i++)
         {
             IslandMsgs.Src s = ms[i];
-            Rectangle cr = new Rectangle(x, cy, cw, ch);
-            using (GraphicsPath gp = HubForm.RoundedPath(cr, ch / 2))
-            using (SolidBrush b = new SolidBrush(pal.Tile)) g.FillPath(b, gp);
-            if (s.Hot)
+            int cx = left + (i % cols) * (cardW + gapX);
+            int cyy = startY + (i / cols) * (cardH + gapY);
+            Rectangle cr = new Rectangle(cx, cyy, cardW, cardH);
+            bool isNew = (s == newest);
+            bool hov = cr.Contains(mp);
+            using (GraphicsPath gp = HubForm.RoundedPath(cr, S(12)))
             {
-                Rectangle hr = Rectangle.Inflate(cr, -1, -1);
-                using (GraphicsPath hp = HubForm.RoundedPath(hr, hr.Height / 2))
-                using (Pen hpen = new Pen(pal.Accent, Math.Max(1f, Sf(1.5f)))) g.DrawPath(hpen, hp);
+                using (SolidBrush b = new SolidBrush(hov ? pal.TileH : cardBg)) g.FillPath(b, gp);
+                if (isNew)
+                {
+                    int ba = pulse ? 230 : 90;
+                    using (Pen pen = new Pen(Color.FromArgb(ba, pal.Accent), Math.Max(1f, Sf(1.6f)))) g.DrawPath(pen, gp);
+                }
+                else
+                {
+                    using (Pen pen = new Pen(cardBd, Math.Max(1f, Sf(1f)))) g.DrawPath(pen, gp);
+                }
             }
-            int isz = S(18);
-            RectangleF ir = new RectangleF(cr.X + (cw - isz) / 2f, cr.Y + (ch - isz) / 2f, isz, isz);
+
+            int ib = S(36), ix = cr.X + S(10), iy = cr.Y + (cr.Height - ib) / 2;
+            if (isNew)
+            {
+                Rectangle hr = Rectangle.Inflate(new Rectangle(ix, iy, ib, ib), S(2), S(2));
+                int ha = pulse ? 230 : 36;
+                using (GraphicsPath hp = HubForm.RoundedPath(hr, S(14)))
+                using (Pen pen = new Pen(Color.FromArgb(ha, pal.Accent), Math.Max(1f, Sf(2f)))) g.DrawPath(pen, hp);
+            }
+            int isz = isNew ? (pulse ? S(34) : S(28)) : S(32);
+            RectangleF ir = new RectangleF(ix + (ib - isz) / 2f, iy + (ib - isz) / 2f, isz, isz);
             DrawMsgIcon(g, s.Key, ir);
-            DrawBadge(g, ir, s.Count, AppData.IslandBadgeMode, pal.Accent, pal.OnAccent, pal.Tile, true, s.Hot, pal.Accent);
-            string mk = s.Key;
-            AddHit(cr, "msg", delegate { IslandMsgs.Activate(mk); });
-            x += cw + S(4);
-        }
-        if (more > 0)
-        {
-            using (Font fm = F(11f, FontStyle.Bold))
+
+            int tx = ix + ib + S(9);
+            using (Font fn = F(12f, FontStyle.Bold))
+                Txt(g, s.Label, fn, pal.Text, tx, cr.Y + S(10));
+            using (Font fc = F(10f, FontStyle.Regular))
             {
-                string str = "+" + more;
-                Txt(g, str, fm, pal.Sub, x + S(3), top + S(15) - fm.GetHeight() / 2f + S(0.5f));
+                string ct = I18n.F("islandMsgUnreadFmt", s.Count);
+                Txt(g, ct, fc, isNew ? pal.Accent : pal.Sub, tx, cr.Y + S(32));
             }
+            if (isNew)
+            {
+                using (Font fb = F(9f, FontStyle.Bold))
+                {
+                    string nt = I18n.T("islandMsgNewest");
+                    float ntw = MW(g, nt, fb);
+                    int bw = (int)Math.Ceiling(ntw) + S(12), bh = S(16);
+                    Rectangle nr = new Rectangle(cr.Right - bw - S(8), cr.Y + S(8), bw, bh);
+                    int ba = pulse ? 230 : 110;
+                    using (GraphicsPath np = HubForm.RoundedPath(nr, bh / 2))
+                    using (SolidBrush nb = new SolidBrush(Color.FromArgb(ba, pal.Accent))) g.FillPath(nb, np);
+                    Txt(g, nt, fb, pal.OnAccent, nr.X + (nr.Width - ntw) / 2f, nr.Y + (nr.Height - fb.GetHeight()) / 2f + S(0.5f));
+                }
+            }
+            string mk = s.Key;
+            AddHit(cr, "msgrow", delegate
+            {
+                msgCenterOpen = false;
+                Invalidate();
+                try { IslandMsgs.Activate(mk); } catch { }
+            });
         }
     }
 
@@ -2651,7 +2848,7 @@ void ShowItemMenu(HitItem h)
         bool two = rowsCur >= 2;
 
         List<IslandMsgs.Src> ms = IslandMsgs.Active();
-        int msgW = ms.Count > 0 ? MeasureMTags(g, ms, 3) : S(112);
+        int msgW = ms.Count > 0 ? MeasureMsgEntry(g, ms, 3) : S(112);
         int infoRight = sw.X - S(10);
         if (ms.Count == 0) infoRight = sw.X - S(8);
         int infoLeft = infoRight - msgW;
@@ -2717,7 +2914,7 @@ void ShowItemMenu(HitItem h)
         }
 
         // 右侧：消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
-        if (ms.Count > 0) DrawMTags(g, ms, 3, infoRight, top, pal);
+        if (ms.Count > 0) DrawMsgEntry(g, ms, infoRight, top, pal);
         else DrawWeatherTime(g, infoRight, top, pal);
         DrawRowsSwitch(g, sw, two, pal);
 
@@ -2835,6 +3032,14 @@ void ShowItemMenu(HitItem h)
         return it;
     }
 
+    void OpenMsgCenter()
+    {
+        modulePage = "grid";
+        msgCenterOpen = true;
+        if (!expanded) SetExpanded(true);
+        else Invalidate();
+    }
+
     void OpenModule(string key)
     {
         try
@@ -2842,7 +3047,7 @@ void ShowItemMenu(HitItem h)
             if (key == "grid" || key == "music" || key == "todo" || key == "weather")
             {
                 string next = (key != "grid" && modulePage == key) ? "grid" : key;
-                if (next == "grid") { modulePage = "grid"; }
+                if (next == "grid") { modulePage = "grid"; msgCenterOpen = false; }
                 else ShowModulePage(next);
                 Invalidate();
                 return;
@@ -4019,6 +4224,7 @@ void ShowItemMenu(HitItem h)
         if (modulePage == "music") PaintMusicPage(g, r, pal, left, right, top);
         else if (modulePage == "todo") PaintTodoPage(g, r, pal, left, right, top);
         else if (modulePage == "weather") PaintWeatherPage(g, r, pal, left, right, top);
+        else if (msgCenterOpen) PaintMsgCenterPage(g, r, pal, left, right, top);
         else PaintGridPage(g, r, pal, left, right, top, mp);
 
         if (hoverRail != null && !sliderDrag && (modulePage != "grid" || string.IsNullOrEmpty(hoverTagKey))) DrawRailTip(g, r, hoverRail, pal);
