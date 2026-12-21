@@ -736,42 +736,10 @@ static class IslandGrids
         catch { }
     }
 
-    // 简单输入框：返回 null = 取消
+    // 简单输入框（无标题栏圆角卡片）：返回 null = 取消
     public static string PromptText(string title, string initial, string hint)
     {
-        using (Form d = new Form())
-        {
-            try { d.Icon = Ui.AppIcon(); } catch { }
-            d.Text = title;
-            d.FormBorderStyle = FormBorderStyle.FixedDialog;
-            d.StartPosition = FormStartPosition.CenterScreen;
-            d.MaximizeBox = false; d.MinimizeBox = false;
-            d.ShowInTaskbar = false;
-            d.ClientSize = new Size(Dpi.S(320), Dpi.S(140));
-            d.BackColor = Theme.WindowBg;
-            d.ForeColor = Theme.Text;
-            d.Font = new Font("Microsoft YaHei", 9f);
-            TextBox box = new TextBox();
-            box.Text = initial ?? "";
-            box.MaxLength = 12;
-            box.BackColor = Theme.FieldBg; box.ForeColor = Theme.Text;
-            box.BorderStyle = BorderStyle.FixedSingle;
-            box.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(288), Dpi.S(28));
-            box.SelectAll();
-            Label lb = new Label();
-            lb.Text = hint ?? "";
-            lb.ForeColor = Theme.Hint;
-            lb.BackColor = Color.Transparent;
-            lb.SetBounds(Dpi.S(16), Dpi.S(48), Dpi.S(288), Dpi.S(20));
-            Button cancel = Ui.ModernButton(I18n.T("cancel"), false); cancel.SetBounds(Dpi.S(16), Dpi.S(92), Dpi.S(96), Dpi.S(32));
-            Button ok = Ui.ModernButton(I18n.T("ok"), true); ok.SetBounds(Dpi.S(208), Dpi.S(92), Dpi.S(96), Dpi.S(32));
-            ok.Click += delegate { d.DialogResult = DialogResult.OK; d.Close(); };
-            cancel.Click += delegate { d.DialogResult = DialogResult.Cancel; d.Close(); };
-            box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { d.DialogResult = DialogResult.OK; d.Close(); } };
-            d.Controls.Add(box); d.Controls.Add(lb); d.Controls.Add(ok); d.Controls.Add(cancel);
-            d.ShowDialog();
-            return d.DialogResult == DialogResult.OK ? box.Text.Trim() : null;
-        }
+        return CardForm.Prompt(title, hint, initial, 12);
     }
 
     // 启动时按 order.txt 把桌面上的成员收进方格目录（原 LayeredGrid.CollectFromDesktop 的无窗口版）
@@ -1033,7 +1001,6 @@ class IslandForm : HubForm
             hoverPill = true;
             if (!expanded) { thin = false; SetExpanded(true); }
         };
-        MouseLeave += delegate { hoverPill = false; if (!pinned) collapseTimer.Start(); };
         MouseDown += OnMouseDownEv;
         MouseMove += OnMouseMoveEv;
         MouseUp += OnMouseUpEv;

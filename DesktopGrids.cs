@@ -4692,11 +4692,12 @@ namespace DesktopGrids
             btn.Padding = new Padding(8, 0, 8, 0);
             if (primary)
             {
+                // 与自绘外壳同色系：暖橙底 + 深棕字（浅色主题白字），悬停/按下不再跑偏成蓝色
                 btn.BackColor = Theme.Accent;
-                btn.ForeColor = Color.White;
+                btn.ForeColor = Theme.Light ? Color.White : Color.FromArgb(36, 25, 5);
                 btn.FlatAppearance.BorderSize = 0;
-                btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(56, 166, 255);
-                btn.FlatAppearance.MouseDownBackColor = Color.FromArgb(10, 130, 220);
+                btn.FlatAppearance.MouseOverBackColor = Theme.Light ? Color.FromArgb(214, 162, 52) : Color.FromArgb(236, 194, 100);
+                btn.FlatAppearance.MouseDownBackColor = Theme.Light ? Color.FromArgb(176, 128, 30) : Color.FromArgb(196, 152, 62);
             }
             else
             {

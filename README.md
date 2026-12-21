@@ -80,8 +80,8 @@ WeatherWidget.cs     天气数据
 WidgetStyle.cs       节气挂件风格
 Island.cs            灵动岛：双色胶囊 + 消息角标、展开标签网格（1/2 排 + 滑条）、8 套配色、锚点/缩放/避让
 DayDetail.cs         前台使用时长（屏幕时间）统计
-Chrome.cs            浏览器探测与扩展引导
-MsgBox.cs            统一弹窗样式
+Chrome.cs            窗口外壳 v2：无系统边框 + 40px 自绘标题栏 + 八向缩放 + 圆角 + CardForm 卡片弹窗
+MsgBox.cs            统一消息框（走 CardForm 无标题栏圆角卡片，危险操作主按钮变红）
 Logo.cs              品牌标识（白鸽衔橄榄枝）多尺寸图标
 QrCode.cs            内置二维码生成
 Setup.cs             安装程序（安装路径、开机自启、协议勾选、静默安装 /S）

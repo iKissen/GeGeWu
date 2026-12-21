@@ -50,6 +50,8 @@ Windows 桌面效率套件，四大模块 + 便签：
 ### 2.4 关键 UI 基础件
 - DPI：`Dpi.S()` 全量换算，配置存 96 DPI 逻辑坐标。
 - 主题/皮肤：`Theme`（窗口/控件）+ `FQ`（传书）+ `ChatSkin`（聊天皮肤）；禁止在业务代码里硬编码颜色。
+- 窗口外壳：`Chrome.Install()` 自动接管普通窗体——去掉系统标题栏/边框，改用 40px 自绘标题栏（徽标+标题+34×28 三键）、圆角 14、八向缩放（边 6 / 角 10）、Win11 DWM 圆角与随主题 1px 细边；固定尺寸窗体只留关闭键。
+- 卡片弹窗：`MsgBox` 与输入框统一走 `CardForm`（无标题栏圆角卡片，主按钮暖橙、危险操作红色、主按钮在右）。
 - 弹窗统一：`Ui.ApplyDialogStyle()` / `Ui.ApplyDialogBg()`；按钮统一 `Ui.ModernButton()`；标题栏图标统一 `CsUi.HideTitleIcon()` 或 `Ui.AppIcon()`。
 - 文案：`I18n.T(key)` / `I18n.F(key,args)`，键集中在 `DesktopGrids.cs` 的 `I18n.Rows`（键, 简体中文, English）。
 - 形状：`BubblePanel.RoundRect()` 圆角；卡片圆角/描边/阴影按皮肤 token 取。
