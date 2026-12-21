@@ -126,7 +126,7 @@ namespace DesktopGrids
         public static bool MusicEnabled = true;                 // 格格音乐开关
         public static int MusicVolume = 70;                     // 播放器音量 0..100
         public static bool EventsEnabled = true;                // 待办提醒开关
-        public static bool WeatherEnabled = true;               // 桌面天气卡开关
+        public static bool WeatherEnabled = true;               // 格格天气开关
         public static bool IntranetMode = false;                // 网络模式：false 外网模式 / true 内网模式（停用天气、外部消息提醒、检查更新）
         public static bool RailNotes = false;                   // 传书侧栏钉选：便签
         public static bool RailSearch = false;                  // 传书侧栏钉选：搜索
@@ -5955,7 +5955,7 @@ namespace DesktopGrids
             { "musicCannotPlay","无法播放（格式不支持或文件损坏）", "Cannot play (unsupported or damaged)" },
             { "eventTitle",     "待办提醒", "To-do reminders" },
             { "weatherTitle",   "天气", "Weather" },
-            { "weatherEnabled", "启用桌面天气卡", "Enable desktop weather card" },
+            { "weatherEnabled", "启用格格天气", "Enable GeGe Weather" },
             { "eventEnabled",   "启用待办提醒", "Enable to-do reminders" },
             { "eventAdd",       "新增", "Add" },
             { "eventEdit",      "编辑", "Edit" },
