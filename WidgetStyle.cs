@@ -1,0 +1,376 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Windows.Forms;
+using DesktopGrids;
+
+// 小组件调色板：每个窗口可用不同皮肤（日历默认朱砂红、音乐默认浅紫）
+class WidgetPalette
+{
+    public string Skin = "cloud";
+    public Color Bg1, Bg2, Text, Hint, Accent, ListBg, ListText, Highlight;
+    public bool Night, ImageMode;
+}
+
+static class WidgetTheme
+{
+    static readonly Dictionary<string, WidgetPalette> cache = new Dictionary<string, WidgetPalette>();
+
+    public static WidgetPalette Get(string skin)
+    {
+        if (string.IsNullOrEmpty(skin)) skin = "cloud";
+        WidgetPalette p;
+        if (cache.TryGetValue(skin, out p)) return p;
+        p = new WidgetPalette();
+        p.Skin = skin;
+        switch (skin)
+        {
+            case "vermilion":
+                p.Bg1 = Color.FromArgb(178, 58, 46); p.Bg2 = Color.FromArgb(108, 28, 22);
+                p.Text = Color.FromArgb(252, 244, 232); p.Hint = Color.FromArgb(233, 202, 184);
+                p.Accent = Color.FromArgb(201, 162, 39); p.ListBg = Color.FromArgb(250, 243, 232);
+                p.ListText = Color.FromArgb(58, 28, 24);
+                p.Highlight = Color.FromArgb(214, 116, 42);
+                p.Night = true; break;
+            case "lilac":
+                p.Bg1 = Color.FromArgb(240, 232, 250); p.Bg2 = Color.FromArgb(210, 194, 238);
+                p.Text = Color.FromArgb(44, 34, 62); p.Hint = Color.FromArgb(108, 92, 132);
+                p.Accent = Color.FromArgb(122, 90, 194); p.ListBg = Color.FromArgb(247, 243, 255);
+                p.ListText = Color.FromArgb(44, 34, 62);
+                p.Highlight = Color.FromArgb(122, 90, 194);
+                p.Night = false; break;
+            case "memorial":
+                p.Bg1 = Color.FromArgb(74, 74, 74); p.Bg2 = Color.FromArgb(26, 26, 26);
+                p.Text = Color.FromArgb(240, 240, 240); p.Hint = Color.FromArgb(190, 190, 190);
+                p.Accent = Color.FromArgb(168, 168, 168); p.ListBg = Color.FromArgb(236, 236, 236);
+                p.ListText = Color.FromArgb(28, 28, 28);
+                p.Highlight = Color.FromArgb(120, 120, 120);
+                p.Night = true; break;
+            case "night":
+                p.Bg1 = Color.FromArgb(30, 36, 48); p.Bg2 = Color.FromArgb(42, 50, 66);
+                p.Text = Color.FromArgb(236, 242, 250); p.Hint = Color.FromArgb(154, 167, 184);
+                p.Accent = Color.FromArgb(111, 168, 220); p.ListBg = Color.FromArgb(40, 46, 58);
+                p.ListText = Color.FromArgb(236, 242, 250);
+                p.Highlight = Color.FromArgb(96, 150, 210);
+                p.Night = true; break;
+            case "sand":
+                p.Bg1 = Color.FromArgb(251, 246, 236); p.Bg2 = Color.FromArgb(235, 220, 196);
+                p.Text = Color.FromArgb(62, 48, 38); p.Hint = Color.FromArgb(128, 108, 88);
+                p.Accent = Color.FromArgb(176, 114, 58); p.ListBg = Color.FromArgb(252, 247, 238);
+                p.ListText = Color.FromArgb(62, 48, 38);
+                p.Highlight = Color.FromArgb(176, 110, 54);
+                p.Night = false; break;
+            case "blue":
+                p.Bg1 = Color.FromArgb(224, 238, 250); p.Bg2 = Color.FromArgb(176, 205, 232);
+                p.Text = Color.FromArgb(28, 44, 62); p.Hint = Color.FromArgb(92, 112, 134);
+                p.Accent = Color.FromArgb(47, 111, 176); p.ListBg = Color.FromArgb(240, 247, 253);
+                p.ListText = Color.FromArgb(28, 44, 62);
+                p.Highlight = Color.FromArgb(47, 111, 176);
+                p.Night = false; break;
+            case "image":
+                p.Bg1 = Color.FromArgb(246, 248, 251); p.Bg2 = Color.FromArgb(226, 232, 240);
+                p.Text = Color.FromArgb(28, 34, 44); p.Hint = Color.FromArgb(96, 108, 124);
+                p.Accent = Color.FromArgb(62, 124, 177);
+                p.ImageMode = !string.IsNullOrEmpty(AppData.WidgetBg) && File.Exists(AppData.WidgetBg);
+                p.ListBg = Color.FromArgb(246, 248, 251);
+                p.ListText = Color.FromArgb(30, 36, 44);
+                p.Highlight = Color.FromArgb(62, 124, 177);
+                try
+                {
+                    using (Bitmap b = new Bitmap(AppData.WidgetBg))
+                    {
+                        long sum = 0; int n = 0;
+                        for (int x = 0; x < b.Width; x += Math.Max(1, b.Width / 16))
+                            for (int y = 0; y < b.Height; y += Math.Max(1, b.Height / 16))
+                            { Color c = b.GetPixel(x, y); sum += (c.R * 299 + c.G * 587 + c.B * 114) / 1000; n++; }
+                        if (n > 0 && sum / n > 145) { p.Text = Color.FromArgb(24, 30, 40); p.Hint = Color.FromArgb(80, 92, 108); p.Night = false; }
+                        else { p.Text = Color.FromArgb(244, 248, 252); p.Hint = Color.FromArgb(196, 208, 222); p.Night = true; }
+                    }
+                }
+                catch { }
+                break;
+            default: // cloud
+                p.Bg1 = Color.FromArgb(204, 222, 240); p.Bg2 = Color.FromArgb(148, 176, 205);
+                p.Text = Color.FromArgb(22, 32, 44); p.Hint = Color.FromArgb(80, 98, 118);
+                p.Accent = Color.FromArgb(40, 98, 158); p.ListBg = Color.FromArgb(240, 246, 252);
+                p.ListText = Color.FromArgb(22, 32, 44);
+                p.Highlight = Color.FromArgb(40, 98, 158);
+                p.Night = false; break;
+        }
+        cache[skin] = p;
+        return p;
+    }
+
+    public static void Apply(Form f, WidgetPalette p)
+    {
+        f.BackColor = p.Bg1;
+        f.ForeColor = p.Text;
+        f.Tag = p;
+        Chrome.SetBarColor(f, p.Bg1);
+        try
+        {
+            System.Reflection.PropertyInfo dp = typeof(Control).GetProperty("DoubleBuffered",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            if (dp != null) dp.SetValue(f, true, null);
+        }
+        catch { }
+        f.Paint += delegate(object s, PaintEventArgs e)
+        {
+            WidgetPalette cur = f.Tag as WidgetPalette;
+            if (cur == null) cur = p;
+            PaintBackdrop(e.Graphics, f.ClientRectangle, cur);
+        };
+        f.Resize += delegate { f.Invalidate(); };
+    }
+
+    public static void PaintBackdrop(Graphics g, Rectangle r, WidgetPalette p)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (p.ImageMode)
+        {
+            try
+            {
+                using (Image img = Image.FromFile(AppData.WidgetBg))
+                {
+                    float sc = Math.Max((float)r.Width / img.Width, (float)r.Height / img.Height);
+                    int w = (int)(img.Width * sc) + 1, h = (int)(img.Height * sc) + 1;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(img, r.X + (r.Width - w) / 2, r.Y + (r.Height - h) / 2, w, h);
+                }
+                using (SolidBrush veil = new SolidBrush(Color.FromArgb(p.Night ? 150 : 120, p.Bg1)))
+                    g.FillRectangle(veil, r);
+            }
+            catch
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(r, p.Bg1, p.Bg2, 90f)) g.FillRectangle(bg, r);
+            }
+        }
+        else
+        {
+            using (LinearGradientBrush bg = new LinearGradientBrush(r, p.Bg1, p.Bg2, 90f)) g.FillRectangle(bg, r);
+        }
+        if (!AppData.WidgetGlass) return;
+        using (SolidBrush b1 = new SolidBrush(Color.FromArgb(p.Night ? 22 : 34, 255, 255, 255)))
+            g.FillEllipse(b1, r.X - Dpi.S(60), r.Y - Dpi.S(90), Dpi.S(280), Dpi.S(280));
+        using (SolidBrush b2 = new SolidBrush(Color.FromArgb(20, p.Accent)))
+            g.FillEllipse(b2, r.Right - Dpi.S(220), r.Bottom - Dpi.S(180), Dpi.S(300), Dpi.S(300));
+        using (LinearGradientBrush sheen = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width, Math.Max(2, r.Height / 2)),
+            Color.FromArgb(p.Night ? 22 : 28, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+            g.FillRectangle(sheen, r.X, r.Y, r.Width, r.Height / 2);
+        using (SolidBrush shade = new SolidBrush(Color.FromArgb(p.Night ? 34 : 16, 0, 0, 0)))
+            g.FillRectangle(shade, r.X, r.Bottom - Dpi.S(42), r.Width, Dpi.S(42));
+    }
+
+    public static Color CardFill(WidgetPalette p) { return p.Night ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(196, 255, 255, 255); }
+    public static Color CardLine(WidgetPalette p) { return p.Night ? Color.FromArgb(60, 255, 255, 255) : Color.FromArgb(236, 255, 255, 255); }
+
+    public static void Card(Graphics g, Rectangle r, int radius, WidgetPalette p)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (GraphicsPath path = Round(r, radius))
+        {
+            using (SolidBrush b = new SolidBrush(CardFill(p))) g.FillPath(b, path);
+            using (Pen pen = new Pen(CardLine(p), 1f)) g.DrawPath(pen, path);
+        }
+        Rectangle hi = new Rectangle(r.X + 1, r.Y + 1, r.Width - 2, Math.Max(2, r.Height / 3));
+        using (GraphicsPath hp = Round(hi, Math.Max(2, radius - 2)))
+        using (LinearGradientBrush hb = new LinearGradientBrush(hi, Color.FromArgb(p.Night ? 24 : 90, 255, 255, 255),
+            Color.FromArgb(0, 255, 255, 255), 90f))
+            g.FillPath(hb, hp);
+    }
+
+    public static GraphicsPath Round(Rectangle r, int radius)
+    {
+        GraphicsPath p = new GraphicsPath();
+        int d = Math.Max(2, radius * 2);
+        if (d > r.Width) d = r.Width;
+        if (d > r.Height) d = r.Height;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    public static void RefreshOpen()
+    {
+        cache.Clear();
+        foreach (Form f in Application.OpenForms)
+        {
+            if (f == null || f.IsDisposed) continue;
+            if (f is MusicForm) { ((MusicForm)f).ReloadSkin(); }
+            else if (f is ReminderForm) { ((ReminderForm)f).ReloadSkin(); }
+        }
+    }
+}
+
+// 拟物玻璃按钮：渐变、内高光、外阴影、按下位移
+class GlassButton : Control, IButtonControl
+{
+    public bool Primary;
+    public bool Pill;
+    public int Radius = 10;
+    public WidgetPalette Palette = WidgetTheme.Get("cloud");
+    public Color TextColor = Color.Empty;
+    public Color PrimaryColor = Color.Empty;
+    bool hover, down;
+    DialogResult dlgResult;
+
+    public DialogResult DialogResult { get { return dlgResult; } set { dlgResult = value; } }
+    public void NotifyDefault(bool value) { }
+    public void PerformClick() { OnClick(EventArgs.Empty); }
+
+    public GlassButton(string text, bool primary)
+    {
+        Text = text;
+        Primary = primary;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+            | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Font = new Font("Microsoft YaHei", 9f);
+        Cursor = Cursors.Hand;
+        Size = new Size(72, 30);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { down = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button == MouseButtons.Left && down)
+        {
+            down = false; Invalidate();
+            if (ClientRectangle.Contains(e.Location)) OnClick(EventArgs.Empty);
+        }
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        WidgetPalette p = Palette ?? WidgetTheme.Get("cloud");
+        Rectangle r = new Rectangle(0, down ? 1 : 0, Width - 1, Height - 1);
+        int radius = Pill ? r.Height / 2 : Radius;
+
+        // 外发光阴影
+        using (GraphicsPath sp = WidgetTheme.Round(new Rectangle(1, r.Y + 2, r.Width, r.Height), radius))
+        using (SolidBrush sb = new SolidBrush(Color.FromArgb(38, 24, 32, 44)))
+            g.FillPath(sb, sp);
+
+        Color txt = Primary ? Color.White : (TextColor.IsEmpty ? p.Text : TextColor);
+        using (GraphicsPath path = WidgetTheme.Round(r, radius))
+        {
+            // 玻璃主体：半透明底 + 色调染色
+            int alpha = Primary ? 210 : (p.Night ? 40 : 120);
+            if (hover) alpha = Math.Min(255, alpha + 30);
+            if (down) alpha = Math.Max(24, alpha - 30);
+            Color glass = Primary ? Color.FromArgb(alpha, PrimaryColor.IsEmpty ? p.Accent : PrimaryColor) : Color.FromArgb(alpha, 255, 255, 255);
+            using (SolidBrush b = new SolidBrush(glass)) g.FillPath(b, path);
+            if (!Primary)
+            {
+                using (LinearGradientBrush tb = new LinearGradientBrush(r, Color.FromArgb(0, p.Accent), Color.FromArgb(34, p.Accent), 90f))
+                    g.FillPath(tb, path);
+            }
+
+            // 顶部柔光
+            Rectangle top = new Rectangle(r.X + 1, r.Y + 1, r.Width - 2, Math.Max(2, r.Height / 2));
+            using (GraphicsPath tp = WidgetTheme.Round(top, Math.Max(2, radius - 2)))
+            using (LinearGradientBrush hb = new LinearGradientBrush(top,
+                Color.FromArgb(Primary ? 120 : 130, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                g.FillPath(hb, tp);
+
+            // 底部内阴影，做出厚度
+            Rectangle bot = new Rectangle(r.X + 2, r.Bottom - Math.Max(4, r.Height / 3), r.Width - 4, Math.Max(3, r.Height / 3));
+            using (GraphicsPath bp = WidgetTheme.Round(bot, Math.Max(2, radius - 3)))
+            using (LinearGradientBrush db = new LinearGradientBrush(bot,
+                Color.FromArgb(0, 0, 0, 0), Color.FromArgb(Primary ? 46 : 26, 20, 30, 44), 90f))
+                g.FillPath(db, bp);
+
+            // 细边：亮边 + 外侧定义线
+            using (Pen pen = new Pen(Primary ? Color.FromArgb(150, 255, 255, 255)
+                : (p.Night ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(205, 255, 255, 255)))) g.DrawPath(pen, path);
+            using (Pen outer = new Pen(Primary ? Color.FromArgb(90, Darken(PrimaryColor.IsEmpty ? p.Accent : PrimaryColor, 0.35f))
+                : Color.FromArgb(p.Night ? 60 : 46, 40, 58, 76))) g.DrawPath(outer, path);
+        }
+        TextRenderer.DrawText(g, Text, Font, r, txt,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+    }
+
+    static Color Lighten(Color c, float k) { return Color.FromArgb(c.A, (int)(c.R + (255 - c.R) * k), (int)(c.G + (255 - c.G) * k), (int)(c.B + (255 - c.B) * k)); }
+    static Color Darken(Color c, float k) { return Color.FromArgb(c.A, (int)(c.R * (1 - k)), (int)(c.G * (1 - k)), (int)(c.B * (1 - k))); }
+}
+
+// 玻璃滑杆
+class GlassSlider : Control
+{
+    public WidgetPalette Palette = WidgetTheme.Get("cloud");
+    int min, max = 100, val;
+    bool drag;
+    public event EventHandler ValueChanged;
+
+    public GlassSlider()
+    {
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+            | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
+        Height = 22;
+    }
+
+    public int Minimum { get { return min; } set { min = value; Invalidate(); } }
+    public int Maximum { get { return max; } set { max = Math.Max(min + 1, value); Invalidate(); } }
+    public int Value
+    {
+        get { return val; }
+        set
+        {
+            int v = Math.Max(min, Math.Min(max, value));
+            if (v == val) return;
+            val = v; Invalidate();
+            if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+        }
+    }
+
+    int KnobX { get { return Dpi.S(8) + (Width - Dpi.S(16)) * (val - min) / Math.Max(1, max - min); } }
+
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { drag = true; SetFromX(e.X); } base.OnMouseDown(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (drag) SetFromX(e.X); base.OnMouseMove(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { drag = false; base.OnMouseUp(e); }
+
+    void SetFromX(int x)
+    {
+        int span = Math.Max(1, Width - Dpi.S(16));
+        Value = min + (int)((long)(x - Dpi.S(8)) * (max - min) / span);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        WidgetPalette p = Palette ?? WidgetTheme.Get("cloud");
+        int cy = Height / 2, h = Dpi.S(6);
+        Rectangle track = new Rectangle(Dpi.S(8), cy - h / 2, Math.Max(4, Width - Dpi.S(16)), h);
+        using (GraphicsPath path = WidgetTheme.Round(track, h / 2))
+        using (SolidBrush b = new SolidBrush(p.Night ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(120, 40, 60, 80)))
+            g.FillPath(b, path);
+        int kw = Math.Max(2, KnobX - track.X);
+        Rectangle fill = new Rectangle(track.X, track.Y, kw, track.Height);
+        if (fill.Width > 2)
+            using (GraphicsPath path = WidgetTheme.Round(fill, h / 2))
+            using (LinearGradientBrush b = new LinearGradientBrush(fill, Lighten(p.Accent, 0.25f), p.Accent, 90f))
+                g.FillPath(b, path);
+        int kr = Dpi.S(14);
+        Rectangle knob = new Rectangle(KnobX - kr / 2, cy - kr / 2, kr, kr);
+        using (GraphicsPath path = WidgetTheme.Round(knob, kr / 2))
+        {
+            using (LinearGradientBrush b = new LinearGradientBrush(knob, Color.White, Color.FromArgb(226, 232, 240), 90f))
+                g.FillPath(b, path);
+            using (Pen pen = new Pen(Color.FromArgb(90, 120, 140))) g.DrawPath(pen, path);
+        }
+    }
+
+    static Color Lighten(Color c, float k) { return Color.FromArgb(c.A, (int)(c.R + (255 - c.R) * k), (int)(c.G + (255 - c.G) * k), (int)(c.B - (c.B) * 0 + (255 - c.B) * k)); }
+}

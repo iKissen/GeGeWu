@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>格格极磁 · 下载接管</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 340px; font: 13px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif; color: #1f2430; background: #f5f7fb; }
+  .head { padding: 14px 16px 10px; background: linear-gradient(135deg, #2f7de1, #1b5bb5); color: #fff; }
+  .head h1 { margin: 0; font-size: 15px; font-weight: 700; }
+  .head p { margin: 3px 0 0; font-size: 11.5px; opacity: .88; }
+  .body { padding: 12px 16px 14px; }
+  .state { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 10px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa4b2; }
+  .dot.on { background: #2fb36b; }
+  .dot.off { background: #d9534f; }
+  label.field { display: block; font-size: 12px; color: #4a5466; margin: 10px 0 4px; }
+  input[type=text] { width: 100%; padding: 8px 10px; border: 1px solid #cfd6e2; border-radius: 7px; font-size: 13px; letter-spacing: 1px; outline: none; background: #fff; }
+  input[type=text]:focus { border-color: #2f7de1; box-shadow: 0 0 0 2px rgba(47,125,225,.15); }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  button { flex: 1; padding: 8px 10px; border: 0; border-radius: 7px; font-size: 13px; cursor: pointer; }
+  button.primary { background: #2f7de1; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #256ac6; }
+  button.ghost { background: #e6ebf4; color: #33405a; }
+  button.ghost:hover { background: #d9e1ee; }
+  .consent { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; padding: 9px 10px; background: #fff; border: 1px solid #dde3ee; border-radius: 8px; }
+  .consent input { margin-top: 2px; }
+  .consent span { font-size: 12px; color: #33405a; }
+  .hint { margin-top: 10px; font-size: 11px; color: #7a8498; line-height: 1.55; }
+  .msg { margin-top: 8px; font-size: 12px; min-height: 16px; }
+  .msg.ok { color: #218a53; }
+  .msg.bad { color: #c7423c; }
+  a { color: #2f7de1; }
+  .sniff { margin-top: 14px; border-top: 1px solid #e3e8f0; padding-top: 10px; }
+  .sniffHead { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #4a5466; font-weight: 600; }
+  .linkbtn { flex: none; background: none; color: #2f7de1; font-size: 11.5px; padding: 0; }
+  .sniffList { margin-top: 6px; max-height: 190px; overflow-y: auto; }
+  .sniffEmpty { font-size: 11px; color: #8a94a6; line-height: 1.5; }
+  .sniffItem { padding: 7px 8px; margin-bottom: 6px; background: #fff; border: 1px solid #dde3ee; border-radius: 7px; }
+  .sniffName { font-size: 12px; color: #263043; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sniffMeta { font-size: 10.5px; color: #8a94a6; margin: 2px 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sniffSend { display: inline-block; padding: 4px 10px; background: #7b5cff; color: #fff; border-radius: 5px; font-size: 11px; cursor: pointer; }
+  .sniffSend:hover { background: #6848e8; }
+  .tag { display: inline-block; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: #efeaff; color: #6848e8; margin-right: 5px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>格格极磁 · 下载接管</h1>
+    <p>把浏览器下载转给格格极磁 · 默认关闭，需你同意</p>
+  </div>
+  <div class="body">
+    <div class="state"><span id="dot" class="dot"></span><span id="stateText">正在检查本地服务…</span></div>
+
+    <label class="field" for="code">配对码（在「偏好设置 → 格格极磁」里复制）</label>
+    <input id="code" type="text" maxlength="16" placeholder="例如 7F3A9C21" autocomplete="off" spellcheck="false">
+
+    <div class="consent">
+      <input id="agree" type="checkbox">
+      <span>我同意由格格极磁接管浏览器默认下载。<br>未勾选时不会拦截任何下载。</span>
+    </div>
+
+    <div class="row">
+      <button id="save" class="primary">保存并启用</button>
+      <button id="off" class="ghost">暂停接管</button>
+    </div>
+    <div id="msg" class="msg"></div>
+
+    <div class="sniff" id="sniffBox">
+      <div class="sniffHead"><span>嗅探到的视频 <span id="sniffCount">(0)</span></span><button id="sniffClear" class="linkbtn">清空</button></div>
+      <div id="sniffList" class="sniffList"><div class="sniffEmpty">浏览网页时会自动识别 m3u8 / 视频直链，只记录不下载。</div></div>
+    </div>
+
+    <div class="hint">
+      仅在本地 127.0.0.1 通信；发送到格格极磁的任务可在其面板里查看、暂停与续传。<br>
+      同时需要在「偏好设置 → 格格极磁」勾选「同意由格格极磁接管浏览器默认下载」。
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,19604 @@
+// DesktopTidy 2.0 —— 桌面格子（透明格 + 拖放 + 搜索 + 安装卸载）
+// 纯 WinForms / .NET Framework 4.x，无第三方依赖
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace DesktopGrids
+{
+    // ---------------------------------------------------------------- DPI
+    static class Dpi
+    {
+        public static float F = 1f;
+
+        [DllImport("user32.dll")]
+        static extern uint GetDpiForSystem();
+
+        [DllImport("user32.dll")]
+        static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("gdi32.dll")]
+        static extern int GetDeviceCaps(IntPtr hdc, int index);
+
+        public static void Init()
+        {
+            int dpi = 0;
+            try { dpi = (int)GetDpiForSystem(); }
+            catch { dpi = 0; }
+            if (dpi <= 0)
+            {
+                try
+                {
+                    IntPtr dc = GetDC(IntPtr.Zero);
+                    dpi = GetDeviceCaps(dc, 88);   // LOGPIXELSX
+                }
+                catch { dpi = 96; }
+            }
+            if (dpi <= 0) dpi = 96;
+            F = dpi / 96f;
+            if (F < 0.5f || F > 4f) F = 1f;
+        }
+
+        public static int S(int v) { return (int)Math.Round(v * F); }
+        public static int U(int physical) { return (int)Math.Round(physical / F); }
+    }
+
+    // ---------------------------------------------------------------- 配置
+    class GridCfg
+    {
+        public string Id;
+        public string Name;
+        public int X, Y, W, H;
+        public bool Collapsed;
+        public bool Locked;
+        public string Kind = "normal";   // normal / folder / file
+        public string Mode = "grid";     // grid=方格（已管理） / folder=普通文件夹（未管理）
+        public string BgImage = "";      // 背景图文件名（位于格子文件夹），空=无
+        public string BgFill = "stretch"; // tile 平铺 | stretch 拉伸
+        public string BgKey = "";       // 内置背景键（生肖/国风），空=无；与 BgImage 二选一
+        public bool Enabled = true;     // P0-4 方格启用开关（禁用=配置保留但不在桌面显示）
+        public int Order = 0;           // P2-10 布局排序序号
+        public string Label = "";       // 玻璃坞页签自定义标签（空=默认取名称前 2 字；常驻格不用）
+    }
+
+    static class AppData
+    {
+        public static string Root;          // %LOCALAPPDATA%\DesktopTidy
+        public static string DataRoot;      // 数据（格子文件夹）
+        public static string CfgFile;
+        public static string SetFile;
+        public static string LogFile;
+        public static List<GridCfg> Grids = new List<GridCfg>();
+        public static bool Hidden;
+        public static int Transparency = 95;  // 格子透明度（%），默认 95：越大越透
+        public static string ThemeName = "auto";   // auto / dark / light
+        public static string Lang = "zh";          // zh 简体中文 / en English
+        public static bool GuideSeen = false;       // 是否已看过使用指引
+        // 边框与皮肤
+        public static string BorderStyle = "solid"; // solid / dash / pattern
+        public static int BorderWidth = 2;          // 1..10 px
+        public static string BorderColor = "auto";   // auto | red orange yellow green cyan blue purple | #RRGGBB
+        public static string GridTitleColor = "orange"; // 方格标题颜色：red orange yellow green cyan blue purple black white，默认 orange
+        public static string Skin = "none";         // none | image | custom
+        public static string SkinKey = "rat";       // 内置图：12生肖 rat..pig 或国风 gf1..gf4
+        public static string CustomSkin = "";       // 自定义皮肤图片路径（压缩后的内置副本）
+        public static string CustomFill = "tile";   // tile 平铺 | stretch 拉伸
+        public static string Animal = "rat";        // 兼容旧版：12生肖键
+        public static string DialogBg = "";          // 全局弹窗背景图（压缩副本，所有弹窗共用）
+        public static bool ShowWallWidget = true;     // 桌面右上角壁纸挂件是否显示
+        public static int WidgetX = -1;              // 挂件位置，-1 表示默认右上角
+        public static int WidgetY = -1;
+        public static string WidgetIcon = "";        // 挂件图标：空=默认 logo，否则为节气键
+        public static int SnapMs = 30;               // 挂件回弹复位时长（毫秒，10..100），默认 0.03 秒
+        public static string SearchView = "list";   // 文件搜索视图：list 列表 | icon 图标
+        public static string WidgetStyle = "guofeng"; // 挂件节气图标风格：guofeng 国风 | cartoon 卡通 | guoman 国漫 | film 影视 | game 游戏3D
+        public static bool RemindActivity = true;     // 挂件·活动提醒（起身活动）开关
+        public static int RemindActivityMin = 60;     // 活动提醒间隔（分钟，1..480）
+        public static bool RemindWater = true;        // 挂件·喝水提醒开关
+        public static int RemindWaterMin = 30;        // 喝水提醒间隔（分钟，1..480）
+        public static bool DesktopShortcut = false;   // 是否在桌面创建快捷方式（默认不勾选）
+
+        // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强（低占用：均为事件驱动或按需读取）=====
+        public static string AppVersion = "1.0.0 Beta";              // 本地版本号（关于页 / 检查更新比对）
+        public static string UpdateUrl = "";                    // 更新源：纯文本三行（版本号|更新日志|下载地址），空=未配置
+        public static bool RememberWindowPos = true;            // 窗口位置/尺寸记忆开关
+        public static int ChatWinX = -1, ChatWinY = -1, ChatWinW = -1, ChatWinH = -1; // 聊天窗上次位置
+        public static int CardRadius = 12;                      // 经典材质卡片圆角（px，4..28）
+        public static bool CardShadow = true;                   // 卡片阴影
+        // 液态玻璃材质（甲·渐进改版）：只叠加材质层，不改分层窗口与拖放逻辑、不替换任何皮肤图
+        public static bool Glass = true;                        // 默认开启；关掉即回到经典半透明方格
+        public static int GlassRadius = 20;                     // 玻璃圆角（px，8..28）；预览 30px 再收小一点
+        // 参考 Atrium Desktop 的三档材质与智能反色：0=清晰 Clear，1=磨砂 Frosted（默认），2=加深 Tinted
+        public static int GlassMaterial = 1;
+        public static bool GlassAutoText = true;                // 浅壁纸自动改用深色标题/文件名（智能反色）
+        public static bool GlassSnap = false;                   // 拖动结束后吸附到 30px 网格（默认关，不改变现有布局）
+        // 统一玻璃容器（借鉴 PixelPerch）：一整块玻璃 + 顶部页签带（只有方格页签，不内置功能面板）
+        public static bool GlassDock = true;                 // 默认开：灵动岛改造要一启动就能看到
+        public static bool DockV2Seen = false;               // 一次性迁移标记：老配置首次升级时自动打开玻璃坞
+        public static int DockActive = 0;                    // 当前激活页签（下标，兼容旧配置）
+        public static string DockActiveKey = "";             // 当前激活页签的稳定 key（"g:"+方格名）：重命名 / 排序 / 隐藏后仍能停在原页签
+        public static bool GridTitleAlways = false;             // 始终显示方格标题（默认关：标题悬停才显示）
+        public static bool GridUniformSize = false;             // 统一尺寸模式（默认关）
+        public static int GridUniformW = 220;                   // 统一尺寸宽（逻辑像素）
+        public static int GridUniformH = 260;                   // 统一尺寸高（逻辑像素）
+        public static bool ShowClock = true;                    // 时间/农历组件开关
+        public static bool ShowWeather = true;                  // 天气组件开关
+        public static bool MusicEnabled = true;                 // 音乐播放器（本地）开关
+        public static int MusicVolume = 70;                     // 播放器音量 0..100
+        public static bool EventsEnabled = true;                // 待办提醒开关
+        public static bool WeatherEnabled = true;               // 桌面天气卡开关
+        public static bool RailNotes = false;                   // 传书侧栏钉选：便签
+        public static bool RailSearch = false;                  // 传书侧栏钉选：搜索
+        public static bool FirstRunWidgets = false;             // 首装是否已自动显示右栏组件（仅一次）
+        public static string WidgetSkin = "vermilion";          // 日历组件外观：vermilion/lilac/cloud/blue/sand/night/image
+        public static string MusicSkin = "lilac";               // 音乐组件外观，默认浅紫
+        public static string WidgetBg = "";                     // 组件自定义背景图
+        public static bool WidgetGlass = true;                  // 组件液态玻璃底
+        public static double CalSplit = 0.56;                   // 待办挂历：右侧详情/待办高度比例
+        public static bool SelfHeal = true;                     // 心跳自愈（低频巡检，异常时重建窗口）
+        public static string HotkeyNew = "Ctrl+Alt+N";          // 新建方格热键（可自定义）
+        public static string HotkeySearch = "Ctrl+Alt+S";       // 格格搜索热键（可自定义）
+        public static string Rules = "";                        // 条件联动规则：条件=值>动作;…
+        public static bool GridOrderSaved = false;              // 方格是否已按自定义顺序排列
+        public static bool GridRightAligned = true;             // 方格启动时靠屏幕右侧排列
+        public static bool DeskIconAutoAlign = true;            // 桌面图标自动对齐并避开方格（默认开）
+        public static bool GridSlimMigrated = false;            // 方格瘦身（去背景图/边框/标题色）一次性迁移标记
+
+        // ===== 格格传书（内网通信）=====
+        public static bool CsEnabled = true;            // 偏好总开关，安装默认启用
+        public static bool DmEnabled = true;            // 格格极磁模块开关，默认开启
+        public static bool BoxEnabled = true;           // 格格宝盒模块开关，默认开启
+        public static string CsNick = "";               // 昵称（空则用默认）
+        public static string CsStatus = "online";      // online / away / busy / offline
+        public static bool CsAutoAway = false;          // 当前「离开」是否由空闲自动切换（手动设置的离开为 false）
+        public static string CsSign = "";               // 个性签名（最多 150 字，可换行）
+        public static string CsIP = "";                 // 手动绑定 IP，空=自动取本机 IPv4
+        public static string CsAvatar = "";             // 自定义头像路径（空=内置默认）
+        public static string CsAvatarKey = "default";   // 内置头像键
+        public static string CsAvatarGender = "male";   // 默认动画形象：male 男士 / female 女士
+        public static string CsFigure = "";             // 自定义个人形象图片（与头像分开，独立设置）
+        public static bool CsFigureSet = false;         // 是否明确设置过个人形象（未设置时男女轮播）
+        public static string CsCloseAction = "";        // 关闭传书主窗："" 每次询问 / tray 到托盘 / exit 退出应用
+        public static bool CsAutoReceive = true;       // 自动接收文件
+        public static string CsSavePath = "";           // 文件保存目录，空=程序目录\接收文件
+        public static string CsArchive = "none";        // 接收文件归档：none / sender / date / both（发送人\日期）
+        public static string CsSkin = "default";       // 内置皮肤键（经典 / 五行 / 纯色 / custom 自选）
+        public static string CsSkinCustom = "";        // 自选纯色皮肤的基准色（"r,g,b"）
+        public static string CsEmotePack = "default";   // 表情包包键
+        public static bool CsNotify = true;            // 收到消息桌面通知
+        public static bool CsSound = false;            // 消息提示音
+        public static string CsSoundKey = "chime";     // 提示音：chime / drop / pop
+        public static bool CsAvatarFlash = true;       // 收到消息头像闪动
+        public static bool CsShakeFx = true;           // 抖一动窗口动效
+        public static bool CsGroupAutoInvite = true;   // 新建群自动邀请在线好友
+        public static bool CsReadReceipt = false;      // 允许好友查看消息已读状态（默认关闭，保护隐私）
+        // —— 借鉴内网通、按传书特点新增 ——
+        public static string CsArriveMode = "flash";   // 消息到达（会话窗未开时）：popup 自动弹出 | flash 任务栏闪烁 | silent 仅计未读
+        public static string CsGroupSound = "mention"; // 群消息提示音：mention 仅@我 | all 每条都响 | off 关闭
+        public static string CsFilePolicy = "";        // 接收文件："" 沿用旧 CsAutoReceive | auto 免确认 | confirm 需确认 | refuse 拒收
+        public static bool CsAutoRefresh = true;       // 定时自动重扫在线好友
+        public static int CsRefreshMin = 5;            // 自动重扫间隔（分钟）
+        public static string CsHotkeyToggle = "Ctrl+Alt+I"; // 传书主窗显隐全局热键
+        public static bool CsOnboarded = false;      // 新手引导是否已完成/跳过（仅首次打开传书弹一次）
+        public static bool IslandEnabled = true;     // 灵动岛：顶部可折叠小工具枢纽（默认开，托盘可关）
+        public static string IslandPalette = "smoked"; // 强调色：smoked(烟熏·金，默认) + obsidian/pearl/sakura/mint/sky/amber/violet/cocoa
+        public static string IslandAnchor = "tc";      // P2 停靠锚点：tc 顶部居中 / tl 顶部左 / tr 顶部右 / bc 底部居中
+        public static int IslandScale = 100;           // P2 大小：80 / 100 / 140
+        public static bool IslandPinned = false;       // P2 保持展开（图钉）
+        public static string IslandPages = "today,music,tools";                  // P1 展开页面（今日常驻）
+        public static string IslandStrip = "weather,music,todo,chat,download";   // P1 收起态常驻栏显示项
+        public static int CsTcpPort = 0;               // 0=默认 2425
+        public static int CsUdpPort = 0;                // 0=默认 2426
+        public static int CliTcpPort = 0;               // 命令行临时端口覆盖（不落盘）
+        public static int CliUdpPort = 0;
+        public static string CsSubnet = "";            // 网段限制，空=不限
+        public static string CsCustomStatus = "";      // 自定义状态短语
+        public static string CsCustomPhrases = "我在开会;我在忙;请稍等"; // 快捷短语默认值（分号分隔）
+
+        // ===== 借鉴飞秋的高级配置 / 与飞秋、内网通互通（IPMsg 协议）=====
+        public static bool CsCompatEnabled = true;        // 兼容飞秋 / 内网通（UDP 2425）
+        public static int CsCompatPort = 2425;            // 兼容端口（飞秋默认 2425）
+        public static string CsBroadcastMode = "directed";// 好友广播模式：directed 定向 | broadcast 广播
+        public static string CsGroupCast = "226.81.9.8";  // 群聊组播地址
+        public static bool CsMacEncrypt = false;          // 广播包中加密本机 MAC（避免暴露真实 MAC）
+        public static bool CsResumeEnabled = true;        // 文件断点续传
+        public static int CsResumeKB = 1024;              // 文件大于该 KB 时才启用断点续传
+        public static int CsSendBuf = 65536;              // 发送文件缓冲区（字节）
+        public static int CsRecvBuf = 65536;              // 接收文件缓冲区（字节）
+        public static int CsImageSeg = 512;               // UDP 发送图片分段大小（字节）
+        public static int CsImageRetry = 10;              // UDP 图片发送重试次数
+        public static int CsSpeedLimit = 0;               // 发送文件网速限制 0-10000，0=不限，值越大越慢
+        public static bool CsShareInfo = false;           // 向好友共享以下个人资料
+        public static string CsOfficeTel = "";            // 办公电话
+        public static string CsHomeTel = "";              // 住宅电话
+        public static string CsMobile = "";               // 手机
+        public static string CsEmail = "";                // 邮箱
+        public static string CsAddress = "";              // 地址
+        public static string CsOther = "";                // 其他（如 QQ）
+        public static bool CsShowIpInList = true;         // 主界面好友列表显示 IP
+        public static bool CsHideHostOnRemark = true;     // 有备注名称时不显示主机名
+        public static bool CsSaveChatSize = true;         // 保存聊天对话框大小
+        public static bool CsDragDirectSend = false;      // 拖拽文件发送时无需点发送，直接发送
+        public static bool CsChatInfoShow = true;         // 聊天窗右侧资料栏是否展开（可点细条收起）
+        public static int CsChatInputH = 0;               // 聊天窗输入区高度（0=默认），拖动分隔条可调
+        public static int CsHideWindowMs = 200;           // 截图时隐藏当前窗口等待时间（毫秒）
+        public static int CsTipSeconds = 4;               // 信息提示停留时间（秒）
+        public static bool CsOnlineNotify = false;        // 上线 / 下线通知提示
+        public static string CsSegmentRanges = "";        // 多网段好友 IP 段：从-到;从-到
+        public static int CsSegBatchIps = 255;            // 每次发送的 IP 数
+        public static int CsSegInterval = 3;              // 每次发送间隔（秒）
+
+        public static List<string> ScopeFavPaths = new List<string>();  // 搜索范围收藏目录
+
+        // ===== 格格坞等级（按登录天数）=====
+        public static string LevelFirst = "";          // 首次使用日期 yyyy-MM-dd（只读镜像）
+        public static string LevelLast = "";           // 最近使用日期（只读镜像）
+        // 实际使用天数的只读镜像：唯一权威来源是 LevelVault 的签名账本。
+        // 赋值只供界面截图 / 布局探针在进程内伪造，绝不落盘、绝不进入导出包。
+        public static int LevelDays
+        {
+            get { return LevelVault.Days; }
+            set { LevelVault.OverrideForTest(value); }
+        }
+        public static int BadgeWorn = -1;              // 佩戴的徽章等级索引；-1=默认佩戴已获得的最高等级
+        public static bool LogoBadge = false;          // 用佩戴的徽章作软件 logo；默认关闭
+
+        // ===== 底部天气（缓存最近一次成功结果）=====
+        public static string WeatherCity = "";
+        public static string WeatherCityManual = "";   // 手动指定城市，空=按 IP 自动定位
+        public static string WeatherText = "";
+        public static string WeatherTemp = "";
+        public static string WeatherGlyph = "";
+        public static long WeatherStamp = 0;
+
+        public static void Init()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            Root = Path.Combine(local, "GeGeWu");
+            string old = Path.Combine(local, "DesktopTidy");
+            string oldData = Path.Combine(old, "data");
+            if (!File.Exists(Path.Combine(Path.Combine(Root, "data"), "grids.ini")) && Directory.Exists(oldData))
+            {
+                try { CopyDir(oldData, Path.Combine(Root, "data")); } catch { }   // 老版本格子数据搬过来，不丢
+            }
+            DataRoot = Path.Combine(Root, "data");
+            CfgFile = Path.Combine(DataRoot, "grids.ini");
+            SetFile = Path.Combine(DataRoot, "settings.ini");
+            LogFile = Path.Combine(Root, "app.log");
+            Directory.CreateDirectory(DataRoot);
+        }
+
+        // 命令行端口覆盖（在 LoadSettings 之后调用，避免被配置文件的 0 覆盖）
+        public static void ApplyCliPortOverrides()
+        {
+            foreach (string a in Environment.GetCommandLineArgs())
+            {
+                if (a.StartsWith("--cs-tcp=")) { int pv; if (int.TryParse(a.Substring(a.IndexOf('=') + 1), out pv) && pv > 0 && pv <= 65535) CliTcpPort = pv; }
+                else if (a.StartsWith("--cs-udp=")) { int pv; if (int.TryParse(a.Substring(a.IndexOf('=') + 1), out pv) && pv > 0 && pv <= 65535) CliUdpPort = pv; }
+            }
+        }
+
+        public static void LoadSettings()
+        {
+            Transparency = 95;
+            try
+            {
+                if (!File.Exists(SetFile)) { DockV2Seen = true; return; }
+                foreach (string raw in File.ReadAllLines(SetFile, Encoding.UTF8))
+                {
+                    string[] p = raw.Split(new char[] { '=' }, 2);
+                    if (p.Length != 2) continue;
+                    string k = p[0].Trim();
+                    if (k == "transparency")
+                    {
+                        int v;
+                        if (int.TryParse(p[1].Trim(), out v)) Transparency = Math.Max(0, Math.Min(100, v));
+                    }
+                    else if (k == "opacity")   // 兼容上一版：opacity 是「不透明度」，换算成透明度
+                    {
+                        int v;
+                        if (int.TryParse(p[1].Trim(), out v)) Transparency = Math.Max(0, Math.Min(100, 100 - v));
+                    }
+                    else if (k == "lang")
+                    {
+                        string lv = p[1].Trim().ToLowerInvariant();
+                        if (lv == "en") Lang = "en"; else Lang = "zh";
+                    }
+                    else if (k == "guideSeen") GuideSeen = p[1].Trim() == "1";
+                    // 主题三态：此前 Saved 却从不读取，导致用户选的深色/浅色重启后丢失
+                    else if (k == "theme") { string v = p[1].Trim().ToLowerInvariant(); ThemeName = (v == "dark" || v == "light") ? v : "auto"; }
+                    else if (k == "updateUrl") UpdateUrl = p[1].Trim();
+                    else if (k == "rememberWindowPos") RememberWindowPos = p[1].Trim() != "0";
+                    else if (k == "chatWinX") { int v; if (int.TryParse(p[1].Trim(), out v)) ChatWinX = v; }
+                    else if (k == "chatWinY") { int v; if (int.TryParse(p[1].Trim(), out v)) ChatWinY = v; }
+                    else if (k == "chatWinW") { int v; if (int.TryParse(p[1].Trim(), out v)) ChatWinW = v; }
+                    else if (k == "chatWinH") { int v; if (int.TryParse(p[1].Trim(), out v)) ChatWinH = v; }
+                    else if (k == "cardRadius") { int v; if (int.TryParse(p[1].Trim(), out v)) CardRadius = Math.Max(4, Math.Min(28, v)); }
+                    else if (k == "cardShadow") CardShadow = p[1].Trim() != "0";
+                    else if (k == "glass") Glass = p[1].Trim() != "0";
+                    else if (k == "glassRadius") { int v; if (int.TryParse(p[1].Trim(), out v)) GlassRadius = Math.Max(8, Math.Min(28, v)); }
+                    else if (k == "glassMaterial") { int v; if (int.TryParse(p[1].Trim(), out v)) GlassMaterial = Math.Max(0, Math.Min(1, v)); }
+                    else if (k == "glassAutoText") GlassAutoText = p[1].Trim() != "0";
+                    else if (k == "glassSnap") GlassSnap = p[1].Trim() == "1";
+                    else if (k == "glassDock") GlassDock = p[1].Trim() == "1";
+                    else if (k == "dockV2Seen") DockV2Seen = p[1].Trim() == "1";
+                    else if (k == "dockActive") { int v; if (int.TryParse(p[1].Trim(), out v)) DockActive = v; }
+                    else if (k == "dockKey") DockActiveKey = p[1].Trim();
+                    else if (k == "gridTitleAlways") GridTitleAlways = p[1].Trim() == "1";
+                    else if (k == "gridUniformSize") GridUniformSize = p[1].Trim() == "1";
+                    else if (k == "gridUniformW") { int v; if (int.TryParse(p[1].Trim(), out v)) GridUniformW = Math.Max(140, Math.Min(400, v)); }
+                    else if (k == "gridUniformH") { int v; if (int.TryParse(p[1].Trim(), out v)) GridUniformH = Math.Max(140, Math.Min(560, v)); }
+                    else if (k == "gridSlimMigrated") GridSlimMigrated = p[1].Trim() == "1";
+                    else if (k == "showClock") ShowClock = p[1].Trim() != "0";
+                    else if (k == "showWeather") ShowWeather = p[1].Trim() != "0";
+                    else if (k == "musicEnabled") MusicEnabled = p[1].Trim() != "0";
+                    else if (k == "musicVolume") { int mv; if (int.TryParse(p[1].Trim(), out mv)) MusicVolume = Math.Max(0, Math.Min(100, mv)); }
+                    else if (k == "eventsEnabled") EventsEnabled = p[1].Trim() != "0";
+                    else if (k == "weatherEnabled") WeatherEnabled = p[1].Trim() != "0";
+                    else if (k == "railNotes") RailNotes = p[1].Trim() == "1";
+                    else if (k == "railSearch") RailSearch = p[1].Trim() == "1";
+                    else if (k == "firstRunWidgets") FirstRunWidgets = p[1].Trim() == "1";
+                    else if (k == "widgetSkin") WidgetSkin = p[1].Trim();
+                    else if (k == "musicSkin") MusicSkin = p[1].Trim();
+                    else if (k == "widgetBg") WidgetBg = p[1].Trim();
+                    else if (k == "widgetGlass") WidgetGlass = p[1].Trim() != "0";
+                    else if (k == "calSplit") { double cv; if (double.TryParse(p[1].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out cv)) CalSplit = Math.Max(0.30, Math.Min(0.80, cv)); }
+                    else if (k == "selfHeal") SelfHeal = p[1].Trim() != "0";
+                    else if (k == "hotkeyNew") HotkeyNew = p[1].Trim();
+                    else if (k == "hotkeySearch") HotkeySearch = p[1].Trim();
+                    else if (k == "rules") Rules = p[1].Trim();
+                    else if (k == "gridOrderSaved") GridOrderSaved = p[1].Trim() == "1";
+                    else if (k == "gridRight") GridRightAligned = p[1].Trim() != "0";
+                    else if (k == "deskIconAlign") DeskIconAutoAlign = p[1].Trim() != "0";
+                    else if (k == "borderStyle") { string v = p[1].Trim().ToLowerInvariant(); if (v == "dash" || v == "pattern" || v == "solid") BorderStyle = v; }
+                    else if (k == "borderWidth") { int v; if (int.TryParse(p[1].Trim(), out v)) BorderWidth = Math.Max(1, Math.Min(10, v)); }
+                    else if (k == "borderColor") BorderColor = p[1].Trim();
+                    else if (k == "gridTitleColor") GridTitleColor = p[1].Trim();
+                    else if (k == "skin") { string v = p[1].Trim().ToLowerInvariant(); if (v == "none" || v == "image" || v == "custom") Skin = v; else if (v == "animal" || v == "bubble") Skin = (v == "animal") ? "image" : "none"; }
+                    else if (k == "customSkin") CustomSkin = p[1].Trim();
+                    else if (k == "customFill") { string v = p[1].Trim().ToLowerInvariant(); if (v == "stretch") CustomFill = "stretch"; else CustomFill = "tile"; }
+                    else if (k == "dialogBg") DialogBg = p[1].Trim();
+                    else if (k == "skinKey")
+                    {
+                        string v = p[1].Trim().ToLowerInvariant();
+                        if (Array.IndexOf(DesktopGrids.Skin.BuiltinKeys, v) >= 0) SkinKey = v;
+                        else
+                        {
+                            // 旧版四张国风与弹窗背景重复，已下线；旧配置平滑映射到同序号星座，不突然退回生肖
+                            int gi = Array.IndexOf(DesktopGrids.Skin.GuofengKeys, v);
+                            if (gi >= 0) SkinKey = DesktopGrids.Skin.ConstellationKeys[gi];
+                        }
+                    }
+                    else if (k == "animal") { string v = p[1].Trim().ToLowerInvariant(); if (Array.IndexOf(DesktopGrids.Skin.AnimalKeys, v) >= 0) { Animal = v; if (string.IsNullOrEmpty(SkinKey)) SkinKey = v; } }
+                    else if (k == "wallWidget") ShowWallWidget = p[1].Trim() != "0";
+                    else if (k == "widgetX") { int v; if (int.TryParse(p[1].Trim(), out v)) WidgetX = v; }
+                    else if (k == "widgetY") { int v; if (int.TryParse(p[1].Trim(), out v)) WidgetY = v; }
+                    else if (k == "widgetIcon") WidgetIcon = p[1].Trim();
+                    else if (k == "snapMs") { int v; if (int.TryParse(p[1].Trim(), out v)) SnapMs = Math.Max(10, Math.Min(100, v)); }
+                    else if (k == "searchView") { string v = p[1].Trim().ToLowerInvariant(); SearchView = v == "icon" ? "icon" : "list"; }
+                    else if (k == "widgetStyle") { string v = p[1].Trim().ToLowerInvariant(); if (v == "pvz") v = "game"; WidgetStyle = (v == "cartoon" || v == "guoman" || v == "film" || v == "game") ? v : "guofeng"; }
+                    else if (k == "remindActivity") RemindActivity = p[1].Trim() != "0";
+                    else if (k == "remindActivityMin") { int v; if (int.TryParse(p[1].Trim(), out v)) RemindActivityMin = Math.Max(1, Math.Min(480, v)); }
+                    else if (k == "remindWater") RemindWater = p[1].Trim() != "0";
+                    else if (k == "remindWaterMin") { int v; if (int.TryParse(p[1].Trim(), out v)) RemindWaterMin = Math.Max(1, Math.Min(480, v)); }
+                    else if (k == "desktopShortcut") DesktopShortcut = p[1].Trim() == "1";
+                    else if (k == "csEnabled") CsEnabled = p[1].Trim() != "0";
+                    else if (k == "dmEnabled") DmEnabled = p[1].Trim() == "1";
+                    else if (k == "boxEnabled") BoxEnabled = p[1].Trim() != "0";
+                    else if (k == "csNick") CsNick = CsUi.ClipNick(p[1].Trim());
+                    else if (k == "csStatus") CsStatus = p[1].Trim();
+                    else if (k == "csAutoAway") CsAutoAway = p[1].Trim() == "1";
+                    else if (k == "csSign") { CsSign = DecText(p[1].Trim()); if (CsSign.Length > 150) CsSign = CsSign.Substring(0, 150); }
+                    else if (k == "csIP") CsIP = p[1].Trim();
+                    else if (k == "csAvatar") CsAvatar = p[1].Trim();
+                    else if (k == "csAvatarKey") CsAvatarKey = p[1].Trim();
+                    else if (k == "csAvatarGender") CsAvatarGender = p[1].Trim();
+                    else if (k == "csFigure") CsFigure = p[1].Trim();
+                    else if (k == "csFigureSet") CsFigureSet = p[1].Trim() != "0";
+                    else if (k == "csCloseAction") CsCloseAction = p[1].Trim();
+                    else if (k == "csAutoReceive") CsAutoReceive = p[1].Trim() != "0";
+                    else if (k == "csSavePath") CsSavePath = p[1].Trim();
+                    else if (k == "csArchive") CsArchive = p[1].Trim();
+                    else if (k == "csSkin") CsSkin = p[1].Trim();
+                    else if (k == "csSkinCustom") CsSkinCustom = p[1].Trim();
+                    else if (k == "csEmotePack") CsEmotePack = p[1].Trim();
+                    else if (k == "csNotify") CsNotify = p[1].Trim() != "0";
+                    else if (k == "csSound") CsSound = p[1].Trim() != "0";
+                    else if (k == "csSoundKey") CsSoundKey = p[1].Trim();
+                    else if (k == "csArriveMode") CsArriveMode = p[1].Trim();
+                    else if (k == "csGroupSound") CsGroupSound = p[1].Trim();
+                    else if (k == "csFilePolicy") CsFilePolicy = p[1].Trim();
+                    else if (k == "csAutoRefresh") CsAutoRefresh = p[1].Trim() != "0";
+                    else if (k == "csRefreshMin") { int rm; if (int.TryParse(p[1].Trim(), out rm) && rm >= 1 && rm <= 120) CsRefreshMin = rm; }
+                    else if (k == "csHotkeyToggle") CsHotkeyToggle = p[1].Trim();
+                    else if (k == "csOnboarded") CsOnboarded = p[1].Trim() != "0";
+                    else if (k == "islandEnabled") IslandEnabled = p[1].Trim() == "1";
+                    else if (k == "islandPalette") IslandPalette = p[1].Trim();
+                    else if (k == "islandAnchor") { string a = p[1].Trim(); if (a == "tc" || a == "tl" || a == "tr" || a == "bc") IslandAnchor = a; }
+                    else if (k == "islandScale") { int sv; if (int.TryParse(p[1].Trim(), out sv) && (sv == 80 || sv == 100 || sv == 140)) IslandScale = sv; }
+                    else if (k == "islandPinned") IslandPinned = p[1].Trim() == "1";
+                    else if (k == "islandPages") IslandPages = p[1].Trim();
+                    else if (k == "islandStrip") IslandStrip = p[1].Trim();
+                    else if (k == "csAvatarFlash") CsAvatarFlash = p[1].Trim() != "0";
+                    else if (k == "csShakeFx") CsShakeFx = p[1].Trim() != "0";
+                    else if (k == "csGroupAutoInvite") CsGroupAutoInvite = p[1].Trim() != "0";
+                    else if (k == "csReadReceipt") CsReadReceipt = p[1].Trim() != "0";
+                    else if (k == "csTcpPort") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsTcpPort = pv; }
+                    else if (k == "csUdpPort") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsUdpPort = pv; }
+                    else if (k == "csSubnet") CsSubnet = p[1].Trim();
+                    else if (k == "csCustomStatus") CsCustomStatus = p[1].Trim();
+                    else if (k == "csCustomPhrases") CsCustomPhrases = p[1].Trim();
+                    else if (k == "csCompatEnabled") CsCompatEnabled = p[1].Trim() != "0";
+                    else if (k == "csCompatPort") { int pv; if (int.TryParse(p[1].Trim(), out pv) && pv > 0 && pv <= 65535) CsCompatPort = pv; }
+                    else if (k == "csBroadcastMode") CsBroadcastMode = p[1].Trim() == "broadcast" ? "broadcast" : "directed";
+                    else if (k == "csGroupCast") CsGroupCast = p[1].Trim();
+                    else if (k == "csMacEncrypt") CsMacEncrypt = p[1].Trim() != "0";
+                    else if (k == "csResumeEnabled") CsResumeEnabled = p[1].Trim() != "0";
+                    else if (k == "csResumeKB") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsResumeKB = Math.Max(0, Math.Min(1024000, pv)); }
+                    else if (k == "csSendBuf") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsSendBuf = Math.Max(1024, Math.Min(1048576, pv)); }
+                    else if (k == "csRecvBuf") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsRecvBuf = Math.Max(1024, Math.Min(1048576, pv)); }
+                    else if (k == "csImageSeg") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsImageSeg = Math.Max(64, Math.Min(8192, pv)); }
+                    else if (k == "csImageRetry") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsImageRetry = Math.Max(0, Math.Min(100, pv)); }
+                    else if (k == "csSpeedLimit") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsSpeedLimit = Math.Max(0, Math.Min(10000, pv)); }
+                    else if (k == "csShareInfo") CsShareInfo = p[1].Trim() != "0";
+                    else if (k == "csOfficeTel") CsOfficeTel = p[1].Trim();
+                    else if (k == "csHomeTel") CsHomeTel = p[1].Trim();
+                    else if (k == "csMobile") CsMobile = p[1].Trim();
+                    else if (k == "csEmail") CsEmail = p[1].Trim();
+                    else if (k == "csAddress") CsAddress = p[1].Trim();
+                    else if (k == "csOther") CsOther = p[1].Trim();
+                    else if (k == "csShowIpInList") CsShowIpInList = p[1].Trim() != "0";
+                    else if (k == "csHideHostOnRemark") CsHideHostOnRemark = p[1].Trim() != "0";
+                    else if (k == "csSaveChatSize") CsSaveChatSize = p[1].Trim() != "0";
+                    else if (k == "csDragDirectSend") CsDragDirectSend = p[1].Trim() != "0";
+                    else if (k == "csChatInfoShow") CsChatInfoShow = p[1].Trim() != "0";
+                    else if (k == "csChatInputH") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsChatInputH = Math.Max(0, Math.Min(2000, pv)); }
+                    else if (k == "csHideWindowMs") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsHideWindowMs = Math.Max(0, Math.Min(5000, pv)); }
+                    else if (k == "csTipSeconds") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsTipSeconds = Math.Max(1, Math.Min(60, pv)); }
+                    else if (k == "csOnlineNotify") CsOnlineNotify = p[1].Trim() != "0";
+                    else if (k == "csSegmentRanges") CsSegmentRanges = p[1].Trim();
+                    else if (k == "csSegBatchIps") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsSegBatchIps = Math.Max(1, Math.Min(65535, pv)); }
+                    else if (k == "csSegInterval") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsSegInterval = Math.Max(1, Math.Min(60, pv)); }
+                    else if (k == "scopeFavPaths") { ScopeFavPaths.Clear(); foreach (string sv in p[1].Split(';')) { string v = sv.Trim(); if (v.Length > 0 && !ScopeFavPaths.Exists(delegate(string x) { return string.Equals(x, v, StringComparison.OrdinalIgnoreCase); })) ScopeFavPaths.Add(v); } }
+                    else if (k == "levelFirst") LevelFirst = p[1].Trim();
+                    else if (k == "levelLast") LevelLast = p[1].Trim();
+                    // levelDays 只是展示镜像，故意不读取：改这一个字段不会影响等级
+                    else if (k == "badgeWorn") { int bv; if (int.TryParse(p[1].Trim(), out bv)) BadgeWorn = (bv < -1 || bv >= 22) ? -1 : bv; }
+                    else if (k == "logoBadge") LogoBadge = p[1].Trim() == "1";
+                    else if (k == "weatherCity") WeatherCity = p[1].Trim();
+                    else if (k == "weatherCityManual") WeatherCityManual = p[1].Trim();
+                    else if (k == "weatherText") WeatherText = p[1].Trim();
+                    else if (k == "weatherTemp") WeatherTemp = p[1].Trim();
+                    else if (k == "weatherGlyph") WeatherGlyph = p[1].Trim();
+                    else if (k == "weatherStamp") { long pv; if (long.TryParse(p[1].Trim(), out pv)) WeatherStamp = pv; }
+                }
+            }
+            catch { }
+            // 旧版本把玻璃坞默认关掉，导致灵动岛改造看不到；升级后首次启动自动打开一次，之后完全尊重用户开关。
+            if (!DockV2Seen) { DockV2Seen = true; GlassDock = true; }
+            // 旧配置的该键为空串时补上默认快捷短语
+            if (CsAutoAway && CsStatus != "away") CsAutoAway = false;
+            if (string.IsNullOrEmpty(CsCustomPhrases)) CsCustomPhrases = "我在开会;我在忙;请稍等";
+            if (AppData.Lang == "en" && CsCustomPhrases == "我在开会;我在忙;请稍等") CsCustomPhrases = "In a meeting;Busy;Please wait";
+        }
+
+        public static void SaveSettings()
+        {
+            try { File.WriteAllText(SetFile,
+                "transparency=" + Transparency + Environment.NewLine +
+                "theme=" + ThemeName + Environment.NewLine +
+                "lang=" + Lang + Environment.NewLine +
+                "guideSeen=" + (GuideSeen ? "1" : "0") + Environment.NewLine +
+                "theme=" + ThemeName + Environment.NewLine +
+                "updateUrl=" + UpdateUrl + Environment.NewLine +
+                "rememberWindowPos=" + (RememberWindowPos ? "1" : "0") + Environment.NewLine +
+                "chatWinX=" + ChatWinX + Environment.NewLine +
+                "chatWinY=" + ChatWinY + Environment.NewLine +
+                "chatWinW=" + ChatWinW + Environment.NewLine +
+                "chatWinH=" + ChatWinH + Environment.NewLine +
+                "cardRadius=" + CardRadius + Environment.NewLine +
+                "cardShadow=" + (CardShadow ? "1" : "0") + Environment.NewLine +
+                "glass=" + (Glass ? "1" : "0") + Environment.NewLine +
+                "glassRadius=" + GlassRadius + Environment.NewLine +
+                "glassMaterial=" + GlassMaterial + Environment.NewLine +
+                "glassAutoText=" + (GlassAutoText ? "1" : "0") + Environment.NewLine +
+                "glassSnap=" + (GlassSnap ? "1" : "0") + Environment.NewLine +
+                "glassDock=" + (GlassDock ? "1" : "0") + Environment.NewLine +
+                "dockV2Seen=" + (DockV2Seen ? "1" : "0") + Environment.NewLine +
+                "dockActive=" + DockActive + Environment.NewLine +
+                "dockKey=" + DockActiveKey + Environment.NewLine +
+                "gridTitleAlways=" + (GridTitleAlways ? "1" : "0") + Environment.NewLine +
+                "gridUniformSize=" + (GridUniformSize ? "1" : "0") + Environment.NewLine +
+                "gridUniformW=" + GridUniformW + Environment.NewLine +
+                "gridUniformH=" + GridUniformH + Environment.NewLine +
+                "gridSlimMigrated=" + (GridSlimMigrated ? "1" : "0") + Environment.NewLine +
+                "showClock=" + (ShowClock ? "1" : "0") + Environment.NewLine +
+                "showWeather=" + (ShowWeather ? "1" : "0") + Environment.NewLine +
+                "musicEnabled=" + (MusicEnabled ? "1" : "0") + Environment.NewLine +
+                "musicVolume=" + MusicVolume + Environment.NewLine +
+                "eventsEnabled=" + (EventsEnabled ? "1" : "0") + Environment.NewLine +
+                "weatherEnabled=" + (WeatherEnabled ? "1" : "0") + Environment.NewLine +
+                "railNotes=" + (RailNotes ? "1" : "0") + Environment.NewLine +
+                "railSearch=" + (RailSearch ? "1" : "0") + Environment.NewLine +
+                "firstRunWidgets=" + (FirstRunWidgets ? "1" : "0") + Environment.NewLine +
+                "widgetSkin=" + WidgetSkin + Environment.NewLine +
+                "musicSkin=" + MusicSkin + Environment.NewLine +
+                "widgetBg=" + WidgetBg + Environment.NewLine +
+                "widgetGlass=" + (WidgetGlass ? "1" : "0") + Environment.NewLine +
+                "calSplit=" + CalSplit.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + Environment.NewLine +
+                "selfHeal=" + (SelfHeal ? "1" : "0") + Environment.NewLine +
+                "hotkeyNew=" + HotkeyNew + Environment.NewLine +
+                "hotkeySearch=" + HotkeySearch + Environment.NewLine +
+                "rules=" + Rules + Environment.NewLine +
+                "gridOrderSaved=" + (GridOrderSaved ? "1" : "0") + Environment.NewLine +
+                "gridRight=" + (GridRightAligned ? "1" : "0") + Environment.NewLine +
+                "deskIconAlign=" + (DeskIconAutoAlign ? "1" : "0") + Environment.NewLine +
+                "borderStyle=" + BorderStyle + Environment.NewLine +
+                "borderWidth=" + BorderWidth + Environment.NewLine +
+                "borderColor=" + BorderColor + Environment.NewLine +
+                "gridTitleColor=" + GridTitleColor + Environment.NewLine +
+                "skin=" + Skin + Environment.NewLine +
+                "skinKey=" + SkinKey + Environment.NewLine +
+                "customSkin=" + CustomSkin + Environment.NewLine +
+                "customFill=" + CustomFill + Environment.NewLine +
+                "dialogBg=" + DialogBg + Environment.NewLine +
+                "animal=" + Animal + Environment.NewLine +
+                "wallWidget=" + (ShowWallWidget ? "1" : "0") + Environment.NewLine +
+                "widgetX=" + WidgetX + Environment.NewLine +
+                "widgetY=" + WidgetY + Environment.NewLine +
+                "widgetIcon=" + WidgetIcon + Environment.NewLine +
+                "snapMs=" + SnapMs + Environment.NewLine +
+                "searchView=" + SearchView + Environment.NewLine +
+                "widgetStyle=" + WidgetStyle + Environment.NewLine +
+                "remindActivity=" + (RemindActivity ? "1" : "0") + Environment.NewLine +
+                "remindActivityMin=" + RemindActivityMin + Environment.NewLine +
+                "remindWater=" + (RemindWater ? "1" : "0") + Environment.NewLine +
+                "remindWaterMin=" + RemindWaterMin + Environment.NewLine +
+                "desktopShortcut=" + (DesktopShortcut ? "1" : "0") + Environment.NewLine +
+                "csEnabled=" + (CsEnabled ? "1" : "0") + Environment.NewLine +
+                "dmEnabled=" + (DmEnabled ? "1" : "0") + Environment.NewLine +
+                "boxEnabled=" + (BoxEnabled ? "1" : "0") + Environment.NewLine +
+                "csNick=" + CsNick + Environment.NewLine +
+                "csStatus=" + CsStatus + Environment.NewLine +
+                "csAutoAway=" + (CsAutoAway ? "1" : "0") + Environment.NewLine +
+                "csSign=" + EncText(CsSign) + Environment.NewLine +
+                "csIP=" + CsIP + Environment.NewLine +
+                "csAvatar=" + CsAvatar + Environment.NewLine +
+                "csAvatarKey=" + CsAvatarKey + Environment.NewLine +
+                "csAvatarGender=" + CsAvatarGender + Environment.NewLine +
+                "csFigure=" + CsFigure + Environment.NewLine +
+                "csFigureSet=" + (CsFigureSet ? "1" : "0") + Environment.NewLine +
+                "csCloseAction=" + CsCloseAction + Environment.NewLine +
+                "csAutoReceive=" + (CsAutoReceive ? "1" : "0") + Environment.NewLine +
+                "csSavePath=" + CsSavePath + Environment.NewLine +
+                "csArchive=" + (CsArchive ?? "none") + Environment.NewLine +
+                "csSkin=" + CsSkin + Environment.NewLine +
+                "csSkinCustom=" + CsSkinCustom + Environment.NewLine +
+                "csEmotePack=" + CsEmotePack + Environment.NewLine +
+                "csNotify=" + (CsNotify ? "1" : "0") + Environment.NewLine +
+                "csSound=" + (CsSound ? "1" : "0") + Environment.NewLine +
+                "csSoundKey=" + CsSoundKey + Environment.NewLine +
+                "csArriveMode=" + (CsArriveMode ?? "flash") + Environment.NewLine +
+                "csGroupSound=" + (CsGroupSound ?? "mention") + Environment.NewLine +
+                "csFilePolicy=" + (CsFilePolicy ?? "") + Environment.NewLine +
+                "csAutoRefresh=" + (CsAutoRefresh ? "1" : "0") + Environment.NewLine +
+                "csRefreshMin=" + CsRefreshMin + Environment.NewLine +
+                "csHotkeyToggle=" + (CsHotkeyToggle ?? "Ctrl+Alt+I") + Environment.NewLine +
+                "csOnboarded=" + (CsOnboarded ? "1" : "0") + Environment.NewLine +
+                "islandEnabled=" + (IslandEnabled ? "1" : "0") + Environment.NewLine +
+                "islandPalette=" + IslandPalette + Environment.NewLine +
+                "islandAnchor=" + IslandAnchor + Environment.NewLine +
+                "islandScale=" + IslandScale + Environment.NewLine +
+                "islandPinned=" + (IslandPinned ? "1" : "0") + Environment.NewLine +
+                "islandPages=" + IslandPages + Environment.NewLine +
+                "islandStrip=" + IslandStrip + Environment.NewLine +
+                "csAvatarFlash=" + (CsAvatarFlash ? "1" : "0") + Environment.NewLine +
+                "csShakeFx=" + (CsShakeFx ? "1" : "0") + Environment.NewLine +
+                "csGroupAutoInvite=" + (CsGroupAutoInvite ? "1" : "0") + Environment.NewLine +
+                "csReadReceipt=" + (CsReadReceipt ? "1" : "0") + Environment.NewLine +
+                "csTcpPort=" + CsTcpPort + Environment.NewLine +
+                "csUdpPort=" + CsUdpPort + Environment.NewLine +
+                "csSubnet=" + CsSubnet + Environment.NewLine +
+                "csCustomStatus=" + CsCustomStatus + Environment.NewLine +
+                "csCustomPhrases=" + CsCustomPhrases.Replace('\n', ';').Replace('\r', ';') + Environment.NewLine +
+                "csCompatEnabled=" + (CsCompatEnabled ? "1" : "0") + Environment.NewLine +
+                "csCompatPort=" + CsCompatPort + Environment.NewLine +
+                "csBroadcastMode=" + CsBroadcastMode + Environment.NewLine +
+                "csGroupCast=" + CsGroupCast + Environment.NewLine +
+                "csMacEncrypt=" + (CsMacEncrypt ? "1" : "0") + Environment.NewLine +
+                "csResumeEnabled=" + (CsResumeEnabled ? "1" : "0") + Environment.NewLine +
+                "csResumeKB=" + CsResumeKB + Environment.NewLine +
+                "csSendBuf=" + CsSendBuf + Environment.NewLine +
+                "csRecvBuf=" + CsRecvBuf + Environment.NewLine +
+                "csImageSeg=" + CsImageSeg + Environment.NewLine +
+                "csImageRetry=" + CsImageRetry + Environment.NewLine +
+                "csSpeedLimit=" + CsSpeedLimit + Environment.NewLine +
+                "csShareInfo=" + (CsShareInfo ? "1" : "0") + Environment.NewLine +
+                "csOfficeTel=" + CsOfficeTel + Environment.NewLine +
+                "csHomeTel=" + CsHomeTel + Environment.NewLine +
+                "csMobile=" + CsMobile + Environment.NewLine +
+                "csEmail=" + CsEmail + Environment.NewLine +
+                "csAddress=" + CsAddress + Environment.NewLine +
+                "csOther=" + CsOther + Environment.NewLine +
+                "csShowIpInList=" + (CsShowIpInList ? "1" : "0") + Environment.NewLine +
+                "csHideHostOnRemark=" + (CsHideHostOnRemark ? "1" : "0") + Environment.NewLine +
+                "csSaveChatSize=" + (CsSaveChatSize ? "1" : "0") + Environment.NewLine +
+                "csDragDirectSend=" + (CsDragDirectSend ? "1" : "0") + Environment.NewLine +
+                "csChatInfoShow=" + (CsChatInfoShow ? "1" : "0") + Environment.NewLine +
+                "csChatInputH=" + CsChatInputH + Environment.NewLine +
+                "csHideWindowMs=" + CsHideWindowMs + Environment.NewLine +
+                "csTipSeconds=" + CsTipSeconds + Environment.NewLine +
+                "csOnlineNotify=" + (CsOnlineNotify ? "1" : "0") + Environment.NewLine +
+                "csSegmentRanges=" + CsSegmentRanges + Environment.NewLine +
+                "csSegBatchIps=" + CsSegBatchIps + Environment.NewLine +
+                "csSegInterval=" + CsSegInterval + Environment.NewLine +
+                "scopeFavPaths=" + string.Join(";", ScopeFavPaths.ToArray()) + Environment.NewLine +
+                "levelFirst=" + LevelFirst + Environment.NewLine +
+                "levelLast=" + LevelLast + Environment.NewLine +
+                "levelDays=" + LevelDays + Environment.NewLine +
+                "badgeWorn=" + BadgeWorn + Environment.NewLine +
+                "logoBadge=" + (LogoBadge ? "1" : "0") + Environment.NewLine +
+                "weatherCity=" + WeatherCity + Environment.NewLine +
+                "weatherCityManual=" + WeatherCityManual + Environment.NewLine +
+                "weatherText=" + WeatherText + Environment.NewLine +
+                "weatherTemp=" + WeatherTemp + Environment.NewLine +
+                "weatherGlyph=" + WeatherGlyph + Environment.NewLine +
+                "weatherStamp=" + WeatherStamp + Environment.NewLine, Encoding.UTF8); }
+            catch { }
+        }
+
+        // 每天首次启动记一天；天数由签名账本 LevelVault 维护，settings.ini 只是展示镜像
+        public static void TouchLogin()
+        {
+            LevelVault.Init();
+            LevelFirst = LevelVault.First;
+            LevelLast = LevelVault.Last;
+        }
+
+        public static Color GridTitleColorValue()
+        {
+            return TitleColorByKey(GridTitleColor);
+        }
+
+        public static Color TitleColorByKey(string key)
+        {
+            switch (key)
+            {
+                case "red": return Color.FromArgb(232, 68, 59);
+                case "yellow": return Color.FromArgb(232, 184, 58);
+                case "green": return Color.FromArgb(63, 166, 90);
+                case "cyan": return Color.FromArgb(55, 169, 184);
+                case "blue": return Color.FromArgb(62, 127, 232);
+                case "purple": return Color.FromArgb(138, 95, 214);
+                case "black": return Color.FromArgb(30, 30, 34);
+                case "white": return Color.FromArgb(245, 248, 252);
+                case "orange":
+                default: return Color.FromArgb(242, 122, 46);
+            }
+        }
+
+        public static void CopyDir(string src, string dst)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (string f in Directory.GetFiles(src)) File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true);
+            foreach (string d in Directory.GetDirectories(src)) CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
+        }
+
+        // 多行文本写 ini：Base64 保存，避免换行/等号破坏键值结构
+        public static string EncText(string s)
+        {
+            return "b64:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(s == null ? "" : s));
+        }
+
+        public static string DecText(string s)
+        {
+            if (s != null && s.StartsWith("b64:", StringComparison.Ordinal))
+            {
+                try { return Encoding.UTF8.GetString(Convert.FromBase64String(s.Substring(4))); }
+                catch { }
+            }
+            return s == null ? "" : s;
+        }
+
+        // 头像裁剪结果保存到程序目录；不可写时退回用户数据目录
+        public static string StoreAvatar(Image img)
+        {
+            if (img == null) return "";
+            string[] dirs = new string[] {
+                Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "avatars"),
+                Path.Combine(Root, "avatars")
+            };
+            foreach (string dir in dirs)
+            {
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    string path = Path.Combine(dir, "avatar.png");
+                    string tmp = path + ".tmp";
+                    using (Bitmap bmp = new Bitmap(256, 256, PixelFormat.Format32bppArgb))
+                    {
+                        using (Graphics g = Graphics.FromImage(bmp))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = SmoothingMode.AntiAlias;
+                            g.DrawImage(img, 0, 0, 256, 256);
+                        }
+                        bmp.Save(tmp, ImageFormat.Png);
+                    }
+                    if (File.Exists(path)) File.Delete(path);
+                    File.Move(tmp, path);
+                    return path;
+                }
+                catch { }
+            }
+            return "";
+        }
+
+        // 检测文件是否被占用（如 Excel 已打开）：独占方式打不开即视为被锁
+        public static bool IsFileLocked(string path)
+        {
+            if (!File.Exists(path)) return false;
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                return false;
+            }
+            catch (IOException) { return true; }
+            catch { return false; }
+        }
+
+        public static void Log(string s)
+        {
+            try { File.AppendAllText(LogFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + s + Environment.NewLine, Encoding.UTF8); }
+            catch { }
+        }
+
+        public static void Load()
+        {
+            Grids.Clear();
+            if (!File.Exists(CfgFile)) return;
+            foreach (string raw in File.ReadAllLines(CfgFile, Encoding.UTF8))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line.StartsWith("#")) continue;
+                string[] p = line.Split('|');
+                if (p.Length < 5) continue;
+                GridCfg g = new GridCfg();
+                g.Name = p[0];
+                g.Id = FolderName(g.Name);
+                int.TryParse(p[1], out g.X);
+                int.TryParse(p[2], out g.Y);
+                int.TryParse(p[3], out g.W);
+                int.TryParse(p[4], out g.H);
+                if (p.Length > 5) g.Collapsed = p[5] == "1";
+                if (p.Length > 6) g.Locked = p[6] == "1";
+                if (p.Length > 7) g.Kind = p[7];
+                if (p.Length > 8) g.Mode = p[8];
+                if (p.Length > 9) g.BgImage = p[9];
+                if (p.Length > 10) g.BgFill = p[10] == "tile" ? "tile" : "stretch";
+                if (p.Length > 11) g.BgKey = p[11];
+                if (p.Length > 12) g.Enabled = p[12] != "0";
+                if (p.Length > 13) { int ov; if (int.TryParse(p[13], out ov)) g.Order = ov; }
+                if (p.Length > 14) g.Label = p[14];
+                if (string.IsNullOrEmpty(g.Kind)) g.Kind = "normal";
+                if (g.Mode != "folder") g.Mode = "grid";
+                if (g.W < 160) g.W = 300;
+                if (g.H < 100) g.H = 240;
+                Grids.Add(g);
+            }
+        }
+
+        // 把完全跑出屏幕的方格拉回最近显示器；分辨率变小导致放不下时收缩到工作区
+        public static bool ClampToScreens()
+        {
+            bool moved = false;
+            try
+            {
+                Screen[] ss = Screen.AllScreens;
+                if (ss.Length == 0) return false;
+                foreach (GridCfg g in Grids)
+                {
+                    if (!g.Enabled) continue;
+                    Rectangle r = new Rectangle(Dpi.S(g.X), Dpi.S(g.Y), Math.Max(Dpi.S(120), Dpi.S(g.W)), Math.Max(Dpi.S(80), Dpi.S(g.H)));
+                    bool visible = false;
+                    foreach (Screen s in ss)
+                        if (s.WorkingArea.IntersectsWith(r)) { visible = true; break; }
+                    if (visible) continue;
+                    Screen best = Screen.PrimaryScreen;
+                    long bestD = long.MaxValue;
+                    int cx = r.Left + r.Width / 2, cy = r.Top + r.Height / 2;
+                    foreach (Screen s in ss)
+                    {
+                        long dx = cx - (s.WorkingArea.Left + s.WorkingArea.Width / 2);
+                        long dy = cy - (s.WorkingArea.Top + s.WorkingArea.Height / 2);
+                        long d = dx * dx + dy * dy;
+                        if (d < bestD) { bestD = d; best = s; }
+                    }
+                    Rectangle wa = best.WorkingArea;
+                    int nw = Math.Min(r.Width, Math.Max(Dpi.S(150), wa.Width - Dpi.S(48)));
+                    int nh = Math.Min(r.Height, Math.Max(Dpi.S(100), wa.Height - Dpi.S(48)));
+                    int nx = wa.Left + Dpi.S(24), ny = wa.Top + Dpi.S(24);
+                    int k = 0;
+                    foreach (GridCfg o in Grids)
+                    {
+                        if (o == g) continue;
+                        if (Math.Abs(Dpi.S(o.X) - nx) < Dpi.S(30) && Math.Abs(Dpi.S(o.Y) - ny) < Dpi.S(30)) k++;
+                    }
+                    nx += k * Dpi.S(40); ny += k * Dpi.S(40);
+                    if (nx + nw > wa.Right) nx = Math.Max(wa.Left, wa.Right - nw);
+                    if (ny + nh > wa.Bottom) ny = Math.Max(wa.Top, wa.Bottom - nh);
+                    g.X = Dpi.U(nx); g.Y = Dpi.U(ny); g.W = Dpi.U(nw); g.H = Dpi.U(nh);
+                    moved = true;
+                }
+                if (moved) Save();
+            }
+            catch { }
+            return moved;
+        }
+
+        public static void Save()
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("# 桌面方格配置：名称|X|Y|宽|高|收起|锁定");
+            foreach (GridCfg g in Grids)
+                sb.AppendLine(string.Join("|", new string[] {
+                    g.Name, g.X.ToString(), g.Y.ToString(), g.W.ToString(), g.H.ToString(),
+                    g.Collapsed ? "1" : "0", g.Locked ? "1" : "0", g.Kind, g.Mode,
+                    g.BgImage, g.BgFill, g.BgKey, g.Enabled ? "1" : "0", g.Order.ToString(), g.Label ?? "" }));
+            try { File.WriteAllText(CfgFile, sb.ToString(), Encoding.UTF8); }
+            catch (Exception ex) { Log("保存配置失败：" + ex.Message); }
+        }
+
+        public static string FolderName(string name)
+        {
+            string s = name.Trim();
+            foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+            if (s.Length == 0) s = "方格";
+            return s;
+        }
+
+        public static string GridDir(GridCfg g)
+        {
+            string d = Path.Combine(DataRoot, FolderName(g.Name));
+            Directory.CreateDirectory(d);
+            return d;
+        }
+
+        public static string Desktop
+        {
+            get { return Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory); }
+        }
+
+        public static void EnsureDefaults()
+        {
+            if (Grids.Count > 0) return;
+            // 格子统一贴桌面右侧：文件夹格在上，文件搜索格在下，文件格占满右侧剩余高度
+            int scW = (int)(Screen.PrimaryScreen.Bounds.Width / Dpi.F);
+            int workBottom = (int)(Screen.PrimaryScreen.WorkingArea.Bottom / Dpi.F);
+            const int margin = 16;
+            const int panelW = 300;
+            int rightX = scW - panelW - margin;
+
+            GridCfg folder = new GridCfg();
+            folder.Name = "文件夹";
+            folder.Id = folder.Name;
+            folder.Kind = "folder";
+            folder.X = rightX;
+            folder.Y = 24;
+            folder.W = panelW;
+            folder.H = 300;
+            Grids.Add(folder);
+
+            GridCfg file = new GridCfg();
+            file.Name = "桌面文件";
+            file.Id = "文件";
+            file.Kind = "file";
+            file.X = rightX;
+            file.Y = 24 + 300 + 12;
+            file.W = panelW;
+            file.H = Math.Max(360, workBottom - 10 - file.Y);
+            Grids.Add(file);
+
+            Save();
+        }
+
+        // 老配置里若缺文件夹格，补一个贴桌面右上角的（收纳桌面顶层目录）
+        public static void EnsureFolderGrid()
+        {
+            int scW = (int)(Screen.PrimaryScreen.Bounds.Width / Dpi.F);
+            const int margin = 16, panelW = 300;
+            int rightX = scW - panelW - margin;
+            GridCfg folder = null;
+            foreach (GridCfg g in Grids) if (g.Kind == "folder") { folder = g; break; }
+            if (folder == null)
+            {
+                folder = new GridCfg();
+                folder.Name = "文件夹";
+                folder.Id = folder.Name;
+                folder.Kind = "folder";
+                Grids.Add(folder);
+            }
+            folder.X = rightX;
+            folder.Y = 24;
+            folder.W = panelW;
+            folder.H = 300;
+            Save();
+        }
+
+        // 老配置里若缺文件搜索格，补一个贴桌面右侧的（保证任何安装都有一个文件搜索入口）
+        public static void EnsureFileGrid()
+        {
+            int scW = (int)(Screen.PrimaryScreen.Bounds.Width / Dpi.F);
+            int workBottom = (int)(Screen.PrimaryScreen.WorkingArea.Bottom / Dpi.F);
+            const int margin = 16, panelW = 300;
+            int rightX = scW - panelW - margin;
+            int fileY = 24 + 300 + 12;
+            GridCfg file = null;
+            foreach (GridCfg g in Grids) if (g.Kind == "file") { file = g; break; }
+            if (file == null)
+            {
+                file = new GridCfg();
+                file.Name = "桌面文件";
+                file.Id = "文件";
+                file.Kind = "file";
+                Grids.Add(file);
+            }
+            else
+            {
+                file.Name = "桌面文件";   // 常驻文件搜索格标题统一为「桌面文件」
+            }
+            // 文件格目录（data\桌面文件）现在用于存放拖入的文件，不再启动时释放回桌面
+            file.X = rightX;
+            file.Y = fileY;
+            file.W = panelW;
+            file.H = Math.Max(360, workBottom - 10 - fileY);
+            Save();
+        }
+
+        // 方格瘦身一次性迁移：清除每格背景图引用与边框/标题色旧配置，只执行一次
+        public static void MigrateGridSlim()
+        {
+            if (GridSlimMigrated) return;
+            GridSlimMigrated = true;
+            BorderStyle = "solid"; BorderWidth = 2; BorderColor = "auto"; GridTitleColor = "orange";
+            Skin = "none";   // 方格皮肤已下线：清除残留全局皮肤键，避免旧配置出现无图空底
+            foreach (GridCfg g in Grids) { g.BgImage = ""; g.BgKey = ""; g.BgFill = "stretch"; }
+            try { Save(); SaveSettings(); } catch { }
+        }
+
+        static string HiddenFile { get { return Path.Combine(DataRoot, "hidden_folders.txt"); } }
+
+        [System.Runtime.InteropServices.DllImport("shell32.dll")]
+        static extern void SHChangeNotify(int e, int f, IntPtr i1, IntPtr i2);
+
+        // 通知外壳刷新桌面，隐藏后的旧图标及时从桌面掉下去
+        static void RefreshDesktop()
+        {
+            try { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); } catch { }
+        }
+
+        // 把桌面顶层目录收进右侧文件夹格：给它们加隐藏属性，桌面不再重复显示图标（格子仍按真实路径读取）
+        public static void CollectDesktopFolders()
+        {
+            List<string> hidden = new List<string>();
+            try { if (File.Exists(HiddenFile)) hidden.AddRange(File.ReadAllLines(HiddenFile, Encoding.UTF8)); } catch { }
+            try
+            {
+                foreach (string d in Directory.GetDirectories(Desktop))
+                {
+                    FileAttributes attr = File.GetAttributes(d);
+                    if ((attr & FileAttributes.Hidden) == 0)
+                    {
+                        File.SetAttributes(d, attr | FileAttributes.Hidden);
+                        if (!hidden.Contains(d)) hidden.Add(d);
+                    }
+                }
+                File.WriteAllLines(HiddenFile, hidden.ToArray(), Encoding.UTF8);
+                RefreshDesktop();
+            }
+            catch (Exception ex) { Log("收集文件夹失败：" + ex.Message); }
+        }
+
+        // 把单个桌面顶层目录纳入「文件夹」格显示：隐藏桌面图标并记录（幂等）
+        public static void HideDesktopFolder(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return;
+            try
+            {
+                string full = path.TrimEnd('\\', '/');
+                List<string> hidden = new List<string>();
+                try { if (File.Exists(HiddenFile)) hidden.AddRange(File.ReadAllLines(HiddenFile, Encoding.UTF8)); } catch { }
+                FileAttributes attr = File.GetAttributes(full);
+                if ((attr & FileAttributes.Hidden) == 0)
+                {
+                    File.SetAttributes(full, attr | FileAttributes.Hidden);
+                    RefreshDesktop();
+                }
+                bool exists = false;
+                for (int i = 0; i < hidden.Count; i++)
+                    if (string.Equals((hidden[i] ?? "").Trim(), full, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+                if (!exists)
+                {
+                    hidden.Add(full);
+                    File.WriteAllLines(HiddenFile, hidden.ToArray(), Encoding.UTF8);
+                }
+            }
+            catch (Exception ex) { Log("隐藏桌面文件夹失败：" + ex.Message); }
+        }
+
+        // 从「文件夹」格拖回桌面：取消隐藏，让图标重新显示在桌面上
+        public static void UnhideDesktopFolder(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return;
+            try
+            {
+                string full = path.TrimEnd('\\', '/');
+                FileAttributes attr = File.GetAttributes(full);
+                if ((attr & FileAttributes.Hidden) != 0)
+                {
+                    File.SetAttributes(full, attr & ~FileAttributes.Hidden);
+                    RefreshDesktop();
+                }
+                if (File.Exists(HiddenFile))
+                {
+                    List<string> hidden = new List<string>(File.ReadAllLines(HiddenFile, Encoding.UTF8));
+                    int n = hidden.RemoveAll(delegate(string x) { return string.Equals((x ?? "").Trim(), full, StringComparison.OrdinalIgnoreCase); });
+                    if (n > 0) File.WriteAllLines(HiddenFile, hidden.ToArray(), Encoding.UTF8);
+                }
+            }
+            catch (Exception ex) { Log("取消隐藏桌面文件夹失败：" + ex.Message); }
+        }
+
+        // 卸载/还原时取消隐藏我们处理过的文件夹
+        public static void RestoreDesktopFolders()
+        {
+            try
+            {
+                if (!File.Exists(HiddenFile)) return;
+                foreach (string d in File.ReadAllLines(HiddenFile, Encoding.UTF8))
+                {
+                    if (Directory.Exists(d))
+                    {
+                        FileAttributes attr = File.GetAttributes(d);
+                        File.SetAttributes(d, attr & ~FileAttributes.Hidden);
+                    }
+                }
+                File.Delete(HiddenFile);
+                RefreshDesktop();
+            }
+            catch { }
+        }
+    }
+
+    // ---------------------------------------------------------------- Win32
+    // Win11 暗色主题：让原生滚动条、菜单也变成深色，跟格子观感统一
+    static class Ux
+    {
+        [DllImport("uxtheme.dll", EntryPoint = "#135")]
+        static extern int SetPreferredAppMode(int mode);   // 2 = 强制深色
+        [DllImport("uxtheme.dll", EntryPoint = "#136")]
+        static extern void FlushMenuThemes();
+
+        public static void Dark()
+        {
+            try { SetPreferredAppMode(2); FlushMenuThemes(); }
+            catch { }
+        }
+    }
+
+    static class Native
+    {
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr FindWindow(string cls, string win);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string win);
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+        [DllImport("user32.dll")]
+        public static extern bool ReleaseCapture();
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        // 开启 ListView 原生双缓冲扩展样式：EnableVisualStyles 下 comctl32 在频繁
+        // 增删项/重建 ImageList 时会在 WndProc 回调里偶发 AccessViolationException，
+        // LVS_EX_DOUBLEBUFFER 是社区与微软文档通用的规避手段（自测#19）。
+        public const int LVM_SETEXTENDEDLISTVIEWSTYLE = 0x1036;
+        public const int LVS_EX_DOUBLEBUFFER = 0x00010000;
+        public static void EnableListViewDoubleBuffer(System.Windows.Forms.ListView lv)
+        {
+            try
+            {
+                if (lv == null) return;
+                // 读取 Handle 会强制创建原生句柄，之后才能设置扩展样式
+                IntPtr h = lv.Handle;
+                SendMessage(h, LVM_SETEXTENDEDLISTVIEWSTYLE,
+                    new IntPtr(LVS_EX_DOUBLEBUFFER), new IntPtr(LVS_EX_DOUBLEBUFFER));
+            }
+            catch { }
+        }
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowScrollBar(IntPtr hWnd, int wBar, bool bShow);
+        [DllImport("user32.dll")]
+        public static extern bool HideCaret(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool GetCaretPos(out Point lpPoint);
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetParent(IntPtr child, IntPtr newParent);
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetParent(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+        public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+
+        public static bool IsDesktopShell(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return true;
+            StringBuilder sb = new StringBuilder(256);
+            GetClassName(h, sb, sb.Capacity);
+            string c = sb.ToString();
+            return c == "Progman" || c == "WorkerW" || c == "SHELLDLL_DefView" || c == "SysListView32";
+        }
+
+        static IntPtr desktopHost = IntPtr.Zero;
+        [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(POINT p);
+        public struct POINT { public int X, Y; }
+
+        // Win11 桌面上真正显示图标的那层窗口：
+        // 可能挂在 Progman 下，也可能挂在某个 WorkerW 下（换了壁纸/多显示器时）。
+        // 格子必须插在「这一层」的上面，否则会被桌面盖住 —— 表现就是格子看不见、点不动。
+        public static IntPtr IconHost()
+        {
+            IntPtr prog = FindWindow("Progman", null);
+            IntPtr dv = FindWindowEx(prog, IntPtr.Zero, "SHELLDLL_DefView", null);
+            if (dv != IntPtr.Zero) return prog;
+
+            IntPtr found = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                IntPtr c = FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null);
+                if (c != IntPtr.Zero) { found = h; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return found != IntPtr.Zero ? found : prog;
+        }
+
+        // 桌面壁纸宿主（Progman），保留旧名字给其它逻辑用
+        public static IntPtr DesktopHost()
+        {
+            if (desktopHost == IntPtr.Zero || !IsWindow(desktopHost))
+                desktopHost = IconHost();
+            return desktopHost;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+
+        // SetWindowPos 的 hwndInsertAfter 是「排在谁后面（也就是在谁下面）」，
+        // 想插到桌面之上、普通窗口之下，就要传「桌面那一层上面紧挨着的窗口」。
+        public static IntPtr WinAbove(IntPtr host)
+        {
+            if (host == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr prev = GetWindow(host, 3);   // GW_HWNDPREV = z 序里更靠上的那个
+            return prev;                        // 0 表示没有更上的窗口，等同 HWND_TOP
+        }
+        [DllImport("user32.dll")]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
+        [DllImport("user32.dll")]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int index);
+        [DllImport("user32.dll")]
+        public static extern int SetWindowLong(IntPtr hWnd, int index, int value);
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
+        [DllImport("user32.dll")]
+        public static extern bool SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteObject(IntPtr hObj);
+
+        public const int GWL_STYLE = -16;
+        public const int WS_CHILD = 0x40000000;
+        public const int WS_POPUP = unchecked((int)0x80000000);
+        const int WS_EX_NOACTIVATE = 0x08000000;
+        const int WS_EX_APPWINDOW = 0x00040000;
+        const uint SWP_NOACTIVATE = 0x0010;
+        const uint SWP_FRAMECHANGED = 0x0020;
+        const uint SWP_SHOWWINDOW = 0x0040;
+
+        // 把窗口挂成桌面壁纸层（WorkerW/Progman）的子窗口：
+        // SetParent 不会自动改窗口样式，必须手动去掉 WS_POPUP、加上 WS_CHILD，
+        // 否则子窗口不参与桌面绘制，看起来就是「格子不见了」。
+        public static void AttachToDesktop(IntPtr hwnd, IntPtr host, Rectangle bounds)
+        {
+            SetParent(hwnd, host);
+            int style = GetWindowLong(hwnd, GWL_STYLE);
+            style = (style | WS_CHILD) & ~WS_POPUP;
+            SetWindowLong(hwnd, GWL_STYLE, style);
+            int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+            ex = (ex | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW;
+            SetWindowLong(hwnd, GWL_EXSTYLE, ex);
+            SetWindowPos(hwnd, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        }
+
+        public static IntPtr FindWallpaperHost()
+        {
+            IntPtr progman = FindWindow("Progman", null);
+            IntPtr res;
+            // 让 Progman 生成 WorkerW
+            SendMessageTimeout(progman, 0x052C, IntPtr.Zero, IntPtr.Zero, 0, 800, out res);
+            IntPtr worker = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr top, IntPtr p)
+            {
+                IntPtr def = FindWindowEx(top, IntPtr.Zero, "SHELLDLL_DefView", null);
+                if (def != IntPtr.Zero)
+                {
+                    IntPtr w = FindWindowEx(IntPtr.Zero, top, "WorkerW", null);
+                    if (w != IntPtr.Zero) worker = w;
+                }
+                return true;
+            }, IntPtr.Zero);
+            if (worker != IntPtr.Zero) return worker;
+            // 少数环境：DefView 直接在 Progman 下
+            IntPtr d2 = FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+            if (d2 != IntPtr.Zero)
+            {
+                IntPtr w2 = FindWindowEx(progman, IntPtr.Zero, "WorkerW", null);
+                if (w2 != IntPtr.Zero) return w2;
+                return progman;
+            }
+            return IntPtr.Zero;
+        }
+    }
+
+    // ---------------------------------------------------------------- 桌面图标自动对齐
+    // 桌面图标由 explorer.exe 的 SysListView32 绘制，格子是插在它上面的分层窗口。
+    // 图标落在半透明方格下方时，图标与文字会和格内条目叠在一起（看起来「挤到一起」）。
+    // 这里在格子变动后把桌面图标吸附到系统网格，并挪到方格之外的空位。
+    // 只在事件驱动时机执行（启动、拖动/缩放结束、布局变更、菜单点击），无常驻轮询。
+    static class DesktopIconAlign
+    {
+        const uint LVM_GETITEMCOUNT     = 0x1004;
+        const uint LVM_GETITEMPOSITION  = 0x1010;
+        const uint LVM_SETITEMPOSITION  = 0x100F;
+        const int  LVS_AUTOARRANGE      = 0x0100;
+        const uint PROCESS_VM_OPERATION = 0x0008;
+        const uint PROCESS_VM_READ      = 0x0010;
+        const uint PROCESS_VM_WRITE     = 0x0020;
+        const uint MEM_COMMIT = 0x1000, MEM_RELEASE = 0x8000, PAGE_READWRITE = 0x04;
+        const int SM_CXICONSPACING = 38, SM_CYICONSPACING = 39;
+
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll")] static extern IntPtr VirtualAllocEx(IntPtr h, IntPtr addr, uint size, uint type, uint protect);
+        [DllImport("kernel32.dll")] static extern bool VirtualFreeEx(IntPtr h, IntPtr addr, uint size, uint type);
+        [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, uint size, out uint read);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+        static System.Windows.Forms.Timer pending;
+
+        public static int SpacingX { get { int v = GetSystemMetrics(SM_CXICONSPACING); return v >= 48 ? v : 76; } }
+        public static int SpacingY { get { int v = GetSystemMetrics(SM_CYICONSPACING); return v >= 48 ? v : 76; } }
+
+        // 找到真正画桌面图标的 ListView（Win11 / 多显示器下 DefView 可能挂在某个 WorkerW 下）
+        public static IntPtr FindListView()
+        {
+            try
+            {
+                List<IntPtr> lvs = new List<IntPtr>();
+                IntPtr prog = Native.FindWindow("Progman", null);
+                AddDefView(lvs, prog);
+                IntPtr host = Native.IconHost();
+                if (host != prog) AddDefView(lvs, host);
+                Native.EnumWindows(delegate(IntPtr h, IntPtr l) { AddDefView(lvs, h); return true; }, IntPtr.Zero);
+                IntPtr fallback = IntPtr.Zero;
+                IntPtr res;
+                foreach (IntPtr lv in lvs)
+                {
+                    if (fallback == IntPtr.Zero) fallback = lv;
+                    // 有图标的那层才是桌面图标视图；一律用超时发送，避免桌面无响应时拖住托盘
+                    if (Native.SendMessageTimeout(lv, LVM_GETITEMCOUNT, IntPtr.Zero, IntPtr.Zero, 0, 150, out res) != IntPtr.Zero
+                        && res.ToInt32() > 0) return lv;
+                }
+                return fallback;
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        static void AddDefView(List<IntPtr> lvs, IntPtr parent)
+        {
+            if (parent == IntPtr.Zero) return;
+            IntPtr dv = Native.FindWindowEx(parent, IntPtr.Zero, "SHELLDLL_DefView", null);
+            if (dv == IntPtr.Zero) return;
+            IntPtr lv = Native.FindWindowEx(dv, IntPtr.Zero, "SysListView32", null);
+            if (lv != IntPtr.Zero && !lvs.Contains(lv)) lvs.Add(lv);
+        }
+
+        // 当前显示的方格矩形（物理像素），作为桌面图标禁区。
+        // 优先用真实窗口 Bounds：收起只有 30px 高、文件格抽屉可能只露右缘细条，按 Cfg 会误禁一大片。
+        public static List<Rectangle> Blocks()
+        {
+            List<Rectangle> rs = new List<Rectangle>();
+            try
+            {
+                TrayApp app = TrayApp.Current;
+                if (app != null)
+                    foreach (LayeredGrid f in app.AllForms)
+                    {
+                        if (f == null || f.IsDisposed || f.Cfg == null || !f.Cfg.Enabled) continue;
+                        Rectangle r = f.Bounds;
+                        if (r.Width > 0 && r.Height > 0) rs.Add(r);
+                    }
+            }
+            catch { }
+            if (rs.Count == 0)
+            {
+                try
+                {
+                    foreach (GridCfg g in AppData.Grids)
+                    {
+                        if (g == null || !g.Enabled) continue;
+                        int x = Dpi.S(g.X), y = Dpi.S(g.Y), w = Dpi.S(g.W), h = Dpi.S(g.H);
+                        if (w > 0 && h > 0) rs.Add(new Rectangle(x, y, w, h));
+                    }
+                }
+                catch { }
+            }
+            return rs;
+        }
+
+        // 纯算法：把每个图标放到离原位最近的可用网格点（可用 = 不与方格相交、不与已放置图标重合）。
+        // 与真实桌面解耦，供探针直接断言：全部落在网格上、互不重合、避开方格、就近搬移。
+        public static Point[] Plan(Rectangle area, int sx, int sy, List<Rectangle> blocks, Point[] cur)
+        {
+            if (cur == null) return new Point[0];
+            if (sx < 24) sx = 76;
+            if (sy < 24) sy = 76;
+            int cols = Math.Max(1, area.Width / sx);
+            int rows = Math.Max(1, area.Height / sy);
+            bool[,] usable = new bool[cols, rows];
+            bool[,] used = new bool[cols, rows];
+            for (int c = 0; c < cols; c++)
+                for (int r = 0; r < rows; r++)
+                {
+                    Rectangle cell = new Rectangle(area.X + c * sx, area.Y + r * sy, sx, sy);
+                    bool ok = true;
+                    if (blocks != null)
+                        foreach (Rectangle b in blocks)
+                            if (cell.IntersectsWith(b)) { ok = false; break; }
+                    usable[c, r] = ok;
+                }
+            Point[] res = new Point[cur.Length];
+            for (int i = 0; i < cur.Length; i++)
+            {
+                int bc = -1, br = -1;
+                long best = long.MaxValue;
+                for (int c = 0; c < cols; c++)
+                    for (int r = 0; r < rows; r++)
+                    {
+                        if (!usable[c, r] || used[c, r]) continue;
+                        long dx = (long)(area.X + c * sx) - cur[i].X;
+                        long dy = (long)(area.Y + r * sy) - cur[i].Y;
+                        long d = dx * dx + dy * dy;
+                        if (d < best) { best = d; bc = c; br = r; }
+                    }
+                if (bc < 0) { res[i] = cur[i]; continue; }
+                used[bc, br] = true;
+                res[i] = new Point(area.X + bc * sx, area.Y + br * sy);
+            }
+            return res;
+        }
+
+        static string BackupFile { get { return Path.Combine(AppData.DataRoot, "deskicons.ini"); } }
+
+        // 只保留第一次（最原始）的桌面布局，随时可以恢复
+        static void SaveBackup(Point[] cur)
+        {
+            try
+            {
+                if (File.Exists(BackupFile)) return;
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < cur.Length; i++)
+                    sb.Append(i).Append("=").Append(cur[i].X).Append(",").Append(cur[i].Y).Append(Environment.NewLine);
+                File.WriteAllText(BackupFile, sb.ToString(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        public static bool HasBackup { get { try { return File.Exists(BackupFile); } catch { return false; } } }
+
+        // 恢复自动对齐前的桌面图标位置（按索引写回），成功则删除备份
+        public static bool Restore()
+        {
+            return RestoreFrom(FindListView());
+        }
+
+        public static bool RestoreFrom(IntPtr lv)
+        {
+            if (lv == IntPtr.Zero || !HasBackup) return false;
+            try
+            {
+                string[] lines = File.ReadAllLines(BackupFile, Encoding.UTF8);
+                int n = 0;
+                foreach (string ln in lines)
+                {
+                    string[] p = ln.Split('=');
+                    if (p.Length != 2) continue;
+                    string[] xy = p[1].Split(',');
+                    int idx, x, y;
+                    if (xy.Length != 2) continue;
+                    if (!int.TryParse(p[0], out idx) || !int.TryParse(xy[0], out x) || !int.TryParse(xy[1], out y)) continue;
+                    if (SetPos(lv, idx, x, y)) n++;
+                }
+                try { File.Delete(BackupFile); } catch { }
+                return n > 0;
+            }
+            catch { return false; }
+        }
+
+        static bool SetPos(IntPtr lv, int idx, int x, int y)
+        {
+            // MAKELPARAM 的 x/y 是有符号 16 位；副屏位于主屏左侧时桌面坐标可能为负
+            if (x < -32768 || x > 32767 || y < -32768 || y > 32767) return false;
+            try
+            {
+                IntPtr res;
+                return Native.SendMessageTimeout(lv, LVM_SETITEMPOSITION, new IntPtr(idx), new IntPtr(Pack(x, y)), 0, 300, out res) != IntPtr.Zero;
+            }
+            catch { return false; }
+        }
+
+        // LVM_SETITEMPOSITION 的 lParam = MAKELPARAM(x, y)：低 16 位 x、高 16 位 y
+        public static int Pack(int x, int y) { return (y << 16) | (x & 0xFFFF); }
+
+        // 执行一次自动对齐。返回移动的图标数；-1 表示桌面 ListView 不可用或权限不足。
+        public static int Apply()
+        {
+            return ApplyTo(FindListView());
+        }
+
+        public static int ApplyTo(IntPtr lv)
+        {
+            if (lv == IntPtr.Zero) return -1;
+            // 桌面「自动排列图标」开启时，系统会自己排成网格且覆盖手动位置；此时不介入
+            try { if ((Native.GetWindowLong(lv, Native.GWL_STYLE) & LVS_AUTOARRANGE) != 0) return 0; }
+            catch { return -1; }
+            uint pid;
+            GetWindowThreadProcessId(lv, out pid);
+            IntPtr proc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, pid);
+            if (proc == IntPtr.Zero) return -1;
+            IntPtr remote = VirtualAllocEx(proc, IntPtr.Zero, 8, MEM_COMMIT, PAGE_READWRITE);
+            if (remote == IntPtr.Zero) { CloseHandle(proc); return -1; }
+            try
+            {
+                IntPtr res;
+                if (Native.SendMessageTimeout(lv, LVM_GETITEMCOUNT, IntPtr.Zero, IntPtr.Zero, 0, 600, out res) == IntPtr.Zero) return -1;
+                int n = res.ToInt32();
+                if (n <= 0 || n > 500) return 0;
+                Point[] cur = new Point[n];
+                byte[] buf = new byte[8];
+                for (int i = 0; i < n; i++)
+                {
+                    buf[0] = buf[1] = buf[2] = buf[3] = buf[4] = buf[5] = buf[6] = buf[7] = 0;
+                    if (Native.SendMessageTimeout(lv, LVM_GETITEMPOSITION, new IntPtr(i), remote, 0, 300, out res) == IntPtr.Zero) return -1;
+                    uint read;
+                    if (!ReadProcessMemory(proc, remote, buf, 8, out read) || read < 8) return -1;
+                    cur[i] = new Point(BitConverter.ToInt32(buf, 0), BitConverter.ToInt32(buf, 4));
+                }
+                // LVM_* 的坐标是 ListView 客户区坐标（桌面视图覆盖整个虚拟屏幕），
+                // 格子/任务栏是屏幕坐标，统一减掉视图窗口原点再算排布。
+                RECT wr;
+                if (!GetWindowRect(lv, out wr)) return -1;
+                int ox = wr.Left, oy = wr.Top;
+                Rectangle client = new Rectangle(0, 0, wr.Right - wr.Left, wr.Bottom - wr.Top);
+                List<Rectangle> blocks = Blocks();
+                for (int i = 0; i < blocks.Count; i++)
+                {
+                    Rectangle r = blocks[i];
+                    blocks[i] = new Rectangle(r.X - ox, r.Y - oy, r.Width, r.Height);
+                }
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                if (wa.Bottom - oy < client.Bottom)
+                    blocks.Add(new Rectangle(0, wa.Bottom - oy, client.Width, client.Bottom - (wa.Bottom - oy)));
+                Point[] dst = Plan(client, SpacingX, SpacingY, blocks, cur);
+                SaveBackup(cur);
+                int moved = 0;
+                for (int i = 0; i < n; i++)
+                    if (dst[i] != cur[i] && SetPos(lv, i, dst[i].X, dst[i].Y)) moved++;
+                if (moved > 0) AppData.Log("桌面图标自动对齐：共 " + n + " 个，移动 " + moved + " 个");
+                return moved;
+            }
+            catch (Exception ex) { AppData.Log("桌面图标对齐失败：" + ex.Message); return -1; }
+            finally
+            {
+                VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
+                CloseHandle(proc);
+            }
+        }
+
+        // 合并短时间内的多次变动（拖动/缩放/布局预设），延时执行一次，无常驻轮询
+        public static void Schedule(int ms)
+        {
+            if (!AppData.DeskIconAutoAlign) return;
+            try
+            {
+                if (pending == null)
+                {
+                    pending = new System.Windows.Forms.Timer();
+                    pending.Tick += delegate
+                    {
+                        if (pending != null) { pending.Stop(); pending.Dispose(); pending = null; }
+                        Apply();
+                    };
+                }
+                pending.Stop();
+                pending.Interval = Math.Max(200, ms);
+                pending.Start();
+            }
+            catch { }
+        }
+        public static void Schedule() { Schedule(700); }
+    }
+
+    // ---------------------------------------------------------------- 图标缓存
+    static class Icons
+    {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct SHFILEINFO
+        {
+            public IntPtr hIcon;
+            public int iIcon;
+            public uint dwAttributes;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SHGetFileInfo(string path, uint attr, ref SHFILEINFO info, uint size, uint flags);
+
+        [DllImport("shell32.dll")]
+        static extern IntPtr SHGetFileInfo(IntPtr pidl, uint attr, ref SHFILEINFO info, uint size, uint flags);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SHParseDisplayName(string pszName, IntPtr pbc, out IntPtr ppidl, uint sfgaoIn, out uint psfgaoOut);
+
+        [DllImport("ole32.dll")]
+        static extern void CoTaskMemFree(IntPtr pv);
+
+        [DllImport("user32.dll")]
+        internal static extern bool DestroyIcon(IntPtr h);
+
+        [DllImport("shell32.dll")]
+        static extern int SHGetImageList(int iImageList, ref Guid riid, out IImageList ppv);
+
+        [ComImport, Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IImageList
+        {
+            [PreserveSig] int Add(IntPtr hbmImage, IntPtr hbmMask, ref int pi);
+            [PreserveSig] int ReplaceIcon(int i, IntPtr hicon, ref int pi);
+            [PreserveSig] int SetOverlayImage(int iImage, int iOverlay);
+            [PreserveSig] int Replace(int i, IntPtr hbmImage, IntPtr hbmMask);
+            [PreserveSig] int AddMasked(IntPtr hbmImage, int crMask, ref int pi);
+            [PreserveSig] int Draw(IntPtr pimldp);
+            [PreserveSig] int Remove(int i);
+            [PreserveSig] int GetIcon(int i, int flags, ref IntPtr picon);
+        }
+
+        const uint SHGFI_ICON = 0x100, SHGFI_PIDL = 0x8, SHGFI_LARGEICON = 0x0, SHGFI_SMALLICON = 0x1, SHGFI_SYSICONINDEX = 0x4000;
+        const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
+        const int SHIL_SMALL = 0, SHIL_EXTRALARGE = 0x2, SHIL_JUMBO = 0x4, ILD_TRANSPARENT = 0x1;
+
+        static Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>();
+
+        // 取图标非透明像素的包围盒：有些程序的大图标把小 glyph 画在帧角落、四周大片透明留白，
+        // 不裁剪直接整帧缩放会导致图标被缩成角标。
+        static Rectangle GlyphBounds(Bitmap b)
+        {
+            int minX = b.Width, minY = b.Height, maxX = -1, maxY = -1;
+            for (int y = 0; y < b.Height; y++)
+                for (int x = 0; x < b.Width; x++)
+                {
+                    if (b.GetPixel(x, y).A > 10)
+                    {
+                        if (x < minX) minX = x; if (x > maxX) maxX = x;
+                        if (y < minY) minY = y; if (y > maxY) maxY = y;
+                    }
+                }
+            if (maxX < 0) return new Rectangle(0, 0, b.Width, b.Height);
+            return new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
+        }
+
+        static Bitmap FromHIcon(IntPtr hIcon, int target)
+        {
+            using (Icon ic = Icon.FromHandle(hIcon))
+            using (Bitmap src = ic.ToBitmap())
+            {
+                Rectangle bbox = GlyphBounds(src);
+                using (Bitmap glyph = src.Clone(bbox, PixelFormat.Format32bppArgb))
+                {
+                    Bitmap bmp = new Bitmap(target, target, PixelFormat.Format32bppArgb);
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        g.Clear(Color.Transparent);
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.CompositingQuality = CompositingQuality.HighQuality;
+                        float scale = Math.Min((target * 0.9f) / glyph.Width, (target * 0.9f) / glyph.Height);
+                        int dw = (int)(glyph.Width * scale);
+                        int dh = (int)(glyph.Height * scale);
+                        int dx = (target - dw) / 2;
+                        int dy = (target - dh) / 2;
+                        g.DrawImage(glyph, dx, dy, dw, dh);
+                    }
+                    return bmp;
+                }
+            }
+        }
+
+        public static Bitmap Get(string path, bool folder)
+        {
+            string key = (folder ? "D:" : "F:") + path.ToLower();
+            if (cache.ContainsKey(key)) return cache[key];
+            Bitmap bmp = null;
+            int target = Dpi.S(44) * 2;
+            if (target < 64) target = 64;
+
+            // 先取 256×256 的系统大图标，缩小后比 32px 放大清晰得多
+            try
+            {
+                SHFILEINFO info = new SHFILEINFO();
+                SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(info), SHGFI_SYSICONINDEX);
+                Guid iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+                IImageList list;
+                IntPtr hIcon = IntPtr.Zero;
+                int hr = SHGetImageList(SHIL_JUMBO, ref iid, out list);
+                if (hr == 0 && list != null) list.GetIcon(info.iIcon, ILD_TRANSPARENT, ref hIcon);
+                if (hIcon == IntPtr.Zero)
+                {
+                    hr = SHGetImageList(SHIL_EXTRALARGE, ref iid, out list);
+                    if (hr == 0 && list != null) list.GetIcon(info.iIcon, ILD_TRANSPARENT, ref hIcon);
+                }
+                if (hIcon != IntPtr.Zero)
+                {
+                    bmp = FromHIcon(hIcon, target);
+                    DestroyIcon(hIcon);
+                }
+            }
+            catch { }
+
+            if (bmp == null)
+            {
+                try
+                {
+                    SHFILEINFO info = new SHFILEINFO();
+                    IntPtr h = SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(info), SHGFI_ICON | SHGFI_LARGEICON);
+                    if (info.hIcon != IntPtr.Zero)
+                    {
+                        bmp = FromHIcon(info.hIcon, target);
+                        DestroyIcon(info.hIcon);
+                    }
+                }
+                catch { }
+            }
+
+            if (bmp == null)
+            {
+                try
+                {
+                    Icon ic = folder ? SystemIcons.WinLogo : SystemIcons.Application;
+                    bmp = new Bitmap(target, target);
+                    using (Graphics g = Graphics.FromImage(bmp)) g.DrawIcon(ic, new Rectangle(0, 0, target, target));
+                }
+                catch { bmp = new Bitmap(target, target); }
+            }
+            cache[key] = bmp;
+            return bmp;
+        }
+
+        // 取系统自带 16px 小图标（资源管理器同款），失败返回 null
+        public static Bitmap SmallIcon(string path, bool folder)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            IntPtr pidl = IntPtr.Zero;
+            bool pidlMode = path.StartsWith("::", StringComparison.Ordinal);
+            try
+            {
+                SHFILEINFO info = new SHFILEINFO();
+                uint flags = SHGFI_ICON | SHGFI_SMALLICON;
+                if (pidlMode)
+                {
+                    uint outF;
+                    int hr = SHParseDisplayName(path, IntPtr.Zero, out pidl, 0, out outF);
+                    if (hr == 0 && pidl != IntPtr.Zero)
+                        SHGetFileInfo(pidl, 0, ref info, (uint)Marshal.SizeOf(info), SHGFI_PIDL | flags);
+                }
+                else
+                {
+                    SHGetFileInfo(path, folder ? FILE_ATTRIBUTE_DIRECTORY : 0, ref info,
+                        (uint)Marshal.SizeOf(info), flags);
+                }
+                if (info.hIcon != IntPtr.Zero)
+                {
+                    Bitmap bmp = FromHIcon(info.hIcon, 16);
+                    DestroyIcon(info.hIcon);
+                    return bmp;
+                }
+                // 拿不到图标句柄时，走系统小图标图像列表（虚拟文件夹：此电脑等）
+                int iIcon;
+                if (pidlMode)
+                {
+                    SHGetFileInfo(pidl, 0, ref info, (uint)Marshal.SizeOf(info), SHGFI_PIDL | SHGFI_SYSICONINDEX);
+                }
+                else
+                {
+                    SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(info), SHGFI_SYSICONINDEX);
+                }
+                iIcon = info.iIcon;
+                if (iIcon >= 0)
+                {
+                    Guid iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+                    IImageList list;
+                    int hr = SHGetImageList(SHIL_SMALL, ref iid, out list);
+                    if (hr == 0 && list != null)
+                    {
+                        IntPtr hi = IntPtr.Zero;
+                        list.GetIcon(iIcon, ILD_TRANSPARENT, ref hi);
+                        if (hi != IntPtr.Zero)
+                        {
+                            Bitmap bmp = FromHIcon(hi, 16);
+                            DestroyIcon(hi);
+                            return bmp;
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (pidl != IntPtr.Zero) CoTaskMemFree(pidl);
+            }
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------- 壁纸毛玻璃
+    // 格子贴在桌面层，背后就是壁纸。把对应区域的壁纸取出来做降采样模糊，
+    // 再按控件位置切片绘制，就能得到真正的“毛玻璃”而不是单纯调透明度。
+    // 主题：深色 / 浅色 / 跟随系统
+    static class Theme
+    {
+        public static bool Light;
+
+        public static void Apply()
+        {
+            string t = AppData.ThemeName;
+            if (t == "light") Light = true;
+            else if (t == "dark") Light = false;
+            else
+            {
+                object v = Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme", 0);
+                Light = (v is int && (int)v == 1);
+            }
+        }
+
+        public static Color Panel { get { return Light ? Color.FromArgb(240, 241, 243) : Color.FromArgb(17, 22, 31); } }
+        // 背景不透明度因子（0..1）：透明度滑杆越大越透，背景越淡；全局作用于所有方格背景
+        public static double Opacity
+        {
+            get { return Math.Max(0, Math.Min(100, 100 - AppData.Transparency)) / 100.0; }
+        }
+        // 格子底色不透明度：随透明度滑块变化，越透底色越淡，保证桌面图标可读
+        public static int BgAlpha { get { return (int)(230 * Opacity); } }
+        // 弹窗遮罩不透明度：同样跟随透明度设置
+        public static int VeilAlpha { get { int op = 100 - AppData.Transparency; return (int)(op / 100.0 * 210); } }
+        public static Color Text { get { return Light ? Color.FromArgb(31, 35, 41) : Color.FromArgb(238, 243, 250); } }
+        // 格子是叠加在壁纸上的透明层，标题/条目文字固定用浅色配黑投影，不随面板浅色主题变黑
+        public static Color GridText { get { return Color.FromArgb(238, 243, 250); } }
+        public static Color GridHint { get { return Color.FromArgb(174, 185, 204); } }
+        public static Color WindowBg { get { return Light ? Color.FromArgb(245, 246, 247) : Color.FromArgb(24, 28, 37); } }
+        public static Color BarBg { get { return Light ? Color.FromArgb(240, 241, 243) : Color.FromArgb(18, 22, 30); } }
+        // 顶部标题条：比下方工具条略微加深，两行有色差区分
+        public static Color TopBar { get { return Light ? Color.FromArgb(236, 238, 241) : Color.FromArgb(13, 17, 25); } }
+        public static Color FieldBg { get { return Light ? Color.FromArgb(255, 255, 255) : Color.FromArgb(34, 37, 46); } }
+        public static Color RowBg { get { return Light ? Color.FromArgb(252, 252, 254) : Color.FromArgb(30, 33, 42); } }
+        public static Color Hint { get { return Light ? Color.FromArgb(138, 144, 153) : Color.FromArgb(128, 138, 156); } }
+        public static Color Placeholder { get { return Light ? Color.FromArgb(110, 118, 134) : Color.FromArgb(182, 192, 208); } }
+        // 强调色（琥珀金）与浅底、描边
+        public static Color Accent { get { return Light ? Color.FromArgb(201, 150, 43) : Color.FromArgb(224, 180, 84); } }
+        public static Color AccentLight { get { return Light ? Color.FromArgb(251, 243, 226) : Color.FromArgb(52, 44, 24); } }
+        public static Color Border { get { return Light ? Color.FromArgb(229, 230, 235) : Color.FromArgb(56, 60, 70); } }
+        // 透明键色：格内中间区域用它垫底并被 TransparencyKey 抠成全透明，直接透出真实壁纸
+        public static readonly Color Key = Color.FromArgb(255, 0, 255);
+    }
+
+    // 格格坞等级：按「实际使用天数」，22 级「群芳廿二品」，每级一枚独立花名徽记。
+    // 名次 22 → 1 对应 Lv.1 → Lv.22；门槛天数沿用原有 22 级表，等级数量不变，且不再分小级。
+    static class Level
+    {
+        // 徽记资源键：与 skins\levels_flower_v3 下的文件一一对应，倒序即「由低到高」
+        public static readonly string[] Keys = {
+            "wisteria", "multiflora", "pomegranate", "pear", "peach", "apricot", "wintersweet", "cotton_rose",
+            "crape_myrtle", "crabapple", "magnolia", "herb_peony", "narcissus", "osmanthus", "orchid",
+            "camellia", "azalea", "rose", "lotus", "chrysanthemum", "peony", "plum"
+        };
+        public static readonly string[] Names = {
+            "紫藤", "蔷薇", "石榴花", "梨花", "桃花", "杏花", "腊梅", "木芙蓉",
+            "紫薇", "海棠", "玉兰", "芍药", "水仙", "桂花", "兰花",
+            "茶花", "杜鹃", "月季", "荷花", "菊花", "牡丹", "梅花"
+        };
+        public static readonly string[] NamesEn = {
+            "Wisteria", "Multiflora Rose", "Pomegranate", "Pear Blossom", "Peach Blossom", "Apricot Blossom",
+            "Wintersweet", "Cotton Rose", "Crape Myrtle", "Crabapple", "Yulan Magnolia", "Herbaceous Peony",
+            "Narcissus", "Osmanthus", "Orchid", "Camellia", "Azalea", "Chinese Rose", "Lotus",
+            "Chrysanthemum", "Peony", "Plum Blossom"
+        };
+
+        // 每一级的门槛（累计实际使用天数）：Lv.1 紫藤 起始，Lv.22 梅花 需 3650 天（约 10 年）
+        public static readonly int[] Days = {
+            0, 2, 10,
+            26, 52, 90,
+            142, 210, 296,
+            400, 526, 672,
+            842, 1038, 1260,
+            1508, 1786, 2094,
+            2432, 2802, 3206,
+            3650
+        };
+
+        public static int Count { get { return Days.Length; } }
+
+        // 兼容旧调用：现在每一级即一个独立徽记，不再有段位 / 小级
+        public static int TierOf(int i)
+        {
+            if (i < 0) i = 0;
+            if (i >= Days.Length) i = Days.Length - 1;
+            return i;
+        }
+        public static int SubOf(int i) { return -1; }
+
+        // 约合时长：由门槛天数直接推算，避免手写与数据对不上
+        public static string ApproxText(int i)
+        {
+            if (i < 0 || i >= Days.Length) i = 0;
+            bool en = AppData.Lang == "en";
+            int d = Days[i];
+            if (i == 0) return en ? "Start" : "起始";
+            if (d < 14) return en ? d + " days" : d + " 天";
+            if (d < 60)
+            {
+                int w = (int)Math.Round(d / 7.0); if (w < 1) w = 1;
+                return en ? "~" + w + " weeks" : "约 " + w + " 周";
+            }
+            if (d < 365)
+            {
+                int m = (int)Math.Round(d / 30.44); if (m < 1) m = 1;
+                return en ? "~" + m + " months" : "约 " + m + " 个月";
+            }
+            double y = d / 365.25;
+            string ys = y.ToString(y < 10 ? "0.#" : "0", System.Globalization.CultureInfo.InvariantCulture);
+            return en ? "~" + ys + " years" : "约 " + ys + " 年";
+        }
+
+        public static int Need(int i) { return (i < 0 || i >= Days.Length) ? 0 : Days[i]; }
+
+        public static int SpanTo(int i)
+        {
+            if (i <= 0 || i >= Days.Length) return 0;
+            return Days[i] - Days[i - 1];
+        }
+
+        static Dictionary<string, Bitmap> _cache = new Dictionary<string, Bitmap>();
+        static Dictionary<string, Bitmap> _cacheS = new Dictionary<string, Bitmap>();
+
+        public static int IndexOf(int days)
+        {
+            int r = 0;
+            for (int i = 0; i < Days.Length; i++) if (days >= Days[i]) r = i;
+            return r;
+        }
+
+        // 等级唯一权威来源：签名账本里的实际使用天数（AppData.LevelDays 只是它的只读镜像）
+        public static int Index() { return IndexOf(Math.Max(0, AppData.LevelDays)); }
+
+        public static string Name(int i)
+        {
+            if (i < 0 || i >= Names.Length) i = 0;
+            return AppData.Lang == "en" ? NamesEn[i] : Names[i];
+        }
+
+        // 每一级一枚独立徽记
+        public static string Key(int i)
+        {
+            if (i < 0 || i >= Keys.Length) i = 0;
+            return Keys[i];
+        }
+
+        // 使用天数达到门槛即「获得」该级徽章
+        public static bool IsUnlocked(int i) { return i >= 0 && i < Count && i <= Index(); }
+
+        // 佩戴：默认佩戴已获得的最高等级徽章；BadgeWorn=-1 表示跟随最高等级
+        public static int WornIndex()
+        {
+            int cur = Index();
+            int w = AppData.BadgeWorn;
+            if (w < 0 || w > cur || !IsUnlocked(w)) return cur;
+            return w;
+        }
+
+        public static string WornName() { return Name(WornIndex()); }
+
+        // Lv.3 水仙
+        public static string Title()
+        {
+            int i = Index();
+            return "Lv." + (i + 1) + " " + Name(i);
+        }
+
+        public static int DaysToNext()
+        {
+            int i = Index();
+            if (i >= Days.Length - 1) return -1;
+            return Math.Max(0, Days[i + 1] - AppData.LevelDays);
+        }
+
+        public static float Progress()
+        {
+            int i = Index();
+            if (i >= Days.Length - 1) return 1f;
+            int span = Math.Max(1, Days[i + 1] - Days[i]);
+            float v = (AppData.LevelDays - Days[i]) / (float)span;
+            return Math.Max(0f, Math.Min(1f, v));
+        }
+
+        public static string NextName()
+        {
+            int i = Index();
+            return i >= Days.Length - 1 ? "" : Name(i + 1);
+        }
+
+        public static string Tip()
+        {
+            int i = Index();
+            int n = DaysToNext();
+            bool en = AppData.Lang == "en";
+            string worn = en ? "\nWearing: " + WornName() : "\n当前佩戴：" + WornName();
+            if (en)
+            {
+                string e = "GeGeWu " + Title() + " · " + AppData.LevelDays + " days used";
+                if (n > 0) e += "\n" + n + " days to " + Name(i + 1);
+                else if (n == 0) e += "\nPromotes to " + Name(i + 1) + " tomorrow";
+                return e + worn;
+            }
+            string s = "格格坞 " + Title() + " · 实际使用 " + AppData.LevelDays + " 天";
+            if (n > 0) s += "\n距 " + Name(i + 1) + " 还需 " + n + " 天";
+            else if (n == 0) s += "\n明天即可升到 " + Name(i + 1);
+            return s + worn;
+        }
+
+        // 18-24px 小尺寸：直接用专门的小图资源，避免 96px 缩到 20px 糊掉
+        public static Bitmap BadgeSmall(int size)
+        {
+            return BadgeSmallOf(WornIndex(), size);
+        }
+
+        public static Bitmap BadgeSmallOf(int i, int size)
+        {
+            string tk = Key(i);
+            string key = tk + "_s" + size;
+            Bitmap b;
+            if (_cacheS.TryGetValue(key, out b)) return b;
+            b = LoadBadge("lvls_" + tk + ".png", size);
+            _cacheS[key] = b;
+            return b;
+        }
+
+        public static Bitmap Badge(int size) { return BadgeOf(WornIndex(), size); }
+
+        // 指定等级的徽章，用于升级规则表 / 徽章墙
+        public static Bitmap BadgeOf(int i, int size)
+        {
+            if (i < 0 || i >= Days.Length) i = 0;
+            string tk = Key(i);
+            string key = tk + "_" + size;
+            Bitmap b;
+            if (_cache.TryGetValue(key, out b)) return b;
+            b = LoadBadge("lvl_" + tk + ".png", size);
+            _cache[key] = b;
+            return b;
+        }
+
+        static Bitmap LoadBadge(string res, int size)
+        {
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                using (Stream st = asm.GetManifestResourceStream(res))
+                {
+                    if (st == null) return null;
+                    using (Bitmap src = new Bitmap(st))
+                    {
+                        Bitmap b = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+                        using (Graphics g = Graphics.FromImage(b))
+                        {
+                            g.Clear(Color.Transparent);
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = SmoothingMode.AntiAlias;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.DrawImage(src, 0, 0, size, size);
+                        }
+                        return b;
+                    }
+                }
+            }
+            catch { return null; }
+        }
+
+        // 作为软件 logo 用：返回全新副本，调用方可以安全 Dispose
+        public static Bitmap LogoBitmap(int size)
+        {
+            Bitmap src = BadgeOf(WornIndex(), size);
+            if (src == null) return null;
+            Bitmap b = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.Clear(Color.Transparent);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(src, 0, 0, size, size);
+            }
+            return b;
+        }
+    }
+
+    // 等级数据保险箱：等级只由「实际使用天数」决定。
+    // 天数账本 = 每日戳的 HMAC 链 + 整包签名（data\level.ggdat），改 settings.ini 的 levelDays、
+    // 改 gege.db 里某个字段或执行一条 SQL 都不会改变等级；换机 / 重装靠导出包里的账本恢复。
+    static class LevelVault
+    {
+        const string Magic = "GGWU-LVL1";
+        const string Seed = "GGWU-SEED-2026-OLIVE";
+        static readonly List<string> dates = new List<string>();
+        static readonly List<string> chain = new List<string>();
+        public static int Days = 1;
+        public static string First = "";
+        public static string Last = "";
+        static bool ready = false;
+        static bool testMode = false;
+
+        public static string FilePath { get { return Path.Combine(AppData.DataRoot, "level.ggdat"); } }
+
+        // 运行期拼装密钥，避免以单个明文常量出现在文件 / 资源里
+        static byte[] Secret()
+        {
+            byte[] k = new byte[32];
+            for (int i = 0; i < k.Length; i++) k[i] = (byte)(0x5A ^ (i * 7));
+            string[] parts = { "GeGeWu", "LevelVault", "BaiGe", "Olive", "2026", "0x5A3C", "QunFang" };
+            foreach (string p in parts)
+            {
+                byte[] b = Encoding.UTF8.GetBytes(p);
+                for (int j = 0; j < b.Length; j++) k[(j * 3 + b.Length) % k.Length] ^= (byte)(b[j] ^ (j * 13));
+            }
+            return k;
+        }
+
+        static string Hex(byte[] b)
+        {
+            StringBuilder sb = new StringBuilder(b.Length * 2);
+            for (int i = 0; i < b.Length; i++) sb.Append(b[i].ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+
+        public static string Mac(string text)
+        {
+            using (HMACSHA1 h = new HMACSHA1(Secret()))
+                return Hex(h.ComputeHash(Encoding.UTF8.GetBytes(text)));
+        }
+
+        public static string Sha(string text)
+        {
+            using (SHA1Managed h = new SHA1Managed())
+                return Hex(h.ComputeHash(Encoding.UTF8.GetBytes(text)));
+        }
+
+        static string Token(string prev, string date) { return Mac(prev + "|" + date).Substring(0, 16); }
+
+        static string DatesText() { return string.Join(";", dates.ToArray()); }
+        static string ChainText() { return string.Join(";", chain.ToArray()); }
+
+        static string Canonical(string first, string last, string ds, string cs)
+        {
+            return Magic + "\nfirst=" + first + "\nlast=" + last + "\ndates=" + ds + "\nchain=" + cs;
+        }
+
+        static string Blob(string first, string last, string ds, string cs, string sig)
+        {
+            return Magic + "\n" +
+                   "first=" + first + "\n" +
+                   "last=" + last + "\n" +
+                   "dates=" + ds + "\n" +
+                   "chain=" + cs + "\n" +
+                   "sig=" + sig + "\n";
+        }
+
+        public static string CurrentBlob()
+        {
+            return Blob(First, Last, DatesText(), ChainText(), Mac(Canonical(First, Last, DatesText(), ChainText())));
+        }
+
+        // 校验一份账本（导出包里的 level.ggdat 在落地前先过这一关）
+        public static bool ValidateBlob(string text, out int days)
+        {
+            days = 0;
+            try
+            {
+                string[] lines = text.Replace("\r\n", "\n").Split('\n');
+                if (lines.Length == 0 || lines[0] != Magic) return false;
+                string first = "", last = "", ds = "", cs = "", sig = "";
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    string[] p = lines[i].Split(new char[] { '=' }, 2);
+                    if (p.Length != 2) continue;
+                    if (p[0] == "first") first = p[1];
+                    else if (p[0] == "last") last = p[1];
+                    else if (p[0] == "dates") ds = p[1];
+                    else if (p[0] == "chain") cs = p[1];
+                    else if (p[0] == "sig") sig = p[1];
+                }
+                if (sig.Length != 40 || Mac(Canonical(first, last, ds, cs)) != sig) return false;
+                string[] dd = ds.Length == 0 ? new string[0] : ds.Split(';');
+                string[] cc = cs.Length == 0 ? new string[0] : cs.Split(';');
+                if (dd.Length == 0 || dd.Length != cc.Length) return false;
+                DateTime firstD;
+                if (!DateTime.TryParse(first, out firstD)) return false;
+                if (last != dd[dd.Length - 1] || first != dd[0]) return false;
+                string prev = Seed;
+                string today = DateTime.Now.ToString("yyyy-MM-dd");
+                for (int i = 0; i < dd.Length; i++)
+                {
+                    if (dd[i].Length != 10 || string.CompareOrdinal(dd[i], today) > 0) return false;
+                    if (i > 0 && string.CompareOrdinal(dd[i], dd[i - 1]) <= 0) return false;
+                    if (Token(prev, dd[i]) != cc[i]) return false;
+                    prev = cc[i];
+                }
+                int cap = (DateTime.Now.Date - firstD.Date).Days + 1;
+                if (cap < 1) cap = 1;
+                days = Math.Min(dd.Length, cap);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static bool LoadFile()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return false;
+                string text = File.ReadAllText(FilePath, Encoding.UTF8);
+                string[] lines = text.Replace("\r\n", "\n").Split('\n');
+                if (lines.Length == 0 || lines[0] != Magic) return false;
+                string first = "", last = "", ds = "", cs = "", sig = "";
+                for (int i = 1; i < lines.Length; i++)
+                {
+                    string[] p = lines[i].Split(new char[] { '=' }, 2);
+                    if (p.Length != 2) continue;
+                    if (p[0] == "first") first = p[1];
+                    else if (p[0] == "last") last = p[1];
+                    else if (p[0] == "dates") ds = p[1];
+                    else if (p[0] == "chain") cs = p[1];
+                    else if (p[0] == "sig") sig = p[1];
+                }
+                int d;
+                if (!ValidateBlob(text, out d)) return false;
+                First = first; Last = last;
+                dates.Clear(); dates.AddRange(ds.Split(';'));
+                chain.Clear(); chain.AddRange(cs.Split(';'));
+                Days = d;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static void SaveFile()
+        {
+            if (testMode) return;
+            try
+            {
+                string dir = AppData.DataRoot;
+                if (string.IsNullOrEmpty(dir)) return;
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(FilePath, CurrentBlob(), Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        // 每天首次启动记一天：不补记空白日，按「实际使用天数」计算
+        static void Touch()
+        {
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            if (dates.Count == 0)
+            {
+                First = today; Last = today;
+                dates.Add(today);
+                chain.Add(Token(Seed, today));
+            }
+            else if (string.CompareOrdinal(today, Last) > 0)
+            {
+                dates.Add(today);
+                chain.Add(Token(chain[chain.Count - 1], today));
+                Last = today;
+            }
+            DateTime firstD;
+            int cap = 1;
+            if (DateTime.TryParse(First, out firstD)) cap = Math.Max(1, (DateTime.Now.Date - firstD.Date).Days + 1);
+            Days = Math.Max(1, Math.Min(dates.Count, cap));
+        }
+
+        // 老版本 settings.ini 的 levelDays 只在「本机首次升级到带账本的版本、且账本不存在时」迁移一次。
+        // 迁移值按 levelFirst ~ 今天的自然日数封顶；迁移后 levelDays 永久失效。
+        static void MigrateLegacy()
+        {
+            try
+            {
+                string sf = AppData.SetFile;
+                if (string.IsNullOrEmpty(sf) || !File.Exists(sf)) return;
+                string first = "";
+                int days = 0;
+                foreach (string raw in File.ReadAllLines(sf, Encoding.UTF8))
+                {
+                    string[] p = raw.Split(new char[] { '=' }, 2);
+                    if (p.Length != 2) continue;
+                    if (p[0].Trim() == "levelFirst") first = p[1].Trim();
+                    else if (p[0].Trim() == "levelDays") { int v; if (int.TryParse(p[1].Trim(), out v)) days = v; }
+                }
+                DateTime fd;
+                if (days < 1 || !DateTime.TryParse(first, out fd)) return;
+                int span = (DateTime.Now.Date - fd.Date).Days + 1;
+                if (span < 1) span = 1;
+                int n = Math.Min(days, span);
+                if (n < 1) return;
+                DateTime d0 = DateTime.Now.Date.AddDays(-(n - 1));
+                First = d0.ToString("yyyy-MM-dd");
+                Last = DateTime.Now.ToString("yyyy-MM-dd");
+                string prev = Seed;
+                for (int i = 0; i < n; i++)
+                {
+                    string date = d0.AddDays(i).ToString("yyyy-MM-dd");
+                    string tok = Token(prev, date);
+                    dates.Add(date); chain.Add(tok); prev = tok;
+                }
+                try { AppData.Log("等级账本迁移：levelDays=" + days + " → " + n + " 天"); } catch { }
+            }
+            catch { }
+        }
+
+        public static void Init()
+        {
+            if (ready || testMode) { if (ready && !testMode) { Touch(); SaveFile(); } return; }
+            ready = true;
+            dates.Clear(); chain.Clear();
+            First = ""; Last = ""; Days = 1;
+            if (!LoadFile() && !File.Exists(FilePath)) MigrateLegacy();   // 账本被改动 → 视为新用户，不再回退到 levelDays
+            Touch();
+            SaveFile();
+        }
+
+        // 导入用户数据后重新加载账本
+        public static void Reload()
+        {
+            ready = false; testMode = false;
+            Init();
+        }
+
+        // 仅供界面截图 / 布局探针在进程内伪造天数，绝不落盘
+        public static void OverrideForTest(int d)
+        {
+            testMode = true; ready = false;
+            Days = Math.Max(1, d);
+        }
+    }
+
+    // 用户数据导出包：把 data 目录连同签名账本打成一个 .ggwu 文本包，换机 / 重装可整包恢复。
+    // 包内每条记录带 SHA1，整包带 HMAC 签名；等级只认包里的 level.ggdat（且再次验签）。
+    static class UserDataPack
+    {
+        const string Magic = "GGWU-DATA1";
+        const long MaxFile = 24L * 1024 * 1024;
+
+        public class Item
+        {
+            public string Name;
+            public string Base64;
+        }
+
+        static bool Skip(string rel)
+        {
+            string n = Path.GetFileName(rel).ToLowerInvariant();
+            if (n.EndsWith(".bak") || n.Contains(".bak_") || n.EndsWith(".tmp") || n.EndsWith(".log")) return true;
+            if (n.StartsWith("~$")) return true;
+            return false;
+        }
+
+        static List<Item> Collect(out int skipped)
+        {
+            List<Item> r = new List<Item>();
+            skipped = 0;
+            string root = AppData.DataRoot;
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return r;
+            string[] all = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
+            Array.Sort(all, StringComparer.OrdinalIgnoreCase);
+            foreach (string full in all)
+            {
+                string rel = full.Substring(root.Length).TrimStart('\\', '/').Replace('\\', '/');
+                if (Skip(rel)) { skipped++; continue; }
+                try
+                {
+                    FileInfo fi = new FileInfo(full);
+                    if (fi.Length > MaxFile) { skipped++; continue; }
+                    byte[] b = File.ReadAllBytes(full);
+                    Item it = new Item();
+                    it.Name = rel;
+                    it.Base64 = Convert.ToBase64String(b);
+                    r.Add(it);
+                }
+                catch { skipped++; }
+            }
+            // 账本必须来自运行时权威数据，避免导出到一半被并发改写
+            bool hasLedger = false;
+            for (int i = 0; i < r.Count; i++) if (r[i].Name == "level.ggdat") { r[i].Base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(LevelVault.CurrentBlob())); hasLedger = true; break; }
+            if (!hasLedger)
+            {
+                Item it = new Item();
+                it.Name = "level.ggdat";
+                it.Base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(LevelVault.CurrentBlob()));
+                r.Add(it);
+            }
+            return r;
+        }
+
+        static string Canonical(string ts, List<Item> items)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append(Magic).Append('\n').Append("ts=").Append(ts).Append('\n');
+            for (int i = 0; i < items.Count; i++)
+                sb.Append("file=").Append(items[i].Name).Append('\t').Append(items[i].Base64).Append('\t')
+                  .Append(LevelVault.Sha(items[i].Base64)).Append('\n');
+            return sb.ToString();
+        }
+
+        public static string Export(string path, out string summary)
+        {
+            int skipped;
+            List<Item> items = Collect(out skipped);
+            string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+            string body = Canonical(ts, items);
+            string text = body + "sig=" + LevelVault.Mac(body);
+            File.WriteAllText(path, text, Encoding.UTF8);
+            summary = (AppData.Lang == "en" ? "Files: " : "文件数：") + items.Count
+                    + (AppData.Lang == "en" ? " · Days: " : " · 实际使用天数：") + AppData.LevelDays
+                    + (skipped > 0 ? (AppData.Lang == "en" ? " · Skipped: " : " · 跳过：") + skipped : "");
+            return text;
+        }
+
+        public class Preview
+        {
+            public string Time = "";
+            public int Files = 0;
+            public long Bytes = 0;
+            public int Days = 0;
+            public List<Item> Items = new List<Item>();
+        }
+
+        // 校验整包签名与每条记录哈希，返回待落地文件列表
+        public static Preview Parse(string path, out string error)
+        {
+            error = "";
+            Preview pv = new Preview();
+            try
+            {
+                string text = File.ReadAllText(path, Encoding.UTF8).Replace("\r\n", "\n");
+                string[] lines = text.Split('\n');
+                if (lines.Length == 0 || lines[0] != Magic) { error = "bad magic"; return null; }
+                int sigAt = -1;
+                for (int i = lines.Length - 1; i >= 1; i--) if (lines[i].StartsWith("sig=")) { sigAt = i; break; }
+                if (sigAt < 0) { error = "no signature"; return null; }
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < sigAt; i++) sb.Append(lines[i]).Append('\n');
+                if (LevelVault.Mac(sb.ToString()) != lines[sigAt].Substring(4)) { error = "signature mismatch"; return null; }
+                for (int i = 1; i < sigAt; i++)
+                {
+                    string ln = lines[i];
+                    if (ln.StartsWith("ts=")) { pv.Time = ln.Substring(3); continue; }
+                    if (!ln.StartsWith("file=")) continue;
+                    string[] p = ln.Substring(5).Split('\t');
+                    if (p.Length != 3 || LevelVault.Sha(p[1]) != p[2]) { error = "file checksum mismatch: " + (p.Length > 0 ? p[0] : "?"); return null; }
+                    string name = p[0];
+                    if (name.Length == 0 || name.StartsWith("/") || name.Contains("..") || name.Contains(":") || name.Contains("\\")) { error = "unsafe path"; return null; }
+                    Item it = new Item(); it.Name = name; it.Base64 = p[1];
+                    pv.Items.Add(it);
+                    try { pv.Bytes += Convert.FromBase64String(p[1]).Length; } catch { }
+                    if (name == "level.ggdat")
+                    {
+                        string blob = Encoding.UTF8.GetString(Convert.FromBase64String(p[1]));
+                        int d;
+                        if (!LevelVault.ValidateBlob(blob, out d)) { error = "level ledger invalid"; return null; }
+                        pv.Days = d;
+                    }
+                }
+                if (pv.Items.Count == 0) { error = "empty package"; return null; }
+                pv.Files = pv.Items.Count;
+                return pv;
+            }
+            catch (Exception ex) { error = ex.Message; return null; }
+        }
+
+        public static void Apply(Preview pv, out string note)
+        {
+            string root = AppData.DataRoot;
+            string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
+            string backup = Path.Combine(AppData.Root, "data_backup_" + stamp);
+            try
+            {
+                if (Directory.Exists(root)) CopyDir(backup, root);
+            }
+            catch { }
+            int failed = 0;
+            foreach (Item it in pv.Items)
+            {
+                try
+                {
+                    string dst = Path.Combine(root, it.Name.Replace('/', Path.DirectorySeparatorChar));
+                    string dir = Path.GetDirectoryName(dst);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllBytes(dst, Convert.FromBase64String(it.Base64));
+                }
+                catch { failed++; }
+            }
+            LevelVault.Reload();
+            try { GgDb.Reload(); } catch { }
+            try { AppData.LoadSettings(); } catch { }
+            note = (AppData.Lang == "en" ? "Restored " : "已恢复 ") + pv.Files
+                 + (AppData.Lang == "en" ? " files · " : " 个文件 · ")
+                 + (AppData.Lang == "en" ? "Actual usage days: " : "实际使用天数：") + AppData.LevelDays;
+            if (failed > 0) note += (AppData.Lang == "en" ? " · Failed: " : " · 失败：") + failed;
+            note += (AppData.Lang == "en" ? "\nBackup: " : "\n原数据备份：") + backup;
+        }
+
+        static void CopyDir(string dst, string src)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (string f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+            {
+                string rel = f.Substring(src.Length).TrimStart('\\', '/');
+                string t = Path.Combine(dst, rel);
+                string d = Path.GetDirectoryName(t);
+                if (!string.IsNullOrEmpty(d)) Directory.CreateDirectory(d);
+                File.Copy(f, t, true);
+            }
+        }
+    }
+
+    // 等级进度条：圆角底 + 段位色填充，通用页使用
+    class LevelMeter : Control
+    {
+        public float Value;
+        public LevelMeter()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+            Height = Dpi.S(8);
+            BackColor = Color.Transparent;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath bg = BubblePanel.RoundRect(r, Height / 2))
+            using (SolidBrush b = new SolidBrush(Theme.Light ? Color.FromArgb(230, 232, 237) : Color.FromArgb(54, 59, 70)))
+                g.FillPath(b, bg);
+            int w = (int)Math.Round((Width - 1) * Math.Max(0f, Math.Min(1f, Value)));
+            if (w > 2)
+            {
+                Rectangle fr = new Rectangle(0, 0, w, Height - 1);
+                using (GraphicsPath fp = BubblePanel.RoundRect(fr, Height / 2))
+                using (LinearGradientBrush lb = new LinearGradientBrush(fr, Theme.Accent, Color.FromArgb(255, 126, 92, 255), LinearGradientMode.Horizontal))
+                    g.FillPath(lb, fp);
+            }
+        }
+    }
+
+    // 等级规则表：逐行画出 22 级（7 段位 × I/II/III + 王者）的门槛、约合时长与升级跨度
+    class LevelRulesGrid : Control
+    {
+        const int RowH = 32;
+
+        public LevelRulesGrid()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.UserPaint, true);
+            BackColor = Theme.FieldBg;
+        }
+
+        // 四列左边界，表头与行共用，避免对不齐
+        public static int[] Columns()
+        {
+            return new int[] { Dpi.S(12), Dpi.S(196), Dpi.S(324), Dpi.S(452) };
+        }
+
+        public static int ContentHeight() { return Dpi.S(RowH) * Level.Count + Dpi.S(2); }
+
+        public static int RowPixelHeight() { return Dpi.S(RowH); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            bool en = AppData.Lang == "en";
+            int rowH = Dpi.S(RowH);
+            int[] cx = Columns();
+            int cur = Level.Index();
+
+            using (Font nf = new Font("Microsoft YaHei", 9.5f))
+            using (Font nb = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold))
+            using (Font sf = new Font("Microsoft YaHei", 8.5f))
+            {
+                for (int i = 0; i < Level.Count; i++)
+                {
+                    int y = i * rowH;
+                    bool on = i == cur;
+                    bool tierTop = false;   // 22 级各自独立，不再分段位 / 小级
+
+                    if (on)
+                    {
+                        using (SolidBrush bg = new SolidBrush(Theme.AccentLight))
+                            g.FillRectangle(bg, 0, y, Width, rowH - Dpi.S(1));
+                        using (SolidBrush bar = new SolidBrush(Theme.Accent))
+                            g.FillRectangle(bar, 0, y, Dpi.S(3), rowH - Dpi.S(1));
+                    }
+                    else
+                    {
+                        // 每个段位一组，组首行上方加一条稍深的分隔线
+                        using (Pen p = new Pen(tierTop ? Theme.Border : Theme.Border, tierTop ? 1.4f : 1f))
+                            g.DrawLine(p, 0, y + rowH - Dpi.S(1), Width, y + rowH - Dpi.S(1));
+                    }
+
+                    Bitmap bmp = Level.BadgeOf(i, Dpi.S(22));
+                    if (bmp != null) g.DrawImage(bmp, cx[0] + Dpi.S(2), y + Dpi.S(5), Dpi.S(22), Dpi.S(22));
+
+                    using (SolidBrush tb = new SolidBrush(on ? Theme.Accent : Theme.Text))
+                    using (SolidBrush hb = new SolidBrush(on ? Theme.Accent : Theme.Hint))
+                    {
+                        int indent = tierTop ? 0 : Dpi.S(10);
+                        g.DrawString("Lv." + (i + 1) + " " + Level.Name(i), tierTop || on ? nb : nf, tb,
+                            cx[0] + Dpi.S(30) + indent, y + Dpi.S(7));
+                        g.DrawString(Level.Days[i] + (en ? " days" : " 天"), nf, tb, cx[1], y + Dpi.S(7));
+                        g.DrawString(Level.ApproxText(i), sf, hb, cx[2], y + Dpi.S(8));
+                        string last = i == 0 ? (en ? "—" : "起始段位")
+                            : (en ? "+ " : "再登录 ") + Level.SpanTo(i) + (en ? " days" : " 天");
+                        g.DrawString(last, sf, hb, cx[3], y + Dpi.S(8));
+                    }
+                }
+            }
+        }
+    }
+
+    // 规则表表头：固定在滚动区上方，滚动时不跟着走
+    class LevelRulesHead : Control
+    {
+        public LevelRulesHead()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.UserPaint, true);
+            BackColor = Theme.FieldBg;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            bool en = AppData.Lang == "en";
+            int[] cx = LevelRulesGrid.Columns();
+            using (Font hf = new Font("Microsoft YaHei", 9f, FontStyle.Bold))
+            using (SolidBrush hb = new SolidBrush(Theme.Hint))
+            {
+                string[] heads = en
+                    ? new string[] { "Level", "Total login", "Approx.", "To this level" }
+                    : new string[] { "等级", "累计登录", "约合时长", "升到此级还需" };
+                for (int c = 0; c < 4; c++) g.DrawString(heads[c], hf, hb, cx[c], Dpi.S(4));
+            }
+            using (Pen line = new Pen(Theme.Border, 1))
+                g.DrawLine(line, 0, Height - Dpi.S(2), Width, Height - Dpi.S(2));
+        }
+    }
+
+    // 偏好设置 → 通用 → 等级卡片「查看升级规则」弹出的规则说明
+    // 徽章墙：22 枚花名徽记，使用天数达到门槛即获得，可自由佩戴已获得的任意一枚
+    class BadgeForm : Form
+    {
+        const int Cols = 6;
+        int cellW, cellH, gapX, gapY, leftPad, topPad;
+        Panel canvas;
+        Label info;
+
+        public BadgeForm()
+        {
+            bool en = AppData.Lang == "en";
+            Text = en ? "My badges" : "我的徽章";
+            Icon = Ui.AppIcon();
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MinimizeBox = false; MaximizeBox = false; ShowInTaskbar = false;
+            Font = new Font("Microsoft YaHei", 9f);
+            Ui.ApplyDialogStyle(this);
+            ForeColor = Theme.Text;
+            ClientSize = new Size(Dpi.S(660), Dpi.S(640));
+
+            cellW = Dpi.S(96); cellH = Dpi.S(108);
+            gapX = Dpi.S(8); gapY = Dpi.S(8);
+            leftPad = Dpi.S(20); topPad = Dpi.S(10);
+            int rows = (Level.Count + Cols - 1) / Cols;
+
+            Label title = new Label();
+            title.Text = en ? "Unlocked by actual usage days · click an unlocked badge to wear it"
+                            : "按实际使用天数解锁 · 点击已获得的徽章即可佩戴";
+            title.ForeColor = Theme.Hint;
+            title.Font = new Font("Microsoft YaHei", 9f);
+            title.SetBounds(Dpi.S(20), Dpi.S(12), Dpi.S(620), Dpi.S(22));
+            Controls.Add(title);
+
+            canvas = new Panel();
+            canvas.SetBounds(leftPad, Dpi.S(40), Cols * cellW + (Cols - 1) * gapX + Dpi.S(2),
+                             rows * cellH + (rows - 1) * gapY + Dpi.S(2));
+            canvas.BackColor = Color.Transparent;
+            canvas.Paint += delegate(object s0, PaintEventArgs e) { PaintCells(e.Graphics); };
+            canvas.MouseClick += delegate(object s0, MouseEventArgs e) { ClickCell(e.X, e.Y); };
+            canvas.Cursor = Cursors.Hand;
+            Controls.Add(canvas);
+
+            int iy = canvas.Bottom + Dpi.S(10);
+            info = new Label();
+            info.ForeColor = Theme.Text;
+            info.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+            info.SetBounds(Dpi.S(20), iy, Dpi.S(620), Dpi.S(24));
+            Controls.Add(info);
+
+            Label hint = new Label();
+            hint.Text = en ? "Use the badge as the app logo (dialogs / panels / tray): toggle it in Settings > General."
+                           : "想把佩戴的徽章用作软件 logo（弹窗 / 面板 / 托盘），请在「偏好设置 > 通用」里开启。";
+            hint.ForeColor = Theme.Hint;
+            hint.Font = new Font("Microsoft YaHei", 8.5f);
+            hint.SetBounds(Dpi.S(20), iy + Dpi.S(28), Dpi.S(620), Dpi.S(22));
+            Controls.Add(hint);
+
+            Button def = Ui.ModernButton(en ? "Wear highest (default)" : "佩戴最高等级（默认）", false);
+            def.SetBounds(Dpi.S(20), iy + Dpi.S(58), Dpi.S(210), Dpi.S(32));
+            def.Click += delegate { Wear(-1); };
+            Controls.Add(def);
+
+            Button close = Ui.ModernButton(en ? "Close" : "关闭", true);
+            close.SetBounds(ClientSize.Width - Dpi.S(110), iy + Dpi.S(58), Dpi.S(90), Dpi.S(32));
+            close.Click += delegate { Close(); };
+            Controls.Add(close);
+            CancelButton = close;
+            UpdateInfo();
+        }
+
+        void UpdateInfo()
+        {
+            bool en = AppData.Lang == "en";
+            int got = Level.Index() + 1;
+            info.Text = (en ? "Level: " : "当前等级：") + Level.Title()
+                      + (en ? " · Unlocked: " : " · 已获得：") + got + "/" + Level.Count
+                      + (en ? " · Wearing: " : " · 佩戴：") + Level.WornName();
+        }
+
+        Rectangle CellRect(int i)
+        {
+            int c = i % Cols, r = i / Cols;
+            return new Rectangle(c * (cellW + gapX), r * (cellH + gapY), cellW, cellH);
+        }
+
+        void PaintCells(Graphics g)
+        {
+            bool en = AppData.Lang == "en";
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            int worn = Level.WornIndex();
+            for (int i = 0; i < Level.Count; i++)
+            {
+                Rectangle r = CellRect(i);
+                bool unlocked = Level.IsUnlocked(i);
+                bool on = i == worn;
+                GraphicsPath p = BubblePanel.RoundRect(new Rectangle(r.X, r.Y, r.Width - 1, r.Height - 1), Dpi.S(10));
+                using (SolidBrush b = new SolidBrush(on ? Theme.AccentLight : Theme.FieldBg))
+                    g.FillPath(b, p);
+                using (Pen pen = new Pen(on ? Theme.Accent : Theme.Border, on ? 2f : 1f))
+                    g.DrawPath(pen, p);
+                p.Dispose();
+
+                int bs = Dpi.S(52);
+                Rectangle ir = new Rectangle(r.X + (r.Width - bs) / 2, r.Y + Dpi.S(4), bs, bs);
+                Bitmap bmp = Level.BadgeOf(i, bs);
+                if (bmp != null)
+                {
+                    if (unlocked) g.DrawImage(bmp, ir);
+                    else DrawLocked(g, bmp, ir);
+                }
+
+                StringFormat sf = new StringFormat();
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                Rectangle t1 = new Rectangle(r.X, r.Y + Dpi.S(56), r.Width, Dpi.S(16));
+                Rectangle t2 = new Rectangle(r.X, r.Y + Dpi.S(70), r.Width, Dpi.S(20));
+                using (Font f1 = new Font("Microsoft YaHei", 8f))
+                using (Font f2 = new Font("Microsoft YaHei", 10f, FontStyle.Bold))
+                {
+                    TextRenderer.DrawText(g, "Lv." + (i + 1), f1, t1, Theme.Hint,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    TextRenderer.DrawText(g, Level.Name(i), f2, t2, unlocked ? Theme.Text : Theme.Hint,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+                if (on || !unlocked)
+                {
+                    string tag = on ? (en ? "WEARING" : "佩戴中") : (en ? "LOCKED" : "未获得");
+                    Rectangle t3 = new Rectangle(r.X, r.Y + Dpi.S(90), r.Width, Dpi.S(16));
+                    using (Font f3 = new Font("Microsoft YaHei", 7.5f))
+                        TextRenderer.DrawText(g, tag, f3, t3, on ? Theme.Accent : Theme.Hint,
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+            }
+        }
+
+        static void DrawLocked(Graphics g, Image img, Rectangle r)
+        {
+            try
+            {
+                float[][] m = {
+                    new float[] { 0.30f, 0.30f, 0.30f, 0, 0 },
+                    new float[] { 0.59f, 0.59f, 0.59f, 0, 0 },
+                    new float[] { 0.11f, 0.11f, 0.11f, 0, 0 },
+                    new float[] { 0, 0, 0, 0.30f, 0 },
+                    new float[] { 0, 0, 0, 0, 1 }
+                };
+                using (ImageAttributes ia = new ImageAttributes())
+                {
+                    ia.SetColorMatrix(new ColorMatrix(m));
+                    g.DrawImage(img, r, 0, 0, img.Width, img.Height, GraphicsUnit.Pixel, ia);
+                }
+            }
+            catch { }
+        }
+
+        void ClickCell(int x, int y)
+        {
+            int c = x / (cellW + gapX), r = y / (cellH + gapY);
+            if (c < 0 || c >= Cols || r < 0) return;
+            if (x - c * (cellW + gapX) > cellW || y - r * (cellH + gapY) > cellH) return;
+            int i = r * Cols + c;
+            if (i < 0 || i >= Level.Count) return;
+            if (!Level.IsUnlocked(i))
+            {
+                bool en = AppData.Lang == "en";
+                Ui.Alert(en ? "Badge locked" : "徽章未解锁",
+                    (en ? "Use " : "实际使用满 ") + Level.Need(i) + (en ? " days to unlock " : " 天即可解锁 ") + Level.Name(i));
+                return;
+            }
+            Wear(i);
+        }
+
+        void Wear(int i)
+        {
+            AppData.BadgeWorn = i;
+            try { if (TrayApp.Current != null) TrayApp.Current.ApplyBadgeChange(); else AppData.SaveSettings(); } catch { }
+            if (canvas != null) canvas.Invalidate();
+            UpdateInfo();
+        }
+    }
+
+    class LevelRulesForm : Form
+    {
+        public LevelRulesForm()
+        {
+            bool en = AppData.Lang == "en";
+            // 面板内已有大标题，标题栏只保留 logo，不再重复写一遍标题
+            Text = "";
+            Icon = Ui.AppIcon();
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MinimizeBox = false; MaximizeBox = false; ShowInTaskbar = false;
+            Font = new Font("Microsoft YaHei", 9f);
+            BackColor = Theme.WindowBg;
+            Ui.ApplyDialogStyle(this);
+            ForeColor = Theme.Text;
+            ClientSize = new Size(Dpi.S(600), Dpi.S(596));
+
+            Label title = new Label();
+            title.Text = en ? "GeGeWu level rules" : "格格坞等级升级规则";
+            title.Font = new Font("Microsoft YaHei", 14f, FontStyle.Bold);
+            title.ForeColor = Theme.Text;
+            title.SetBounds(Dpi.S(18), Dpi.S(14), Dpi.S(560), Dpi.S(28));
+            Controls.Add(title);
+
+            Label intro = new Label();
+            intro.ForeColor = Theme.Hint;
+            intro.Font = new Font("Microsoft YaHei", 9f);
+            int introY = Dpi.S(44), introW = Dpi.S(564), introBaseH = Dpi.S(46);
+            intro.SetBounds(Dpi.S(18), introY, introW, introBaseH);
+            intro.Text = en
+                ? "Level is based only on actual usage days: the first use each day counts as one day, restarting on the same day adds nothing, and the day ledger is checked against calendar dates.\n22 ranks, one flower badge each, from Wisteria (Lv.1) to Plum Blossom (Lv.22, 3650 days ~ 10 years). A badge unlocks at its threshold; the highest unlocked badge is worn by default, and you may wear any unlocked one."
+                : "等级按实际使用天数自动判定：每天首次使用记 1 天，同一天重复启动不重复计数，天数账本按自然日累计并校验。\n共 22 级，每级一枚花名徽记，从 Lv.1 紫藤到 Lv.22 梅花（3650 天，约 10 年）；达到门槛即解锁徽章，默认佩戴已获得的最高等级，也可自选任意一枚已获得的徽章。";
+            Controls.Add(intro);
+
+            // 说明文字随语言/DPI 可能多占一行：按实测行数把后续控件整体下移，避免裁切
+            int introLineH = TextRenderer.MeasureText("测Ag", intro.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Height;
+            int introLines = 0;
+            foreach (string ln in intro.Text.Replace("\r", "").Split('\n'))
+            {
+                int nw = TextRenderer.MeasureText(ln, intro.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+                introLines += nw <= introW + 2 ? 1 : (int)Math.Ceiling((double)nw / Math.Max(1, introW));
+            }
+            int introH = Math.Max(introBaseH, introLines * introLineH + Dpi.S(6));
+            int introExtra = introH - introBaseH;
+            if (introExtra > 0)
+            {
+                intro.Height = introH;
+                ClientSize = new Size(ClientSize.Width, ClientSize.Height + introExtra);
+            }
+            int dy = introExtra;
+
+            // 表头固定，下面 22 行可滚动
+            LevelRulesHead head = new LevelRulesHead();
+            head.SetBounds(Dpi.S(18), Dpi.S(94) + dy, Dpi.S(540), Dpi.S(26));
+            Controls.Add(head);
+
+            Panel scroll = new Panel();
+            scroll.SetBounds(Dpi.S(18), Dpi.S(120) + dy, Dpi.S(564), Dpi.S(378));
+            scroll.BackColor = Theme.FieldBg;
+            scroll.AutoScroll = true;
+            Controls.Add(scroll);
+
+            LevelRulesGrid grid = new LevelRulesGrid();
+            grid.SetBounds(0, 0, Dpi.S(538), LevelRulesGrid.ContentHeight());
+            scroll.Controls.Add(grid);
+
+            // 直接滚到当前等级附近，省得用户自己找
+            int showTop = Math.Max(0, (Level.Index() - 2) * LevelRulesGrid.RowPixelHeight());
+            Load += delegate
+            {
+                scroll.PerformLayout();
+                scroll.AutoScrollPosition = new Point(0, showTop);
+            };
+
+            Label now = new Label();
+            now.ForeColor = Theme.Text;
+            now.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+            now.SetBounds(Dpi.S(18), Dpi.S(506) + dy, Dpi.S(564), Dpi.S(24));
+            int nd = Level.DaysToNext();
+            string s = (en ? "Current: " : "当前：") + Level.Title()
+                + (en ? " · Actual usage " : " · 实际使用 ") + AppData.LevelDays + (en ? " days" : " 天");
+            if (nd < 0) s += en ? " · Max tier" : " · 已达最高段位";
+            else if (nd == 0) s += en ? " · Rank up tomorrow" : " · 明天即可升级";
+            else s += (en ? " · " : " · 距 ") + Level.NextName() + (en ? " in " : " 还需 ") + nd + (en ? " days" : " 天");
+            now.Text = s;
+            Controls.Add(now);
+
+            Button close = Ui.ModernButton(en ? "Close" : "关闭", true);
+            close.SetBounds(ClientSize.Width - Dpi.S(108), Dpi.S(548) + dy, Dpi.S(90), Dpi.S(32));
+            close.Click += delegate { Close(); };
+            Controls.Add(close);
+            CancelButton = close;
+        }
+    }
+
+    // 输入框光标竖线颜色：运行时反射设置 CaretColor（.NET 4+），旧框架自动忽略
+    static class CaretFx
+    {
+        public static readonly Color Orange = Theme.Accent;
+        public static void Set(Control c)
+        {
+            try
+            {
+                System.Reflection.PropertyInfo p = typeof(TextBox).GetProperty("CaretColor");
+                if (p != null && p.CanWrite) p.SetValue(c, Orange, null);
+            }
+            catch { }
+        }
+    }
+
+    // 边框与皮肤：颜色/线型解析 + 内置花纹绘制
+    static class Skin
+    {
+        public static readonly string[] ColorKeys = { "auto", "red", "orange", "yellow", "green", "cyan", "blue", "purple" };
+        public static readonly string[] ColorNames = { "自动", "红", "橙", "黄", "绿", "青", "蓝", "紫" };
+        public static readonly string[] AnimalKeys = { "rat", "ox", "tiger", "rabbit", "dragon", "snake", "horse", "goat", "monkey", "rooster", "dog", "pig" };
+        public static readonly string[] AnimalGlyph = { "鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪" };
+        // 十二地支，与生肖一一对应
+        public static readonly string[] AnimalBranch = { "子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥" };
+        public static readonly string[] GuofengKeys = { "gf1", "gf2", "gf3", "gf4" };
+        public static readonly string[] GuofengNames = { "祥云", "山水", "梅枝", "团纹" };
+        public static readonly string[] GuofengNamesEn = { "Clouds", "Landscape", "Plum Branch", "Rosette" };
+        public static readonly string[] ConstellationKeys = { "aries", "taurus", "gemini", "cancer", "leo", "virgo", "libra", "scorpio", "sagittarius", "capricorn", "aquarius", "pisces" };
+        public static readonly string[] ConstellationNames = { "白羊", "金牛", "双子", "巨蟹", "狮子", "处女", "天秤", "天蝎", "射手", "摩羯", "水瓶", "双鱼" };
+        public static readonly string[] ConstellationNamesEn = { "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces" };
+        // 四君子：梅兰竹菊（与生肖同一套画法）
+        public static readonly string[] JunziKeys = { "mei", "lan", "zhu", "ju" };
+        public static readonly string[] JunziNames = { "梅", "兰", "竹", "菊" };
+        public static readonly string[] JunziNamesEn = { "Plum", "Orchid", "Bamboo", "Chrysanthemum" };
+        // 水彩花卉：追加的 7 张白花淡青水彩背景
+        public static readonly string[] FlowerKeys = { "fl1", "fl2", "fl3", "fl4", "fl5", "fl6", "fl7" };
+        public static readonly string[] FlowerNames = { "白花", "铃兰", "三叶草", "白鸢尾", "白樱", "雏菊", "绣球" };
+        public static readonly string[] FlowerNamesEn = { "Blossom", "Lily of the Valley", "Clover", "White Iris", "Cherry Blossom", "Daisy", "Hydrangea" };
+        public static readonly string[] AnimalNamesEn = { "Rat", "Ox", "Tiger", "Rabbit", "Dragon", "Snake", "Horse", "Goat", "Monkey", "Rooster", "Dog", "Pig" };
+        public static readonly string[] SeasonKeys = { "season1", "season2", "season3", "season4" };
+        public static readonly string[] SeasonNames = { "春", "夏", "秋", "冬" };
+        public static readonly string[] SeasonNamesEn = { "Spring", "Summer", "Autumn", "Winter" };
+        // 二十四节气（挂件图标）
+        public static readonly string[] TermKeys = { "lichun", "yushui", "jingzhe", "chunfen", "qingming", "guyu", "lixia", "xiaoman", "mangzhong", "xiazhi", "xiaoshu", "dashu", "liqiu", "chushu", "bailu", "qiufen", "hanlu", "shuangjiang", "lidong", "xiaoxue", "daxue", "dongzhi", "xiaohan", "dahan" };
+        public static readonly string[] TermNames = { "立春", "雨水", "惊蛰", "春分", "清明", "谷雨", "立夏", "小满", "芒种", "夏至", "小暑", "大暑", "立秋", "处暑", "白露", "秋分", "寒露", "霜降", "立冬", "小雪", "大雪", "冬至", "小寒", "大寒" };
+        public static readonly string[] TermNamesEn = { "Beginning of Spring", "Rain Water", "Awakening of Insects", "Spring Equinox", "Pure Brightness", "Grain Rain", "Beginning of Summer", "Grain Buds", "Grain in Ear", "Summer Solstice", "Minor Heat", "Major Heat", "Beginning of Autumn", "End of Heat", "White Dew", "Autumn Equinox", "Cold Dew", "Frost's Descent", "Beginning of Winter", "Minor Snow", "Major Snow", "Winter Solstice", "Minor Cold", "Major Cold" };
+        public static readonly string[] BuiltinKeys = Concat(Concat(Concat(AnimalKeys, ConstellationKeys), JunziKeys), FlowerKeys);
+
+        static string[] Concat(string[] a, string[] b)
+        {
+            string[] r = new string[a.Length + b.Length];
+            Array.Copy(a, 0, r, 0, a.Length);
+            Array.Copy(b, 0, r, a.Length, b.Length);
+            return r;
+        }
+
+        public static bool IsZodiac(string key) { return Array.IndexOf(AnimalKeys, key) >= 0; }
+        public static bool IsConstellation(string key) { return Array.IndexOf(ConstellationKeys, key) >= 0; }
+        public static bool IsJunzi(string key) { return Array.IndexOf(JunziKeys, key) >= 0; }
+        public static bool IsFlower(string key) { return Array.IndexOf(FlowerKeys, key) >= 0; }
+
+        public static string BuiltinName(string key)
+        {
+            bool en = AppData.Lang == "en";
+            int zi = Array.IndexOf(AnimalKeys, key);
+            if (zi >= 0) return en ? AnimalNamesEn[zi] : AnimalBranch[zi] + AnimalGlyph[zi];
+            int ci = Array.IndexOf(ConstellationKeys, key);
+            if (ci >= 0) return en ? ConstellationNamesEn[ci] : ConstellationNames[ci];
+            int ji = Array.IndexOf(JunziKeys, key);
+            if (ji >= 0) return en ? JunziNamesEn[ji] : JunziNames[ji];
+            int fi = Array.IndexOf(FlowerKeys, key);
+            if (fi >= 0) return en ? FlowerNamesEn[fi] : FlowerNames[fi];
+            int gi = Array.IndexOf(GuofengKeys, key);
+            if (gi >= 0) return en ? GuofengNamesEn[gi] : GuofengNames[gi];
+            return key;
+        }
+
+        public static string TermName(int i)
+        {
+            if (i < 0 || i >= TermNames.Length) return "";
+            return AppData.Lang == "en" ? TermNamesEn[i] : TermNames[i];
+        }
+
+        public static string AnimalGlyphOf()
+        {
+            int i = Array.IndexOf(AnimalKeys, AppData.Animal);
+            if (i < 0) i = 0;
+            return AnimalGlyph[i];
+        }
+
+        // 自定义皮肤图片缓存：只解析一次，避免每次重绘都读大图
+        private static Bitmap _cust;
+        private static string _custPath;
+
+        static Bitmap CustImage()
+        {
+            if (_cust != null && _custPath == AppData.CustomSkin) return _cust;
+            if (_cust != null) { _cust.Dispose(); _cust = null; }
+            _custPath = AppData.CustomSkin;
+            if (!string.IsNullOrEmpty(_custPath) && File.Exists(_custPath))
+            {
+                try { _cust = new Bitmap(_custPath); } catch { _cust = null; }
+            }
+            return _cust;
+        }
+
+        public static Bitmap CustomImage() { return CustImage(); }
+
+        // 上传图片：压缩到最长边 512px，存为内置 JPEG 副本，避免大图占用内存
+        public static string ImportCustom(string source)
+        {
+            string dir = AppData.DataRoot;
+            Directory.CreateDirectory(dir);
+            string dst = Path.Combine(dir, "custom_skin.jpg");
+            using (Image src = Image.FromFile(source))
+            {
+                double sc = Math.Min(1.0, (double)512 / Math.Max(src.Width, src.Height));
+                int nw = Math.Max(1, (int)(src.Width * sc));
+                int nh = Math.Max(1, (int)(src.Height * sc));
+                using (Bitmap bmp = new Bitmap(nw, nh))
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.Clear(Color.White);
+                    g.DrawImage(src, 0, 0, nw, nh);
+                    SaveJpeg(bmp, dst, 82);
+                }
+            }
+            return dst;
+        }
+
+        static void SaveJpeg(Bitmap bmp, string path, long quality)
+        {
+            ImageCodecInfo codec = null;
+            foreach (ImageCodecInfo c in ImageCodecInfo.GetImageEncoders())
+                if (c.MimeType == "image/jpeg") { codec = c; break; }
+            EncoderParameters ep = new EncoderParameters(1);
+            ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+            bmp.Save(path, codec, ep);
+        }
+
+        // 生肖平铺单元缓存：低透明度叠在浅底上，保证桌面图标可读
+        private static Bitmap _zTile;
+        private static string _zKey;
+
+        // 内置图缩略图缓存（设置面板预览用，不降低透明度）
+        private static readonly Dictionary<string, Bitmap> _prev = new Dictionary<string, Bitmap>();
+
+        static string ResName(string key)
+        {
+            if (IsFlower(key)) return "flower_" + key + ".jpg";
+            return (IsZodiac(key) ? "zodiac_" : IsConstellation(key) ? "con_"
+                : IsJunzi(key) ? "junzi_" : "gf_") + key + ".png";
+        }
+
+        public static Bitmap BuiltinPreview(string key)
+        {
+            if (_prev.ContainsKey(key)) return _prev[key];
+            Bitmap bmp = null;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream(ResName(key));
+                if (st != null)
+                {
+                    using (Image src = Image.FromStream(st))
+                    using (Bitmap copy = new Bitmap(src))
+                        bmp = new Bitmap(copy);
+                }
+            }
+            catch { bmp = null; }
+            _prev[key] = bmp;
+            return bmp;
+        }
+
+        public static Bitmap ZodiacImage(string key) { return BuiltinPreview(key); }
+
+        // 内置生肖/星座/四君子对应的底图预览；国风旧键仍回退四季，兼容老配置
+        public static Bitmap BuiltinScenePreview(string key)
+        {
+            if (IsZodiac(key)) return ZbgImage(key);
+            if (IsConstellation(key)) return CbgImage(key);
+            if (IsJunzi(key)) return JunziImage(key);
+            if (IsFlower(key)) return FlowerImage(key);
+            return SeasonImage(SeasonFor(key));
+        }
+
+        // 四君子专属插图（内嵌资源 junzi_<key>.png）：梅兰竹菊各一张，直接当方格底图用
+        private static readonly Dictionary<string, Bitmap> _junzi = new Dictionary<string, Bitmap>();
+        public static Bitmap JunziImage(string key)
+        {
+            if (_junzi.ContainsKey(key)) return _junzi[key];
+            Bitmap bmp = null;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream("junzi_" + key + ".png");
+                if (st != null)
+                {
+                    using (Image src = Image.FromStream(st)) bmp = new Bitmap(src);
+                }
+            }
+            catch { bmp = null; }
+            _junzi[key] = bmp;
+            return bmp;
+        }
+
+        // 12 生肖专属暗色景色（内嵌资源 zbg_<key>.jpg）
+        private static readonly Dictionary<string, Bitmap> _zbg = new Dictionary<string, Bitmap>();
+        public static Bitmap ZbgImage(string key)
+        {
+            if (_zbg.ContainsKey(key)) return _zbg[key];
+            Bitmap bmp = null;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream("zbg_" + key + ".jpg");
+                if (st != null)
+                {
+                    using (Image src = Image.FromStream(st)) bmp = new Bitmap(src);
+                }
+            }
+            catch { bmp = null; }
+            _zbg[key] = bmp;
+            return bmp;
+        }
+
+        // 12 星座专属暗色景色（内嵌资源 cbg_<key>.jpg，与生肖同一套青灰月光色系）
+        private static readonly Dictionary<string, Bitmap> _cbg = new Dictionary<string, Bitmap>();
+        public static Bitmap CbgImage(string key)
+        {
+            if (_cbg.ContainsKey(key)) return _cbg[key];
+            Bitmap bmp = null;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream("cbg_" + key + ".jpg");
+                if (st != null)
+                {
+                    using (Image src = Image.FromStream(st)) bmp = new Bitmap(src);
+                }
+            }
+            catch { bmp = null; }
+            _cbg[key] = bmp;
+            return bmp;
+        }
+
+        // 水彩花卉背景（内嵌资源 flower_<key>.jpg）：7 张白花淡青水彩图
+        private static readonly Dictionary<string, Bitmap> _flower = new Dictionary<string, Bitmap>();
+        public static Bitmap FlowerImage(string key)
+        {
+            if (_flower.ContainsKey(key)) return _flower[key];
+            Bitmap bmp = null;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream("flower_" + key + ".jpg");
+                if (st != null)
+                {
+                    using (Image src = Image.FromStream(st)) bmp = new Bitmap(src);
+                }
+            }
+            catch { bmp = null; }
+            _flower[key] = bmp;
+            return bmp;
+        }
+
+        // 四季默认弹窗背景（内嵌资源）
+        private static readonly Dictionary<string, Bitmap> _season = new Dictionary<string, Bitmap>();
+        public static Bitmap SeasonImage(string key)
+        {
+            if (_season.ContainsKey(key)) return _season[key];
+            Bitmap bmp = null;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream(key + ".jpg");
+                if (st != null)
+                {
+                    using (Image src = Image.FromStream(st))
+                        bmp = new Bitmap(src);
+                }
+            }
+            catch { bmp = null; }
+            _season[key] = bmp;
+            return bmp;
+        }
+
+        // 挂件图标缓存：key+尺寸
+        private static readonly Dictionary<string, Bitmap> _widget = new Dictionary<string, Bitmap>();
+
+        // PVZ 内置位图缓存（嵌入资源 pvz_<key>.png）
+        private static readonly Dictionary<string, Bitmap> _pvz = new Dictionary<string, Bitmap>();
+        static Bitmap PvzBitmap(string key)
+        {
+            if (_pvz.ContainsKey(key)) return _pvz[key];
+            Bitmap bmp = null;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream("pvz_" + key + ".png");
+                if (st != null)
+                {
+                    using (Image src = Image.FromStream(st)) bmp = new Bitmap(src);
+                }
+            }
+            catch { bmp = null; }
+            _pvz[key] = bmp;
+            return bmp;
+        }
+
+        // 二十四节气插画（四套画风，嵌入资源 art_<style>_<key>.png）
+        private static readonly Dictionary<string, Bitmap> _art = new Dictionary<string, Bitmap>();
+        static Bitmap ArtBitmap(string style, string key)
+        {
+            if (string.IsNullOrEmpty(style)) return null;
+            string ck = style + "_" + key;
+            if (_art.ContainsKey(ck)) return _art[ck];
+            Bitmap bmp = null;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream("art_" + ck + ".png");
+                if (st != null)
+                {
+                    using (Image src = Image.FromStream(st)) bmp = new Bitmap(src);
+                }
+            }
+            catch { bmp = null; }
+            _art[ck] = bmp;
+            return bmp;
+        }
+
+        // 国风动画配色：绢本底色 + 青绿/朱砂/藤黄/赭石/墨青
+        static readonly Color Ink = Color.FromArgb(58, 50, 42);
+        static readonly Color Gold = Color.FromArgb(196, 154, 88);
+
+        static Color TermSkyTop(int s)
+        {
+            switch (s)
+            {
+                case 0: return Color.FromArgb(214, 228, 200);   // 春 绢绿
+                case 1: return Color.FromArgb(196, 222, 214);   // 夏 石青碧
+                case 2: return Color.FromArgb(236, 214, 176);   // 秋 赭金
+                default: return Color.FromArgb(198, 216, 228);  // 冬 墨青灰
+            }
+        }
+
+        static Color TermSkyBot(int s)
+        {
+            switch (s)
+            {
+                case 0: return Color.FromArgb(246, 240, 224);
+                case 1: return Color.FromArgb(236, 242, 226);
+                case 2: return Color.FromArgb(250, 238, 214);
+                default: return Color.FromArgb(238, 242, 244);
+            }
+        }
+
+        static Color TermHillFar(int s)
+        {
+            switch (s)
+            {
+                case 0: return Color.FromArgb(168, 196, 170);
+                case 1: return Color.FromArgb(154, 196, 178);
+                case 2: return Color.FromArgb(208, 176, 130);
+                default: return Color.FromArgb(174, 198, 210);
+            }
+        }
+
+        static Color TermHill(int s)
+        {
+            switch (s)
+            {
+                case 0: return Color.FromArgb(96, 140, 104);    // 春 青绿
+                case 1: return Color.FromArgb(60, 126, 102);    // 夏 石绿
+                case 2: return Color.FromArgb(150, 98, 58);    // 秋 赭石
+                default: return Color.FromArgb(108, 138, 156);  // 冬 墨青
+            }
+        }
+
+        static Color TermSun(int s)
+        {
+            switch (s)
+            {
+                case 0: return Color.FromArgb(250, 220, 138);
+                case 1: return Color.FromArgb(246, 196, 74);
+                case 2: return Color.FromArgb(246, 236, 206);
+                default: return Color.FromArgb(232, 238, 242);
+            }
+        }
+
+        static void Ellipse(Graphics g, Color col, int x, int y, int w, int h)
+        {
+            using (SolidBrush b = new SolidBrush(col)) g.FillEllipse(b, x, y, w, h);
+        }
+
+        // 墨线描边的椭圆填色（国风勾线）
+        static void EllipseInk(Graphics g, Color fill, Color line, int x, int y, int w, int h, float lw)
+        {
+            using (SolidBrush b = new SolidBrush(fill)) g.FillEllipse(b, x, y, w, h);
+            using (Pen p = new Pen(line, lw)) g.DrawEllipse(p, x, y, w, h);
+        }
+
+        static void TermMotif(Graphics g, int ti, int S, int s, int k)
+        {
+            int cx = S / 2, baseY = (int)(S * 0.80);
+            Color leaf = s == 0 ? Color.FromArgb(116, 158, 92) : s == 1 ? Color.FromArgb(64, 128, 100)
+                : s == 2 ? Color.FromArgb(166, 106, 58) : Color.FromArgb(86, 80, 72);
+            Color accent = s == 0 ? Color.FromArgb(206, 92, 88) : s == 1 ? Color.FromArgb(232, 178, 70)
+                : s == 2 ? Color.FromArgb(188, 84, 52) : Color.FromArgb(255, 255, 255);
+
+            // 国风祥云：米白填 + 淡墨勾线
+            Action<int, int, int> cloud = (ox, oy, w) =>
+            {
+                Color cloudFill = Color.FromArgb(248, 244, 232);
+                Ellipse(g, cloudFill, ox, oy, w, (int)(w * 0.45));
+                Ellipse(g, cloudFill, ox + w / 4, oy - (int)(w * 0.18), w / 2, (int)(w * 0.5));
+                using (Pen cp = new Pen(Color.FromArgb(120, Ink.R, Ink.G, Ink.B), 1.4f))
+                {
+                    g.DrawArc(cp, ox, oy, w, (int)(w * 0.45), 180, 180);
+                    g.DrawArc(cp, ox + w / 4, oy - (int)(w * 0.18), w / 2, (int)(w * 0.5), 180, 180);
+                }
+            };
+
+            if (s == 0)
+            {
+                if (k == 0)   // 立春：新芽
+                {
+                    using (Pen p = new Pen(leaf, 3f)) g.DrawLine(p, cx, baseY, cx, baseY - 20);
+                    EllipseInk(g, leaf, Ink, cx - 20, baseY - 26, 20, 12, 1.2f);
+                    EllipseInk(g, leaf, Ink, cx, baseY - 26, 20, 12, 1.2f);
+                }
+                else if (k == 1) // 雨水：云 + 雨滴
+                {
+                    cloud(cx - 24, (int)(S * 0.34), 48);
+                    for (int d = -1; d <= 1; d++) Ellipse(g, Color.FromArgb(120, 170, 210), cx + d * 14 - 3, (int)(S * 0.56), 6, 10);
+                }
+                else if (k == 2) // 惊蛰：土壤 + 小虫
+                {
+                    Ellipse(g, Color.FromArgb(150, 120, 86), cx - 22, baseY - 8, 44, 12);
+                    Ellipse(g, Color.FromArgb(96, 120, 70), cx - 6, baseY - 18, 12, 10);
+                    Ellipse(g, Color.FromArgb(70, 92, 54), cx - 2, baseY - 22, 6, 6);
+                }
+                else if (k == 3) // 春分：花
+                {
+                    for (int a = 0; a < 5; a++)
+                    {
+                        double ang = a * Math.PI * 2 / 5;
+                        EllipseInk(g, accent, Ink, cx - 7 + (int)(Math.Cos(ang) * 12), (int)(S * 0.56) - 7 + (int)(Math.Sin(ang) * 12), 14, 14, 1.1f);
+                    }
+                    Ellipse(g, Color.FromArgb(246, 214, 110), cx - 6, (int)(S * 0.56) - 6, 12, 12);
+                }
+                else if (k == 4) // 清明：远山薄雾
+                {
+                    Ellipse(g, Color.FromArgb(210, 228, 206), (int)(S * 0.12), (int)(S * 0.58), (int)(S * 0.7), (int)(S * 0.4));
+                    using (Pen p = new Pen(Color.FromArgb(200, 220, 200, 220), 3f))
+                        g.DrawLine(p, S / 6, (int)(S * 0.52), S * 5 / 6, (int)(S * 0.52));
+                }
+                else           // 谷雨：幼苗 + 雨露（与立春新芽区分）
+                {
+                    using (Pen p = new Pen(leaf, 3f)) g.DrawLine(p, cx, baseY, cx, baseY - 16);
+                    EllipseInk(g, leaf, Ink, cx - 18, baseY - 22, 16, 10, 1.1f);
+                    EllipseInk(g, leaf, Ink, cx + 2, baseY - 18, 16, 10, 1.1f);
+                    Ellipse(g, Color.FromArgb(120, 170, 210), cx + 16, baseY - 30, 6, 9);
+                }
+            }
+            else if (s == 1)
+            {
+                if (k == 0)   // 立夏：叶子
+                {
+                    EllipseInk(g, leaf, Ink, cx - 16, (int)(S * 0.5), 32, 20, 1.2f);
+                    using (Pen p = new Pen(Color.FromArgb(60, 110, 80), 2f)) g.DrawLine(p, cx - 14, (int)(S * 0.56), cx + 14, (int)(S * 0.5));
+                }
+                else if (k == 1) // 小满：双苗
+                {
+                    using (Pen p = new Pen(leaf, 3f))
+                    {
+                        g.DrawLine(p, cx - 8, baseY, cx - 12, baseY - 18);
+                        g.DrawLine(p, cx + 8, baseY, cx + 12, baseY - 18);
+                    }
+                }
+                else if (k == 2) // 芒种：麦穗
+                {
+                    using (Pen p = new Pen(Color.FromArgb(160, 126, 56), 3f)) g.DrawLine(p, cx, baseY, cx, baseY - 26);
+                    for (int e = 0; e < 4; e++)
+                    {
+                        EllipseInk(g, Color.FromArgb(224, 186, 84), Ink, cx - 8, baseY - 26 + e * 6, 8, 7, 0.9f);
+                        EllipseInk(g, Color.FromArgb(224, 186, 84), Ink, cx, baseY - 26 + e * 6, 8, 7, 0.9f);
+                    }
+                }
+                else if (k == 3) // 夏至：烈日
+                {
+                    Ellipse(g, TermSun(1), cx - 16, (int)(S * 0.4), 32, 32);
+                    using (Pen p = new Pen(Color.FromArgb(240, 200, 90), 2.5f))
+                        for (int a = 0; a < 8; a++)
+                        {
+                            double ang = a * Math.PI / 4;
+                            g.DrawLine(p, cx + (int)(Math.Cos(ang) * 20), (int)(S * 0.56) + (int)(Math.Sin(ang) * 20),
+                                           cx + (int)(Math.Cos(ang) * 28), (int)(S * 0.56) + (int)(Math.Sin(ang) * 28));
+                        }
+                }
+                else if (k == 4) // 小暑：云遮日
+                {
+                    Ellipse(g, TermSun(1), cx - 12, (int)(S * 0.32), 24, 24);
+                    cloud(cx - 22, (int)(S * 0.42), 44);
+                }
+                else           // 大暑：雷雨云 + 闪电（与雨水区分）
+                {
+                    cloud(cx - 24, (int)(S * 0.34), 48);
+                    for (int d = -1; d <= 1; d++) Ellipse(g, Color.FromArgb(70, 120, 176), cx + d * 14 - 3, (int)(S * 0.54), 6, 10);
+                    Point[] bolt = {
+                        new Point(cx + 3, (int)(S * 0.58)),
+                        new Point(cx - 7, (int)(S * 0.72)),
+                        new Point(cx + 1, (int)(S * 0.72)),
+                        new Point(cx - 3, (int)(S * 0.84))
+                    };
+                    using (SolidBrush bb = new SolidBrush(Color.FromArgb(240, 196, 70))) g.FillPolygon(bb, bolt);
+                }
+            }
+            else if (s == 2)
+            {
+                if (k == 0)   // 立秋：落叶
+                {
+                    EllipseInk(g, accent, Ink, cx - 14, (int)(S * 0.46), 28, 18, 1.2f);
+                    using (Pen p = new Pen(Color.FromArgb(120, 60, 36), 2f)) g.DrawLine(p, cx - 12, (int)(S * 0.52), cx + 12, (int)(S * 0.46));
+                }
+                else if (k == 1) // 处暑：轻云
+                {
+                    cloud(cx - 26, (int)(S * 0.38), 52);
+                }
+                else if (k == 2) // 白露：草叶 + 露
+                {
+                    using (Pen p = new Pen(leaf, 3f))
+                    {
+                        g.DrawLine(p, cx - 10, baseY, cx - 14, baseY - 14);
+                        g.DrawLine(p, cx + 10, baseY, cx + 14, baseY - 14);
+                    }
+                    Ellipse(g, Color.FromArgb(200, 230, 246), cx - 16, baseY - 18, 7, 7);
+                    Ellipse(g, Color.FromArgb(200, 230, 246), cx + 10, baseY - 18, 7, 7);
+                }
+                else if (k == 3) // 秋分：圆月 + 麦
+                {
+                    Ellipse(g, Color.FromArgb(250, 236, 190), cx - 15, (int)(S * 0.32), 30, 30);
+                    Ellipse(g, Color.FromArgb(206, 176, 90), cx - 4, baseY - 16, 6, 16);
+                    Ellipse(g, Color.FromArgb(206, 176, 90), cx + 2, baseY - 16, 6, 16);
+                }
+                else if (k == 4) // 寒露：雾气
+                {
+                    using (Pen p = new Pen(Color.FromArgb(190, 200, 214, 220), 3f))
+                        for (int m = 0; m < 3; m++) g.DrawLine(p, S / 6, (int)(S * (0.52 + m * 0.08)), S * 5 / 6, (int)(S * (0.52 + m * 0.08)));
+                }
+                else           // 霜降：霜点
+                {
+                    Ellipse(g, Color.FromArgb(226, 234, 238), cx - 24, baseY - 10, 48, 12);
+                    for (int i = 0; i < 6; i++) Ellipse(g, Color.White, cx - 20 + i * 8, baseY - 14 - (i % 2) * 3, 4, 4);
+                }
+            }
+            else
+            {
+                if (k == 0)   // 立冬：枯枝
+                {
+                    using (Pen p = new Pen(Color.FromArgb(120, 110, 100), 3f))
+                    {
+                        g.DrawLine(p, cx, baseY, cx, baseY - 22);
+                        g.DrawLine(p, cx, baseY - 12, cx - 12, baseY - 20);
+                        g.DrawLine(p, cx, baseY - 16, cx + 12, baseY - 24);
+                    }
+                }
+                else if (k == 1) // 小雪：零星雪
+                {
+                    for (int i = 0; i < 5; i++) Ellipse(g, Color.White, cx - 20 + i * 10, (int)(S * 0.34) + (i % 2) * 14, 5, 5);
+                }
+                else if (k == 2) // 大雪：密雪
+                {
+                    for (int i = 0; i < 12; i++)
+                    {
+                        double ang = i * 2.4;
+                        int x = cx + (int)(Math.Cos(ang) * S * 0.30);
+                        int y = (int)(S * 0.42) + (int)(Math.Sin(ang) * S * 0.22);
+                        Ellipse(g, Color.White, x - 3, y - 3, 6, 6);
+                    }
+                }
+                else if (k == 3) // 冬至：雪月
+                {
+                    Ellipse(g, TermSun(3), cx - 14, (int)(S * 0.32), 28, 28);
+                    Ellipse(g, Color.White, cx - 24, baseY - 6, 48, 12);
+                }
+                else if (k == 4) // 小寒：冰晶
+                {
+                    using (Pen p = new Pen(Color.FromArgb(150, 190, 224), 2.5f))
+                        for (int a = 0; a < 6; a++)
+                        {
+                            double ang = a * Math.PI / 3;
+                            g.DrawLine(p, cx, (int)(S * 0.56), cx + (int)(Math.Cos(ang) * 16), (int)(S * 0.56) + (int)(Math.Sin(ang) * 16));
+                        }
+                }
+                else           // 大寒：雪花
+                {
+                    using (Pen p = new Pen(Color.White, 3f))
+                        for (int a = 0; a < 3; a++)
+                        {
+                            double ang = a * Math.PI / 3;
+                            g.DrawLine(p, cx, (int)(S * 0.56), cx + (int)(Math.Cos(ang) * 18), (int)(S * 0.56) + (int)(Math.Sin(ang) * 18));
+                            g.DrawLine(p, cx, (int)(S * 0.56), cx - (int)(Math.Cos(ang) * 18), (int)(S * 0.56) - (int)(Math.Sin(ang) * 18));
+                        }
+                }
+            }
+        }
+
+        // ---------------- 卡通（迪士尼风）挂件图标 ----------------
+        static void CartoonCloud(Graphics g, int x, int y, int w)
+        {
+            Color fill = Color.FromArgb(255, 255, 255);
+            Color line = Color.FromArgb(210, 224, 234);
+            using (SolidBrush b = new SolidBrush(fill))
+            {
+                g.FillEllipse(b, x, y + w / 6, w, w / 2);
+                g.FillEllipse(b, x + w / 4, y - w / 8, w / 2, w * 0.58f);
+            }
+            using (Pen p = new Pen(line, 2f))
+            {
+                g.DrawArc(p, x, y + w / 6, w, w / 2, 180, 180);
+                g.DrawArc(p, x + w / 4, y - w / 8, w / 2, w * 0.58f, 180, 180);
+            }
+        }
+
+        static void CartoonSun(Graphics g, int cx, int cy, int r, Color fill)
+        {
+            Color outline = Color.FromArgb(58, 58, 72);
+            using (SolidBrush b = new SolidBrush(fill)) g.FillEllipse(b, cx - r, cy - r, r * 2, r * 2);
+            using (Pen p = new Pen(outline, 2.5f)) g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
+            // 腮红
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 176, 168)))
+            {
+                g.FillEllipse(b, cx - (int)(r * 0.62), cy + (int)(r * 0.28), 7, 5);
+                g.FillEllipse(b, cx + (int)(r * 0.32), cy + (int)(r * 0.28), 7, 5);
+            }
+        }
+
+        static void CartoonEmblem(Graphics g, int S, int s, int k, Color accent)
+        {
+            int cx = S / 2, baseY = (int)(S * 0.80);
+            Color outline = Color.FromArgb(58, 58, 72);
+            if (s == 3)
+            {
+                // 冬：雪花
+                using (Pen p = new Pen(Color.White, 3f))
+                    for (int a = 0; a < 3; a++)
+                    {
+                        double ang = a * Math.PI / 3;
+                        g.DrawLine(p, cx, baseY - 12, cx + (int)(Math.Cos(ang) * 16), baseY - 12 + (int)(Math.Sin(ang) * 16));
+                        g.DrawLine(p, cx, baseY - 12, cx - (int)(Math.Cos(ang) * 16), baseY - 12 - (int)(Math.Sin(ang) * 16));
+                    }
+                return;
+            }
+            if (s == 2)
+            {
+                // 秋：一片圆润落叶
+                using (SolidBrush b = new SolidBrush(accent)) g.FillEllipse(b, cx - 16, baseY - 26, 32, 22);
+                using (Pen p = new Pen(outline, 2f)) g.DrawEllipse(p, cx - 16, baseY - 26, 32, 22);
+                using (Pen v = new Pen(Color.FromArgb(120, 60, 36), 2f)) g.DrawLine(v, cx - 13, baseY - 19, cx + 13, baseY - 25);
+                return;
+            }
+            // 春 / 夏：幼苗双叶
+            using (Pen stem = new Pen(Color.FromArgb(70, 130, 90), 3f)) g.DrawLine(stem, cx, baseY, cx, baseY - 18);
+            using (SolidBrush b = new SolidBrush(accent))
+            {
+                g.FillEllipse(b, cx - 20, baseY - 26, 20, 12);
+                g.FillEllipse(b, cx, baseY - 22, 20, 12);
+            }
+            using (Pen p = new Pen(outline, 1.8f))
+            {
+                g.DrawEllipse(p, cx - 20, baseY - 26, 20, 12);
+                g.DrawEllipse(p, cx, baseY - 22, 20, 12);
+            }
+        }
+
+        static void TermCartoon(Graphics g, int ti, int S, int s, int k)
+        {
+            Color skyTop, skyBot, hillFar, hillNear, accent;
+            switch (s)
+            {
+                case 0: skyTop = Color.FromArgb(186, 228, 196); skyBot = Color.FromArgb(236, 248, 224); hillFar = Color.FromArgb(176, 216, 178); hillNear = Color.FromArgb(110, 190, 128); accent = Color.FromArgb(120, 196, 116); break;
+                case 1: skyTop = Color.FromArgb(178, 224, 246); skyBot = Color.FromArgb(234, 248, 255); hillFar = Color.FromArgb(160, 214, 196); hillNear = Color.FromArgb(88, 190, 150); accent = Color.FromArgb(255, 206, 84); break;
+                case 2: skyTop = Color.FromArgb(252, 216, 168); skyBot = Color.FromArgb(255, 244, 224); hillFar = Color.FromArgb(232, 188, 138); hillNear = Color.FromArgb(222, 146, 86); accent = Color.FromArgb(232, 116, 60); break;
+                default: skyTop = Color.FromArgb(196, 220, 238); skyBot = Color.FromArgb(238, 246, 250); hillFar = Color.FromArgb(180, 206, 222); hillNear = Color.FromArgb(140, 180, 206); accent = Color.FromArgb(255, 255, 255); break;
+            }
+            Rectangle rr = new Rectangle(6, 6, S - 12, S - 12);
+            using (LinearGradientBrush bg = new LinearGradientBrush(rr, skyTop, skyBot, 90f)) g.FillRectangle(bg, rr);
+            // 远景圆润山丘
+            Ellipse(g, hillFar, (int)(S * 0.04), (int)(S * 0.46), S, (int)(S * 0.5));
+            // 卡通云
+            CartoonCloud(g, (int)(S * 0.14), (int)(S * 0.15), 44);
+            // 大太阳 / 月亮，带腮红
+            int scx = S / 2 - (int)(Math.Cos(k * 1.05) * S * 0.10), scy = (int)(S * 0.30), sr = (int)(S * 0.12);
+            CartoonSun(g, scx, scy, sr, s == 3 ? Color.FromArgb(246, 248, 252) : Color.FromArgb(255, 216, 100));
+            // 近景圆润山丘
+            Ellipse(g, hillNear, (int)(S * 0.10), (int)(S * 0.60), S, (int)(S * 0.42));
+            // 中央节气专属母题（每个节气独立图形，便于区分）
+            TermMotif(g, ti, S, s, k);
+        }
+
+        // ---------------- 国漫风格挂件图标 ----------------
+        static void TermGuoman(Graphics g, int ti, int S, int s, int k)
+        {
+            Color skyTop, skyBot, hillFar, hillNear, shade, accent, sunCol, outline;
+            switch (s)
+            {
+                case 0: skyTop = Color.FromArgb(127, 201, 255); skyBot = Color.FromArgb(217, 246, 232); hillFar = Color.FromArgb(111, 191, 158); hillNear = Color.FromArgb(62, 158, 114); shade = Color.FromArgb(34, 116, 80); accent = Color.FromArgb(255, 143, 176); sunCol = Color.FromArgb(255, 211, 77); break;
+                case 1: skyTop = Color.FromArgb(63, 169, 245); skyBot = Color.FromArgb(191, 239, 255); hillFar = Color.FromArgb(47, 168, 140); hillNear = Color.FromArgb(31, 142, 116); shade = Color.FromArgb(18, 104, 84); accent = Color.FromArgb(255, 225, 77); sunCol = Color.FromArgb(255, 198, 26); break;
+                case 2: skyTop = Color.FromArgb(255, 178, 107); skyBot = Color.FromArgb(255, 232, 194); hillFar = Color.FromArgb(217, 138, 78); hillNear = Color.FromArgb(181, 101, 46); shade = Color.FromArgb(128, 68, 28); accent = Color.FromArgb(232, 90, 58); sunCol = Color.FromArgb(255, 154, 61); break;
+                default: skyTop = Color.FromArgb(94, 127, 166); skyBot = Color.FromArgb(220, 233, 245); hillFar = Color.FromArgb(110, 143, 174); hillNear = Color.FromArgb(70, 104, 140); shade = Color.FromArgb(40, 66, 96); accent = Color.FromArgb(255, 255, 255); sunCol = Color.FromArgb(242, 246, 251); break;
+            }
+            outline = Color.FromArgb(38, 42, 52);
+            Rectangle rr = new Rectangle(6, 6, S - 12, S - 12);
+            using (LinearGradientBrush bg = new LinearGradientBrush(rr, skyTop, skyBot, 90f)) g.FillRectangle(bg, rr);
+
+            int scx = S / 2 - (int)(Math.Cos(k * 1.05) * S * 0.10), scy = (int)(S * 0.30), sr = (int)(S * 0.13);
+            // 漫画放射光线
+            using (Pen ray = new Pen(Color.FromArgb(200, accent.R, accent.G, accent.B), 2.2f))
+                for (int r = 0; r < 12; r++)
+                {
+                    double ang = r * Math.PI / 6;
+                    g.DrawLine(ray, scx, scy, scx + (int)(Math.Cos(ang) * S * 0.42), scy + (int)(Math.Sin(ang) * S * 0.42));
+                }
+            // 太阳 / 月亮，粗描边赛璐璐块
+            g.FillEllipse(new SolidBrush(sunCol), scx - sr, scy - sr, sr * 2, sr * 2);
+            using (Pen p = new Pen(outline, 2.6f)) g.DrawEllipse(p, scx - sr, scy - sr, sr * 2, sr * 2);
+            // 远景山（平涂 + 粗边）
+            Ellipse(g, hillFar, (int)(S * 0.06), (int)(S * 0.44), S, (int)(S * 0.52));
+            using (Pen p = new Pen(outline, 2f)) g.DrawEllipse(p, (int)(S * 0.06), (int)(S * 0.44), S, (int)(S * 0.52));
+            // 近景山 + 赛璐璐暗部
+            Ellipse(g, hillNear, (int)(S * 0.12), (int)(S * 0.62), S, (int)(S * 0.42));
+            Ellipse(g, shade, (int)(S * 0.46), (int)(S * 0.66), S, (int)(S * 0.34));
+            using (Pen p = new Pen(outline, 2.4f)) g.DrawEllipse(p, (int)(S * 0.12), (int)(S * 0.62), S, (int)(S * 0.42));
+            // 中央漫画符号：每个节气独立母题，便于区分
+            TermMotif(g, ti, S, s, k);
+        }
+
+        // ---------------- 影视风格挂件图标（电影剧照：通透分层、镜头光晕、轻遮幅） ----------------
+        static void TermFilm(Graphics g, int ti, int S, int s, int k)
+        {
+            Color skyTop, skyBot, ridgeFar, ridgeMid, ridgeNear, shadow, glow;
+            switch (s)
+            {
+                case 0: // 春：晨雾新绿
+                    skyTop = Color.FromArgb(178, 219, 190); skyBot = Color.FromArgb(243, 240, 220);
+                    ridgeFar = Color.FromArgb(160, 200, 170); ridgeMid = Color.FromArgb(112, 170, 130);
+                    ridgeNear = Color.FromArgb(62, 128, 92); shadow = Color.FromArgb(40, 96, 70);
+                    glow = Color.FromArgb(255, 236, 178); break;
+                case 1: // 夏：葱郁晴光
+                    skyTop = Color.FromArgb(150, 214, 232); skyBot = Color.FromArgb(232, 248, 228);
+                    ridgeFar = Color.FromArgb(140, 206, 176); ridgeMid = Color.FromArgb(86, 178, 140);
+                    ridgeNear = Color.FromArgb(38, 130, 100); shadow = Color.FromArgb(24, 92, 72);
+                    glow = Color.FromArgb(255, 224, 130); break;
+                case 2: // 秋：金色黄昏
+                    skyTop = Color.FromArgb(244, 196, 130); skyBot = Color.FromArgb(252, 236, 202);
+                    ridgeFar = Color.FromArgb(222, 166, 110); ridgeMid = Color.FromArgb(188, 124, 72);
+                    ridgeNear = Color.FromArgb(138, 82, 44); shadow = Color.FromArgb(96, 54, 30);
+                    glow = Color.FromArgb(255, 182, 104); break;
+                default: // 冬：清透冷蓝
+                    skyTop = Color.FromArgb(158, 192, 220); skyBot = Color.FromArgb(232, 242, 248);
+                    ridgeFar = Color.FromArgb(150, 180, 204); ridgeMid = Color.FromArgb(108, 146, 178);
+                    ridgeNear = Color.FromArgb(66, 104, 140); shadow = Color.FromArgb(44, 74, 104);
+                    glow = Color.FromArgb(238, 246, 255); break;
+            }
+            Rectangle rr = new Rectangle(6, 6, S - 12, S - 12);
+            using (LinearGradientBrush bg = new LinearGradientBrush(rr, skyTop, skyBot, 90f)) g.FillRectangle(bg, rr);
+
+            int scx = S / 2 - (int)(Math.Cos(k * 1.05) * S * 0.10), scy = (int)(S * 0.30), sr = (int)(S * 0.12);
+
+            // 镜头光晕：多层半透明同心圆
+            for (int r = 3; r >= 1; r--)
+            {
+                int hr = sr + r * (int)(S * 0.06);
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(24 * r, glow.R, glow.G, glow.B)))
+                    g.FillEllipse(b, scx - hr, scy - hr, hr * 2, hr * 2);
+            }
+            // 日 / 月
+            g.FillEllipse(new SolidBrush(glow), scx - sr, scy - sr, sr * 2, sr * 2);
+            using (Pen rim = new Pen(Color.FromArgb(120, 255, 255, 255), 1.5f))
+                g.DrawEllipse(rim, scx - sr, scy - sr, sr * 2, sr * 2);
+
+            // 三层山脊（大气透视：越远越淡越亮）
+            Ellipse(g, ridgeFar, (int)(S * 0.04), (int)(S * 0.44), S, (int)(S * 0.52));
+            Ellipse(g, ridgeMid, (int)(S * 0.10), (int)(S * 0.56), S, (int)(S * 0.44));
+            Ellipse(g, ridgeNear, (int)(S * 0.16), (int)(S * 0.68), S, (int)(S * 0.36));
+            // 近景山体暗部，增强体积感
+            Ellipse(g, shadow, (int)(S * 0.44), (int)(S * 0.72), S, (int)(S * 0.28));
+
+            // 节气专属母题（新芽 / 雨滴 / 麦穗 / 雪片等）
+            TermMotif(g, ti, S, s, k);
+
+            // 电影遮幅：上下轻暗条
+            using (SolidBrush bar = new SolidBrush(Color.FromArgb(56, 0, 0, 0)))
+            {
+                g.FillRectangle(bar, rr.X, rr.Y, rr.Width, (int)(S * 0.08));
+                g.FillRectangle(bar, rr.X, rr.Bottom - (int)(S * 0.08), rr.Width, (int)(S * 0.08));
+            }
+        }
+
+        // 四季英雄胸像：春游侠 / 夏法师 / 秋剑士 / 冬冰法，作为游戏徽章主体
+        static void TermHero(Graphics g, int S, int s, int k, Color core, Color rim, Color bright)
+        {
+            Color armor, gear, face, accent;
+            switch (s)
+            {
+                case 0: // 春·游侠
+                    armor = Color.FromArgb(53, 107, 70); gear = Color.FromArgb(94, 154, 106);
+                    face = Color.FromArgb(234, 201, 166); accent = Color.FromArgb(155, 224, 138); break;
+                case 1: // 夏·法师
+                    armor = Color.FromArgb(42, 94, 120); gear = Color.FromArgb(62, 138, 166);
+                    face = Color.FromArgb(232, 194, 158); accent = Color.FromArgb(191, 234, 245); break;
+                case 2: // 秋·剑士
+                    armor = Color.FromArgb(110, 70, 34); gear = Color.FromArgb(154, 102, 48);
+                    face = Color.FromArgb(228, 188, 146); accent = Color.FromArgb(224, 146, 62); break;
+                default: // 冬·冰法
+                    armor = Color.FromArgb(56, 82, 118); gear = Color.FromArgb(86, 112, 152);
+                    face = Color.FromArgb(234, 211, 190); accent = Color.FromArgb(220, 232, 245); break;
+            }
+            int cx = S / 2, headY = (int)(S * 0.44), hr = (int)(S * 0.17);
+
+            // 肩甲
+            Point[] shoulders = {
+                new Point(cx - hr - 16, S - 18), new Point(cx - hr - 4, (int)(S * 0.66)),
+                new Point(cx + hr + 4, (int)(S * 0.66)), new Point(cx + hr + 16, S - 18)
+            };
+            using (SolidBrush ab = new SolidBrush(armor)) g.FillPolygon(ab, shoulders);
+            using (Pen sh = new Pen(Color.FromArgb(120, bright.R, bright.G, bright.B), 1.4f))
+                g.DrawLine(sh, cx - hr, (int)(S * 0.70), cx + hr, (int)(S * 0.70));
+            // 脖子
+            Ellipse(g, Color.FromArgb(120, armor.R, armor.G, armor.B), cx - 7, headY + hr - 6, 14, 12);
+            // 脸
+            Ellipse(g, face, cx - hr, headY - hr, hr * 2, hr * 2);
+
+            if (s == 0)
+            {
+                // 尖耳
+                Point[] earL = { new Point(cx - hr, headY), new Point(cx - hr - 12, headY - 6), new Point(cx - hr, headY + 8) };
+                Point[] earR = { new Point(cx + hr, headY), new Point(cx + hr + 12, headY - 6), new Point(cx + hr, headY + 8) };
+                using (SolidBrush eb = new SolidBrush(face)) { g.FillPolygon(eb, earL); g.FillPolygon(eb, earR); }
+                // 叶冠
+                using (Pen cp = new Pen(gear, 3f))
+                    g.DrawArc(cp, new Rectangle(cx - hr, headY - hr - 6, hr * 2, hr), 180, 180);
+                Ellipse(g, accent, cx - hr + 4, headY - hr - 6, 10, 8);
+                Ellipse(g, accent, cx + hr - 14, headY - hr - 6, 10, 8);
+            }
+            else if (s == 1)
+            {
+                // 兜帽（先画帽，再盖脸）
+                Rectangle hood = new Rectangle(cx - hr - 4, headY - hr - 8, hr * 2 + 8, hr * 2 + 10);
+                using (LinearGradientBrush hb = new LinearGradientBrush(hood, gear, armor, 90f))
+                    g.FillEllipse(hb, hood);
+                Ellipse(g, face, cx - hr, headY - hr, hr * 2, hr * 2);
+                using (Pen hp = new Pen(accent, 1.6f))
+                    g.DrawArc(hp, new Rectangle(cx - hr - 2, headY - hr - 4, hr * 2 + 4, hr * 2 + 6), 200, 140);
+            }
+            else if (s == 2)
+            {
+                // 头盔 + 盔缨
+                Rectangle helm = new Rectangle(cx - hr - 2, headY - hr - 6, hr * 2 + 4, hr + 6);
+                using (LinearGradientBrush hb = new LinearGradientBrush(helm, gear, armor, 90f))
+                    g.FillEllipse(hb, helm);
+                Ellipse(g, face, cx - hr, headY - hr + 4, hr * 2, hr * 2 - 4);
+                Point[] plume = {
+                    new Point(cx - 4, headY - hr - 4), new Point(cx + 10, headY - hr - 16), new Point(cx + 6, headY - hr + 2)
+                };
+                using (SolidBrush pb = new SolidBrush(accent)) g.FillPolygon(pb, plume);
+                using (Pen vp = new Pen(armor, 2.4f)) g.DrawLine(vp, cx - hr + 3, headY + 2, cx + hr - 3, headY + 2);
+            }
+            else
+            {
+                // 毛领兜帽
+                Rectangle hood = new Rectangle(cx - hr - 5, headY - hr - 8, hr * 2 + 10, hr * 2 + 12);
+                using (LinearGradientBrush hb = new LinearGradientBrush(hood, gear, armor, 90f))
+                    g.FillEllipse(hb, hood);
+                Ellipse(g, face, cx - hr, headY - hr, hr * 2, hr * 2);
+                using (Pen fp = new Pen(accent, 3f))
+                    g.DrawArc(fp, new Rectangle(cx - hr - 3, headY - hr - 2, hr * 2 + 6, hr * 2 + 4), 30, 120);
+            }
+
+            // 眼睛
+            Color eye = Color.FromArgb(40, 34, 30);
+            Ellipse(g, eye, cx - 10, headY, 5, 5);
+            Ellipse(g, eye, cx + 5, headY, 5, 5);
+        }
+
+        // ---------------- 游戏 3D 风格挂件图标（LOL / Dota 式 MOBA 技能徽章：暗场、放射辉光、金属边框、英雄胸像） ----------------
+        static void TermGame(Graphics g, int ti, int S, int s, int k)
+        {
+            Color bgTop, bgBot, far, near, core, glow, rim, bright;
+            switch (s)
+            {
+                case 0: // 春：翠玉森林
+                    bgTop = Color.FromArgb(40, 74, 52); bgBot = Color.FromArgb(12, 26, 18);
+                    far = Color.FromArgb(38, 80, 54); near = Color.FromArgb(22, 52, 34);
+                    core = Color.FromArgb(28, 58, 38); glow = Color.FromArgb(132, 238, 160);
+                    rim = Color.FromArgb(150, 206, 138); bright = Color.FromArgb(210, 255, 220); break;
+                case 1: // 夏：青蓝风暴
+                    bgTop = Color.FromArgb(34, 74, 92); bgBot = Color.FromArgb(10, 24, 34);
+                    far = Color.FromArgb(32, 76, 94); near = Color.FromArgb(18, 50, 66);
+                    core = Color.FromArgb(24, 54, 70); glow = Color.FromArgb(110, 220, 255);
+                    rim = Color.FromArgb(132, 196, 220); bright = Color.FromArgb(220, 248, 255); break;
+                case 2: // 秋：赤金荒原
+                    bgTop = Color.FromArgb(78, 48, 24); bgBot = Color.FromArgb(26, 14, 8);
+                    far = Color.FromArgb(86, 54, 26); near = Color.FromArgb(54, 32, 14);
+                    core = Color.FromArgb(58, 36, 16); glow = Color.FromArgb(255, 180, 92);
+                    rim = Color.FromArgb(214, 158, 92); bright = Color.FromArgb(255, 230, 190); break;
+                default: // 冬：霜铁北境
+                    bgTop = Color.FromArgb(36, 52, 80); bgBot = Color.FromArgb(12, 20, 36);
+                    far = Color.FromArgb(40, 62, 94); near = Color.FromArgb(24, 40, 66);
+                    core = Color.FromArgb(30, 46, 72); glow = Color.FromArgb(190, 222, 255);
+                    rim = Color.FromArgb(138, 166, 206); bright = Color.FromArgb(236, 246, 255); break;
+            }
+            int cx = S / 2, cy = (int)(S * 0.56);
+            Rectangle rr = new Rectangle(6, 6, S - 12, S - 12);
+            using (LinearGradientBrush bg = new LinearGradientBrush(rr, bgTop, bgBot, 90f))
+                g.FillRectangle(bg, rr);
+
+            // 外圈暗金属框：先铺环带，再用内场渐变盖出中心
+            Ellipse(g, Color.FromArgb(38, 32, 26), 8, 8, S - 16, S - 16);
+            Rectangle inner = new Rectangle(18, 18, S - 36, S - 36);
+            using (LinearGradientBrush ib = new LinearGradientBrush(inner, Color.FromArgb(20, 26, 22), bgBot, 90f))
+                g.FillEllipse(ib, inner);
+
+            // 中心放射光线
+            using (Pen ray = new Pen(Color.FromArgb(24, glow.R, glow.G, glow.B), 2f))
+                for (int r = 0; r < 12; r++)
+                {
+                    double a = r * Math.PI / 6;
+                    g.DrawLine(ray, cx, cy, cx + (int)(Math.Cos(a) * S * 0.44), cy + (int)(Math.Sin(a) * S * 0.44));
+                }
+            // 中心辉光（多层半透明同心）
+            for (int r = 3; r >= 1; r--)
+            {
+                int hr = (int)(S * 0.30) + r * (int)(S * 0.05);
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(20 * r, glow.R, glow.G, glow.B)))
+                    g.FillEllipse(b, cx - hr, cy - hr, hr * 2, hr * 2);
+            }
+
+            // 两层圆润山脊剪影
+            Ellipse(g, far, 6, (int)(S * 0.46), S, (int)(S * 0.56));
+            Ellipse(g, near, 6, (int)(S * 0.62), S, (int)(S * 0.46));
+
+            // 中央英雄胸像（四季各一个英雄原型）
+            TermHero(g, S, s, k, core, rim, bright);
+
+            // 节气专属母题（新芽 / 雨滴 / 麦穗 / 雪片等，退为点缀）
+            TermMotif(g, ti, S, s, k);
+
+            // 边框描边 + 左上高光 / 右下暗弧（压在场景边缘之上）
+            using (Pen outer = new Pen(rim, 3f)) g.DrawEllipse(outer, 10, 10, S - 20, S - 20);
+            using (Pen hl = new Pen(Color.FromArgb(180, bright.R, bright.G, bright.B), 2f))
+                g.DrawArc(hl, 12, 12, S - 24, S - 24, 200, 120);
+            using (Pen sh = new Pen(Color.FromArgb(70, 0, 0, 0), 2f))
+                g.DrawArc(sh, 12, 12, S - 24, S - 24, 20, 120);
+            using (Pen ir = new Pen(Color.FromArgb(90, rim.R, rim.G, rim.B), 1.4f))
+                g.DrawEllipse(ir, inner);
+
+            // 顶部冷光反光
+            using (SolidBrush sheen = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+                g.FillEllipse(sheen, 22, 16, S - 44, (int)(S * 0.30));
+        }
+
+        // ---------------- 植物大战僵尸卡通风格：草坪条纹、大头植物、阳光币、粗描边 ----------------
+        static void TermPvz(Graphics g, int ti, int S, int s, int k)
+        {
+            Color sky, grassA, grassB, body, leaf;
+            switch (s)
+            {
+                case 0: // 春：嫩绿草坪
+                    sky = Color.FromArgb(203, 239, 247); grassA = Color.FromArgb(134, 204, 95); grassB = Color.FromArgb(116, 189, 82);
+                    body = Color.FromArgb(95, 184, 74); leaf = Color.FromArgb(67, 154, 60); break;
+                case 1: // 夏：浓绿晴光
+                    sky = Color.FromArgb(183, 230, 245); grassA = Color.FromArgb(111, 191, 88); grassB = Color.FromArgb(93, 175, 78);
+                    body = Color.FromArgb(79, 168, 94); leaf = Color.FromArgb(60, 138, 72); break;
+                case 2: // 秋：暖黄草地
+                    sky = Color.FromArgb(247, 230, 184); grassA = Color.FromArgb(198, 169, 85); grassB = Color.FromArgb(179, 154, 72);
+                    body = Color.FromArgb(201, 138, 62); leaf = Color.FromArgb(156, 106, 46); break;
+                default: // 冬：霜白雪地
+                    sky = Color.FromArgb(237, 245, 250); grassA = Color.FromArgb(211, 231, 240); grassB = Color.FromArgb(194, 220, 232);
+                    body = Color.FromArgb(169, 203, 232); leaf = Color.FromArgb(127, 168, 204); break;
+            }
+            Rectangle rr = new Rectangle(6, 6, S - 12, S - 12);
+            using (SolidBrush sb = new SolidBrush(sky)) g.FillRectangle(sb, rr);
+
+            // 草坪横条纹
+            int lawnY = (int)(S * 0.45), band = (int)(S * 0.112);
+            for (int b = 0; b < 5; b++)
+            {
+                Color c = b % 2 == 0 ? grassA : grassB;
+                using (SolidBrush gb = new SolidBrush(c))
+                    g.FillRectangle(gb, rr.X, lawnY + b * band, rr.Width, band);
+            }
+
+            // 右上角阳光币
+            int sunX = (int)(S * 0.80), sunY = (int)(S * 0.20), sr = 10;
+            using (Pen rp = new Pen(Color.FromArgb(230, 150, 60), 2f))
+                for (int r = 0; r < 8; r++)
+                {
+                    double a = r * Math.PI / 4;
+                    g.DrawLine(rp, sunX, sunY, sunX + (int)(Math.Cos(a) * 15), sunY + (int)(Math.Sin(a) * 15));
+                }
+            EllipseInk(g, Color.FromArgb(255, 217, 74), Color.FromArgb(230, 150, 60), sunX - sr, sunY - sr, sr * 2, sr * 2, 2f);
+
+            int cx = S / 2, cy = (int)(S * 0.56), hr = (int)(S * 0.22);
+            int p = ti % 8; // 8 种经典单位轮换
+
+            // 植物底叶（僵尸除外）
+            if (p != 6)
+            {
+                Ellipse(g, leaf, cx - hr - 10, cy + hr - 6, 22, 14);
+                Ellipse(g, leaf, cx + hr - 12, cy + hr - 6, 22, 14);
+            }
+
+            switch (p)
+            {
+                case 0: PvzPeashooter(g, cx, cy, hr, body, leaf, false); break;
+                case 1: PvzSunflower(g, cx, cy, hr); break;
+                case 2: PvzWallnut(g, cx, cy, hr); break;
+                case 3: PvzPotatoMine(g, cx, cy, hr); break;
+                case 4: PvzPeashooter(g, cx, cy, hr, Color.FromArgb(127, 184, 224), Color.FromArgb(80, 140, 180), true); break;
+                case 5: PvzChomper(g, cx, cy, hr); break;
+                case 6: PvzZombie(g, cx, cy, hr); break;
+                default: PvzMushroom(g, cx, cy, hr, body); break;
+            }
+        }
+
+        // PVZ 通用：大眼睛（白仁 + 黑瞳）
+        static void PvzEyes(Graphics g, int cx, int cy, int hr)
+        {
+            int gap = hr / 2;
+            Ellipse(g, Color.White, cx - gap - 8, cy - 9, 16, 18);
+            Ellipse(g, Color.White, cx + gap - 8, cy - 9, 16, 18);
+            Ellipse(g, Ink, cx - gap - 4, cy - 3, 7, 8);
+            Ellipse(g, Ink, cx + gap - 4, cy - 3, 7, 8);
+        }
+
+        // 豌豆射手 / 寒冰射手
+        static void PvzPeashooter(Graphics g, int cx, int cy, int hr, Color body, Color dark, bool snow)
+        {
+            // 头部
+            Rectangle headR = new Rectangle(cx - hr, cy - hr, hr * 2, hr * 2);
+            using (LinearGradientBrush hb = new LinearGradientBrush(headR, body, dark, 90f)) g.FillEllipse(hb, headR);
+            using (Pen op = new Pen(Ink, 2.6f)) g.DrawEllipse(op, headR);
+            // 右侧发射管
+            Rectangle tube = new Rectangle(cx + hr - 8, cy - 9, 26, 18);
+            using (SolidBrush tb = new SolidBrush(dark)) g.FillRectangle(tb, tube);
+            Ellipse(g, Ink, cx + hr + 12, cy - 7, 10, 14);
+            PvzEyes(g, cx, cy, hr);
+            if (snow) Ellipse(g, Color.White, cx - hr + 4, cy - hr - 6, hr * 2 - 8, 12);
+        }
+
+        // 向日葵
+        static void PvzSunflower(Graphics g, int cx, int cy, int hr)
+        {
+            Color petal = Color.FromArgb(255, 210, 63), face = Color.FromArgb(246, 227, 154);
+            for (int r = 0; r < 8; r++)
+            {
+                double a = r * Math.PI / 4;
+                int px = cx + (int)(Math.Cos(a) * (hr - 2));
+                int py = cy + (int)(Math.Sin(a) * (hr - 2));
+                Ellipse(g, petal, px - 6, py - 8, 12, 16);
+            }
+            EllipseInk(g, face, Ink, cx - hr + 5, cy - hr + 5, hr * 2 - 10, hr * 2 - 10, 2.4f);
+            PvzEyes(g, cx, cy, hr);
+            using (Pen mp = new Pen(Ink, 2.2f)) g.DrawArc(mp, new Rectangle(cx - 12, cy + 6, 24, 16), 10, 160);
+        }
+
+        // 坚果
+        static void PvzWallnut(Graphics g, int cx, int cy, int hr)
+        {
+            Color nut = Color.FromArgb(185, 138, 78), dark = Color.FromArgb(138, 98, 50);
+            Rectangle nutR = new Rectangle(cx - hr + 3, cy - hr - 4, hr * 2 - 6, hr * 2 + 8);
+            using (LinearGradientBrush nb = new LinearGradientBrush(nutR, nut, dark, 90f)) g.FillEllipse(nb, nutR);
+            using (Pen op = new Pen(Ink, 2.6f)) g.DrawEllipse(op, nutR);
+            // 裂纹
+            using (Pen cp = new Pen(dark, 2f))
+            {
+                g.DrawLine(cp, cx - 6, cy - hr + 4, cx, cy - 6);
+                g.DrawLine(cp, cx, cy - 6, cx - 4, cy + 6);
+            }
+            PvzEyes(g, cx, cy, hr);
+            using (Pen mp = new Pen(Ink, 2.2f)) g.DrawArc(mp, new Rectangle(cx - 10, cy + 8, 20, 14), 10, 160);
+        }
+
+        // 土豆地雷
+        static void PvzPotatoMine(Graphics g, int cx, int cy, int hr)
+        {
+            Color potato = Color.FromArgb(169, 116, 63), dark = Color.FromArgb(122, 82, 44);
+            Rectangle pR = new Rectangle(cx - hr - 2, cy - hr / 2, hr * 2 + 4, hr + 10);
+            using (SolidBrush pb = new SolidBrush(potato)) g.FillEllipse(pb, pR);
+            using (Pen op = new Pen(Ink, 2.6f)) g.DrawEllipse(op, pR);
+            // 引信
+            using (Pen fp = new Pen(dark, 2.4f)) g.DrawLine(fp, cx, cy - hr / 2, cx + 6, cy - hr - 8);
+            EllipseInk(g, Color.FromArgb(224, 82, 74), Color.FromArgb(150, 40, 36), cx + 2, cy - hr - 14, 12, 12, 1.8f);
+            PvzEyes(g, cx, cy + 2, hr);
+        }
+
+        // 大嘴花
+        static void PvzChomper(Graphics g, int cx, int cy, int hr)
+        {
+            Color body = Color.FromArgb(138, 111, 184), mouth = Color.FromArgb(58, 42, 74);
+            Rectangle headR = new Rectangle(cx - hr, cy - hr, hr * 2, hr * 2);
+            using (LinearGradientBrush hb = new LinearGradientBrush(headR, body, Color.FromArgb(96, 76, 132), 90f)) g.FillEllipse(hb, headR);
+            using (Pen op = new Pen(Ink, 2.6f)) g.DrawEllipse(op, headR);
+            // 大嘴
+            Ellipse(g, mouth, cx - hr + 6, cy + 2, hr * 2 - 12, hr - 2);
+            // 牙齿
+            Point[] t1 = { new Point(cx - hr + 8, cy + 2), new Point(cx - hr + 14, cy + 10), new Point(cx - hr + 18, cy + 2) };
+            Point[] t2 = { new Point(cx + hr - 18, cy + 2), new Point(cx + hr - 14, cy + 10), new Point(cx + hr - 8, cy + 2) };
+            using (SolidBrush tb = new SolidBrush(Color.White)) { g.FillPolygon(tb, t1); g.FillPolygon(tb, t2); }
+            PvzEyes(g, cx, cy - 8, hr);
+        }
+
+        // 僵尸
+        static void PvzZombie(Graphics g, int cx, int cy, int hr)
+        {
+            Color skin = Color.FromArgb(154, 168, 138), dark = Color.FromArgb(110, 122, 96);
+            // 肩胸
+            Point[] shoulders = {
+                new Point(cx - hr - 12, cy + hr + 10), new Point(cx - hr - 2, cy + hr - 4),
+                new Point(cx + hr + 2, cy + hr - 4), new Point(cx + hr + 12, cy + hr + 10)
+            };
+            using (SolidBrush sb = new SolidBrush(dark)) g.FillPolygon(sb, shoulders);
+            Rectangle headR = new Rectangle(cx - hr, cy - hr, hr * 2, hr * 2);
+            using (LinearGradientBrush hb = new LinearGradientBrush(headR, skin, dark, 90f)) g.FillEllipse(hb, headR);
+            using (Pen op = new Pen(Ink, 2.6f)) g.DrawEllipse(op, headR);
+            // 头顶乱发
+            Ellipse(g, dark, cx - hr + 2, cy - hr - 6, 12, 10);
+            Ellipse(g, dark, cx + hr - 14, cy - hr - 4, 12, 10);
+            // 凹陷眼窝
+            Ellipse(g, Color.White, cx - hr / 2 - 8, cy - 9, 16, 16);
+            Ellipse(g, Color.White, cx + hr / 2 - 8, cy - 9, 16, 16);
+            Ellipse(g, Ink, cx - hr / 2 - 3, cy - 3, 6, 7);
+            Ellipse(g, Ink, cx + hr / 2 - 3, cy - 3, 6, 7);
+            // 张嘴
+            Ellipse(g, Ink, cx - 9, cy + 8, 18, 12);
+        }
+
+        // 蘑菇
+        static void PvzMushroom(Graphics g, int cx, int cy, int hr, Color cap)
+        {
+            // 菌柄
+            using (SolidBrush st = new SolidBrush(Color.FromArgb(237, 230, 214)))
+                g.FillRectangle(st, cx - 9, cy - 2, 18, hr + 4);
+            // 菌盖
+            Rectangle capR = new Rectangle(cx - hr - 2, cy - hr - 4, hr * 2 + 4, hr + 10);
+            using (LinearGradientBrush cb = new LinearGradientBrush(capR, cap, Color.FromArgb(cap.R * 70 / 100, cap.G * 70 / 100, cap.B * 70 / 100), 90f))
+                g.FillEllipse(cb, capR);
+            using (Pen op = new Pen(Ink, 2.6f)) g.DrawEllipse(op, capR);
+            // 菌盖斑点
+            Ellipse(g, Color.White, cx - 14, cy - hr, 7, 7);
+            Ellipse(g, Color.White, cx + 6, cy - hr + 2, 8, 8);
+            PvzEyes(g, cx, cy + 4, hr);
+        }
+
+
+        public static Bitmap WidgetBitmap(string key, int size)
+        {
+            if (string.IsNullOrEmpty(key)) return Ui.AppIconBitmap(size);
+            int ti = Array.IndexOf(TermKeys, key);
+            if (ti < 0) return Ui.AppIconBitmap(size);
+            string ck = key + "_" + size + "_" + AppData.WidgetStyle;
+            if (_widget.ContainsKey(ck)) return _widget[ck];
+
+            const int S = 128;
+            bool gameStyle = (AppData.WidgetStyle == "game" || AppData.WidgetStyle == "pvz");
+            // 优先用内嵌插画位图（五套画风统一走这条路），没有再退回程序化矢量绘制
+            Bitmap art = gameStyle ? PvzBitmap(key) : ArtBitmap(AppData.WidgetStyle, key);
+            if (art != null)
+            {
+                Bitmap artOut = new Bitmap(size, size);
+                using (Graphics g2 = Graphics.FromImage(artOut))
+                {
+                    g2.SmoothingMode = SmoothingMode.AntiAlias;
+                    g2.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g2.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g2.Clear(Color.Transparent);
+                    int pad = gameStyle ? size / 16 : 0;
+                    g2.DrawImage(art, pad, pad, size - pad * 2, size - pad * 2);
+                }
+                _widget[ck] = artOut;
+                return artOut;
+            }
+
+            Bitmap hi = new Bitmap(S, S);
+            using (Graphics g = Graphics.FromImage(hi))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                int s = ti / 6, k = ti % 6;
+                Rectangle rr = new Rectangle(6, 6, S - 12, S - 12);
+                {
+                using (GraphicsPath clip = new GraphicsPath())
+                {
+                    clip.AddEllipse(rr);
+                    g.SetClip(clip, CombineMode.Replace);
+                    switch (AppData.WidgetStyle)
+                    {
+                        case "cartoon": TermCartoon(g, ti, S, s, k); break;
+                        case "guoman": TermGuoman(g, ti, S, s, k); break;
+                        case "film": TermFilm(g, ti, S, s, k); break;
+                        default:
+                            using (LinearGradientBrush bg = new LinearGradientBrush(rr, TermSkyTop(s), TermSkyBot(s), 90f))
+                                g.FillRectangle(bg, rr);
+                            // 远山（淡墨青）
+                            Ellipse(g, TermHillFar(s), 0, (int)(S * 0.58), S, (int)(S * 0.5));
+                            // 近山（青绿/赭石/墨青，墨线勾边）
+                            EllipseInk(g, TermHill(s), Ink, (int)(S * 0.24), (int)(S * 0.66), (int)(S * 0.8), (int)(S * 0.5), 1.6f);
+                            // 日 / 月，描金勾边
+                            int scx = S / 2 + (int)(Math.Cos(k * 1.05) * S * 0.14), scy = (int)(S * 0.30), sr = (int)(S * 0.12);
+                            EllipseInk(g, TermSun(s), Gold, scx - sr, scy - sr, sr * 2, sr * 2, 1.4f);
+                            TermMotif(g, ti, S, s, k);
+                            break;
+                    }
+                }
+                g.ResetClip();
+                using (GraphicsPath ring = new GraphicsPath())
+                {
+                    ring.AddEllipse(rr);
+                    using (Pen rp = new Pen(Color.FromArgb(220, 196, 132), 2)) g.DrawPath(rp, ring);
+                    Rectangle inner = new Rectangle(rr.X + 4, rr.Y + 4, rr.Width - 8, rr.Height - 8);
+                    using (GraphicsPath ir = new GraphicsPath())
+                    {
+                        ir.AddEllipse(inner);
+                        using (Pen ip = new Pen(Color.FromArgb(70, Ink.R, Ink.G, Ink.B), 1)) g.DrawPath(ip, ir);
+                    }
+                }
+                }
+            }
+
+            Bitmap outb = hi;
+            if (size != S)
+            {
+                outb = new Bitmap(size, size);
+                using (Graphics g = Graphics.FromImage(outb))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    g.DrawImage(hi, 0, 0, size, size);
+                }
+                hi.Dispose();
+            }
+            _widget[ck] = outb;
+            return outb;
+        }
+
+        // 弹窗背景解析：内置四季键 → 资源；否则按自定义文件路径
+        public static Bitmap DialogBgImage()
+        {
+            if (string.IsNullOrEmpty(AppData.DialogBg)) return null;
+            if (Array.IndexOf(SeasonKeys, AppData.DialogBg) >= 0) return SeasonImage(AppData.DialogBg);
+            if (File.Exists(AppData.DialogBg))
+            {
+                try { return new Bitmap(AppData.DialogBg); } catch { return null; }
+            }
+            return null;
+        }
+
+        public static bool IsSeasonKey(string key) { return Array.IndexOf(SeasonKeys, key) >= 0; }
+
+        // 程序化生成的石材（花岗岩质感）平铺单元，用于“纹理”边框
+        private static Bitmap _stone;
+        public static Bitmap StoneTile()
+        {
+            if (_stone != null) return _stone;
+            int S = 64;
+            _stone = new Bitmap(S, S);
+            Random rnd = new Random(20261210);
+            for (int y = 0; y < S; y++)
+                for (int x = 0; x < S; x++)
+                {
+                    int v = 196 + rnd.Next(-22, 22);
+                    int g = v + rnd.Next(-6, 6);
+                    _stone.SetPixel(x, y, Color.FromArgb(255, Math.Max(150, Math.Min(230, g)), Math.Max(150, Math.Min(230, g)), Math.Max(150, Math.Min(230, v))));
+                }
+            // 点缀大小不一的石粒斑点
+            for (int i = 0; i < 90; i++)
+            {
+                int x = rnd.Next(S), y = rnd.Next(S), r = rnd.Next(1, 3);
+                int shade = rnd.Next(150, 230);
+                using (SolidBrush br = new SolidBrush(Color.FromArgb(shade, shade, shade)))
+                    _stone.SetPixel(x, y, Color.FromArgb(shade, shade, shade));
+            }
+            return _stone;
+        }
+
+
+        static Bitmap BuiltinTile(string key)
+        {
+            if (_zTile != null && _zKey == key) return _zTile;
+            if (_zTile != null) { _zTile.Dispose(); _zTile = null; }
+            _zKey = key;
+            try
+            {
+                System.Reflection.Assembly asm = System.Reflection.Assembly.GetExecutingAssembly();
+                Stream st = asm.GetManifestResourceStream(ResName(key));
+                if (st == null) return null;
+                using (Image src = Image.FromStream(st))
+                {
+                    Bitmap tile = new Bitmap(256, 256);
+                    using (Graphics g = Graphics.FromImage(tile))
+                    {
+                        g.Clear(Color.Transparent);
+                        ImageAttributes ia = new ImageAttributes();
+                        float[][] cm = {
+                            new float[]{1,0,0,0,0},
+                            new float[]{0,1,0,0,0},
+                            new float[]{0,0,1,0,0},
+                            new float[]{0,0,0,0.32f,0},
+                            new float[]{0,0,0,0,1}
+                        };
+                        ia.SetColorMatrix(new ColorMatrix(cm));
+                        g.DrawImage(src, new Rectangle(0, 0, 256, 256), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, ia);
+                        ia.Dispose();
+                    }
+                    _zTile = tile;
+                }
+            }
+            catch { _zTile = null; }
+            return _zTile;
+        }
+
+        public static Color BaseColor(string key)
+        {
+            switch (key)
+            {
+                case "red": return Color.FromArgb(232, 68, 59);
+                case "orange": return Color.FromArgb(242, 122, 46);
+                case "yellow": return Color.FromArgb(232, 184, 58);
+                case "green": return Color.FromArgb(63, 166, 90);
+                case "cyan": return Color.FromArgb(55, 169, 184);
+                case "blue": return Color.FromArgb(62, 127, 232);
+                case "purple": return Color.FromArgb(138, 95, 214);
+            }
+            if (!string.IsNullOrEmpty(key) && key.StartsWith("#") && key.Length == 7)
+            {
+                try { return ColorTranslator.FromHtml(key); } catch { }
+            }
+            return Theme.Light ? Color.FromArgb(90, 100, 116) : Color.FromArgb(235, 240, 248);
+        }
+
+        public static Color BorderColor(int alpha)
+        {
+            Color c = BaseColor(AppData.BorderColor);
+            return Color.FromArgb(alpha, c.R, c.G, c.B);
+        }
+
+        public static DashStyle Dash()
+        {
+            switch (AppData.BorderStyle)
+            {
+                case "dash": return DashStyle.Dash;
+                case "pattern": return DashStyle.DashDotDot;
+                default: return DashStyle.Solid;
+            }
+        }
+
+        // 生肖/国风序号 → 对应四季自然景色
+        static string SeasonFor(string key)
+        {
+            int zi = Array.IndexOf(AnimalKeys, key);
+            if (zi >= 0) return SeasonKeys[zi % 4];
+            int ci = Array.IndexOf(ConstellationKeys, key);
+            if (ci >= 0) return SeasonKeys[ci % 4];
+            int gi = Array.IndexOf(GuofengKeys, key);
+            if (gi >= 0) return SeasonKeys[gi % 4];
+            // 四君子按植物季节配景：梅冬、兰春、竹夏、菊秋
+            int ji = Array.IndexOf(JunziKeys, key);
+            if (ji >= 0) return SeasonKeys[(ji + 3) % 4];
+            return SeasonKeys[0];
+        }
+
+        // 单幅封面裁剪铺入矩形，按指定透明度淡化
+        static void DrawCoverAlpha(Graphics g, Bitmap src, Rectangle r, int alpha)
+        {
+            float sc = Math.Max((float)r.Width / src.Width, (float)r.Height / src.Height);
+            int w = (int)(src.Width * sc), h = (int)(src.Height * sc);
+            int x = r.X - (w - r.Width) / 2, y = r.Y - (h - r.Height) / 2;
+            ImageAttributes ia = new ImageAttributes();
+            float[][] cm = {
+                new float[]{1,0,0,0,0},
+                new float[]{0,1,0,0,0},
+                new float[]{0,0,1,0,0},
+                new float[]{0,0,0,alpha / 255f,0},
+                new float[]{0,0,0,0,1}
+            };
+            ia.SetColorMatrix(new ColorMatrix(cm));
+            g.DrawImage(src, new Rectangle(x, y, w, h), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, ia);
+            ia.Dispose();
+        }
+
+        // 按全局不透明度因子生成图像透明度属性
+        public static ImageAttributes AlphaAttr(double o)
+        {
+            ImageAttributes ia = new ImageAttributes();
+            float[][] cm = {
+                new float[]{1,0,0,0,0},
+                new float[]{0,1,0,0,0},
+                new float[]{0,0,1,0,0},
+                new float[]{0,0,0,(float)o,0},
+                new float[]{0,0,0,0,1}
+            };
+            ia.SetColorMatrix(new ColorMatrix(cm));
+            return ia;
+        }
+
+        // ===== 液态玻璃材质（甲·渐进改版）=====
+        // 只在原有皮肤层之外叠加：模糊底 / 纯色薄雾 / 内侧高光 / 外阴影 / hover 浮起。
+        // 生肖·星座·四君子·水彩花卉·自定义皮肤与单格背景图的绘制分支一字未改，材质层按 image 降强度。
+        public static float GlassStrength()
+        {
+            return 0.45f + 0.55f * (float)Theme.Opacity;
+        }
+
+        // 三档材质（参考 Atrium Desktop 的 Clear / Frosted / Tinted）：
+        // 清晰=少模糊、亮边更强；磨砂=已拍板的默认观感；加深=更浓的冷色蒙版，适合浅壁纸。
+        public static float MatBlur() { return AppData.GlassMaterial == 0 ? 0.44f : AppData.GlassMaterial == 2 ? 0.88f : 0.78f; }
+        public static float MatTint() { return AppData.GlassMaterial == 0 ? 10f : AppData.GlassMaterial == 2 ? 78f : 30f; }
+        public static float MatHi() { return AppData.GlassMaterial == 0 ? 1.32f : AppData.GlassMaterial == 2 ? 0.86f : 1f; }
+
+        // 外圈软光晕：两层递减的宽亮边，呼应 Atrium 的「边框高光带渐变折射与软光晕」
+        public static void GlassGlow(Graphics g, Rectangle r, bool hovered)
+        {
+            float m = GlassStrength() * MatHi() * (hovered ? 1.25f : 1f);
+            for (int i = 0; i < 2; i++)
+            {
+                int infl = i == 0 ? Dpi.S(3) : Dpi.S(1);
+                Rectangle rr = Rectangle.Inflate(r, infl, infl);
+                int a = (int)((i == 0 ? 20 : 34) * m);
+                using (GraphicsPath p = Frost.EdgePath(rr, Dpi.S(AppData.GlassRadius) + Dpi.S(2)))
+                using (Pen pen = new Pen(Color.FromArgb(a, 236, 247, 255), Dpi.S(i == 0 ? 6 : 3)))
+                    g.DrawPath(pen, p);
+            }
+        }
+
+        // 外阴影：hover 时更深更宽，配合整格上移做出「浮起」
+        public static void GlassShadow(Graphics g, Rectangle r, bool hovered)
+        {
+            float m = GlassStrength();
+            int off = Dpi.S(hovered ? 7 : 4);
+            int a = (int)((hovered ? 76 : 46) * m);
+            Rectangle sr = new Rectangle(r.X, r.Y + off, r.Width, r.Height);
+            using (GraphicsPath sp = Frost.EdgePath(sr, Dpi.S(AppData.GlassRadius)))
+            using (Pen sh = new Pen(Color.FromArgb(a, 4, 8, 16), Dpi.S(hovered ? 9 : 6)))
+                g.DrawPath(sh, sp);
+        }
+
+        // 静态毛玻璃底：仅「无皮肤」时使用；有皮肤时绝不覆盖图案
+        static void GlassBase(Graphics g, GraphicsPath gp, Rectangle r, Rectangle screen)
+        {
+            if (screen.Width <= 0 || screen.Height <= 0) return;
+            Bitmap blur = Frost.BlurCrop(screen);
+            if (blur == null) return;
+            float m = GlassStrength();
+            Region old = g.Clip;
+            using (Region clip = new Region(gp))
+            using (ImageAttributes ia = AlphaAttr(Math.Max(0.1, MatBlur() * m)))
+            {
+                g.Clip = clip;
+                g.DrawImage(blur, new Rectangle(0, 0, blur.Width, blur.Height), 0, 0, blur.Width, blur.Height, GraphicsUnit.Pixel, ia);
+                g.Clip = old;
+            }
+            using (Brush tint = new SolidBrush(Color.FromArgb((int)(MatTint() * m), 18, 28, 44)))
+                g.FillPath(tint, gp);
+        }
+
+        // 玻璃材质层：纯色半透明薄雾 + 内侧 1px 高光边（纯色液态玻璃，不做任何渐变）
+        // 原先这里是 45° 斜向渐变 + 上缘竖向高光带；改为整块一层均匀实色，hover 略提亮。
+        static void GlassOverlay(Graphics g, GraphicsPath gp, Rectangle r, bool hovered, bool image)
+        {
+            float m = GlassStrength() * (image ? 0.5f : 1f) * (hovered ? 1.12f : 1f) * MatHi();
+            int a = (int)Math.Min(255, (hovered ? 44 : 32) * m);
+            using (SolidBrush veil = new SolidBrush(Color.FromArgb(a, 255, 255, 255)))
+                g.FillPath(veil, gp);
+            Rectangle ir = new Rectangle(r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
+            using (GraphicsPath ip = Frost.EdgePath(ir, Math.Max(2, Dpi.S(AppData.GlassRadius) - 1)))
+            using (Pen hi = new Pen(Color.FromArgb((int)Math.Min(255, (hovered ? 165 : 112) * m), 250, 253, 255), Math.Max(1, Dpi.S(1))))
+                g.DrawPath(hi, ip);
+        }
+
+        // 材质总入口：原 PaintSkin 为既有皮肤绘制，玻璃层在其前后叠加，可随开关整体回退
+        public static void Paint(Graphics g, GraphicsPath gp, Rectangle r, Color accent, Bitmap gridBg, string gridFill, bool hovered, Rectangle screen)
+        {
+            bool image = gridBg != null || AppData.Skin != "none";
+            if (AppData.Glass && !image) GlassBase(g, gp, r, screen);
+            PaintSkin(g, gp, r, accent, gridBg, gridFill);
+            if (AppData.Glass) GlassOverlay(g, gp, r, hovered, image);
+        }
+
+        // 皮肤主体花纹：在路径裁剪内铺底，accent 取边框色做点缀；gridBg 为该格单独设置的背景图（优先，仅作用本格）
+        static void PaintSkin(Graphics g, GraphicsPath gp, Rectangle r, Color accent, Bitmap gridBg, string gridFill)
+        {
+            double o = Theme.Opacity;
+
+            // 方格单独设置的背景图优先，只影响本格，其他方格仍走全局皮肤
+            if (gridBg != null)
+            {
+                Region oldClip = g.Clip;
+                using (Region clip = new Region(gp))
+                using (ImageAttributes ia = AlphaAttr(o))
+                {
+                    g.Clip = clip;
+                    if (gridFill == "tile")
+                    {
+                        int tile = Dpi.S(180);
+                        for (int y = r.Y; y < r.Bottom; y += tile)
+                            for (int x = r.X; x < r.Right; x += tile)
+                                g.DrawImage(gridBg, new Rectangle(x, y, tile, tile), 0, 0, gridBg.Width, gridBg.Height, GraphicsUnit.Pixel, ia);
+                    }
+                    else
+                    {
+                        g.DrawImage(gridBg, r, 0, 0, gridBg.Width, gridBg.Height, GraphicsUnit.Pixel, ia);
+                    }
+                    g.Clip = oldClip;
+                }
+                // 压一层暗色半透层，保证浅色图标/文字可读（与全局皮肤一致）
+                int veilBg = Math.Max(6, (int)(150 * o));
+                using (Brush body = new SolidBrush(Color.FromArgb(veilBg, 22, 27, 38)))
+                    g.FillPath(body, gp);
+                return;
+            }
+
+            string s = AppData.Skin;
+            if (s == "none")
+            {
+                int a = Math.Max(6, Theme.BgAlpha);
+                using (Brush body = new SolidBrush(Color.FromArgb(a, Theme.Panel)))
+                    g.FillPath(body, gp);
+                return;
+            }
+
+            if (s == "custom")
+            {
+                Bitmap img = CustImage();
+                if (img == null) return;
+                Region oldClip = g.Clip;
+                using (Region clip = new Region(gp))
+                using (ImageAttributes ia = AlphaAttr(o))
+                {
+                    g.Clip = clip;
+                    if (AppData.CustomFill == "stretch")
+                    {
+                        g.DrawImage(img, r, 0, 0, img.Width, img.Height, GraphicsUnit.Pixel, ia);
+                    }
+                    else
+                    {
+                        int tile = Dpi.S(180);
+                        for (int y = r.Y; y < r.Bottom; y += tile)
+                            for (int x = r.X; x < r.Right; x += tile)
+                                g.DrawImage(img, new Rectangle(x, y, tile, tile), 0, 0, img.Width, img.Height, GraphicsUnit.Pixel, ia);
+                    }
+                    g.Clip = oldClip;
+                }
+                return;
+            }
+
+            // 内置生肖/星座/四君子：单幅专属图，只铺一次、不重复平铺；图与暗色压层都按全局透明度淡化
+            Region old = g.Clip;
+            using (Region clip = new Region(gp))
+            {
+                g.Clip = clip;
+                Bitmap sc = IsZodiac(AppData.SkinKey) ? ZbgImage(AppData.SkinKey)
+                    : IsConstellation(AppData.SkinKey) ? CbgImage(AppData.SkinKey)
+                    : IsJunzi(AppData.SkinKey) ? JunziImage(AppData.SkinKey)
+                    : IsFlower(AppData.SkinKey) ? FlowerImage(AppData.SkinKey)
+                    : SeasonImage(SeasonFor(AppData.SkinKey));
+                if (sc != null) DrawCoverAlpha(g, sc, r, (int)(220 * o));
+                g.Clip = old;
+            }
+            // 四君子是浅色纸面插图，压层换成更淡的暖色；水彩花卉同理用更轻的冷绿薄纱，保留淡青白花的通透感
+            bool flower = IsFlower(AppData.SkinKey);
+            bool light = IsJunzi(AppData.SkinKey) || flower;
+            int veilA = Math.Max(6, (int)((flower ? 64 : light ? 84 : 150) * o));
+            Color veilCol = flower ? Color.FromArgb(veilA, 24, 36, 32)
+                : light ? Color.FromArgb(veilA, 30, 24, 18) : Color.FromArgb(veilA, 22, 27, 38);
+            using (Brush body = new SolidBrush(veilCol))
+                g.FillPath(body, gp);
+        }
+    }
+
+    // 通用界面件：应用图标（与托盘一致）+ 现代扁平按钮
+    static class Ui
+    {
+        static GraphicsPath AppIconPath(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.AddEllipse(r);
+            return p;
+        }
+
+        // 应用图标总入口：默认白鸽衔橄榄枝（Logo.cs）；
+        // 用户开启「用徽章作 logo」后，弹窗标题栏 / 面板 / 托盘 / 关于页全部改用当前佩戴徽章。
+        public static Bitmap AppIconBitmap(int size)
+        {
+            if (AppData.LogoBadge)
+            {
+                try
+                {
+                    Bitmap b = Level.LogoBitmap(size);
+                    if (b != null) return b;
+                }
+                catch { }
+            }
+            return BrandLogo.Render(size);
+        }
+
+        // 旧版 logo（橙色圆底「格」字），保留备用：如需回退，把 AppIconBitmap 改为返回 AppIconBitmapOrange 即可
+        public static Bitmap AppIconBitmapOrange(int size)
+        {
+            const int S = 128;
+            Bitmap hi = new Bitmap(S, S);
+            using (Graphics g = Graphics.FromImage(hi))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                g.Clear(Color.Transparent);
+                Rectangle rr = new Rectangle(8, 8, S - 16, S - 16);
+                using (GraphicsPath p = AppIconPath(rr, 30))
+                {
+                    using (LinearGradientBrush br = new LinearGradientBrush(rr, Color.FromArgb(255, 182, 66), Color.FromArgb(255, 128, 22), 45f))
+                        g.FillPath(br, p);
+                    using (SolidBrush hl = new SolidBrush(Color.FromArgb(52, 255, 255, 255)))
+                        g.FillPath(hl, p);
+                    using (Pen edge = new Pen(Color.FromArgb(70, 196, 116, 22), 2))
+                        g.DrawPath(edge, p);
+                }
+                StringFormat sf = new StringFormat();
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                using (Font f = new Font("Microsoft YaHei", 70f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Brush w = new SolidBrush(Color.FromArgb(38, 20, 4)))
+                    g.DrawString("格", f, w, new RectangleF(0, 0, S, S), sf);
+            }
+            if (size == S) return hi;
+            Bitmap outb = new Bitmap(size, size);
+            using (Graphics g = Graphics.FromImage(outb))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                g.DrawImage(hi, 0, 0, size, size);
+            }
+            hi.Dispose();
+            return outb;
+        }
+
+        static Icon taskbarIcon;
+        // 所有显示在任务栏的窗口统一使用同一枚应用 logo
+        public static void EnsureTaskbarIcons()
+        {
+            if (taskbarIcon == null)
+            {
+                try { taskbarIcon = AppIcon(); } catch { return; }
+            }
+            foreach (Form f in Application.OpenForms)
+            {
+                if (f == null || f.IsDisposed || !f.ShowInTaskbar) continue;
+                if (!ReferenceEquals(f.Icon, taskbarIcon))
+                {
+                    try { f.Icon = taskbarIcon; } catch { }
+                }
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
+        // 固定任务栏应用标识，避免不同窗口被拆成多个图标
+        public static void SetAppIdentity()
+        {
+            try { SetCurrentProcessExplicitAppUserModelID("GeGeWu.DesktopTidy"); } catch { }
+        }
+
+        public static Icon AppIcon()
+        {
+            using (Bitmap bmp = AppIconBitmap(32))
+            {
+                IntPtr h = bmp.GetHicon();
+                try { using (Icon tmp = Icon.FromHandle(h)) return (Icon)tmp.Clone(); }
+                finally { Icons.DestroyIcon(h); }
+            }
+        }
+
+        // 切换 logo / 徽章后，刷新所有已打开窗体的标题栏图标与标记过的应用 logo 图片框
+        public static void RefreshLogos()
+        {
+            taskbarIcon = null;
+            foreach (Form f in Application.OpenForms)
+            {
+                try { f.Icon = AppIcon(); } catch { }
+                try { WalkLogos(f); } catch { }
+            }
+            EnsureTaskbarIcons();
+        }
+
+        static void WalkLogos(Control c)
+        {
+            PictureBox pb = c as PictureBox;
+            if (pb != null && pb.Tag is string && (string)pb.Tag == "appLogo" && !pb.IsDisposed)
+            {
+                int sz = Math.Max(8, Math.Min(pb.Width, pb.Height));
+                Image old = pb.Image;
+                pb.Image = AppIconBitmap(sz);
+                if (old != null) old.Dispose();
+            }
+            foreach (Control ch in c.Controls) WalkLogos(ch);
+        }
+
+        // 托盘/菜单左侧 16px 自绘小图标（QQ 风线性风格）
+        public static Bitmap MenuIcon(string kind)
+        {
+            Bitmap bmp = new Bitmap(16, 16);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                Color c = Theme.Text;
+                using (Pen p = new Pen(c, 1.4f))
+                using (SolidBrush b = new SolidBrush(c))
+                {
+                    switch (kind)
+                    {
+                        case "grid": g.DrawRectangle(p, 3, 3, 10, 10); break;
+                        case "search":
+                            g.DrawEllipse(p, 3, 3, 8, 8);
+                            g.DrawLine(p, 10, 10, 13, 13);
+                            break;
+                        case "chat":
+                            {
+                                GraphicsPath bub = new GraphicsPath();
+                                bub.AddArc(3, 3, 10, 10, 180, 90);
+                                bub.AddArc(13, 3, 10, 10, 90, 90);
+                                bub.AddArc(13, 10, 10, 10, 0, 90);
+                                bub.AddArc(3, 10, 10, 10, 270, 90);
+                                bub.CloseFigure();
+                                g.FillPath(b, bub);
+                                g.FillRectangle(b, 5, 12, 3, 2);
+                            }
+                            break;
+                        case "rail": g.FillRectangle(b, 3, 3, 4, 10); g.DrawRectangle(p, 8, 3, 5, 10); break;
+                        case "eye":
+                            g.DrawEllipse(p, 2, 5, 12, 6);
+                            g.FillEllipse(b, 7, 7, 2, 2);
+                            break;
+                        case "tidy":
+                            g.DrawLine(p, 4, 12, 12, 4);
+                            g.DrawLine(p, 4, 12, 6, 12);
+                            break;
+                        case "people":
+                            g.DrawEllipse(p, 2, 4, 6, 6);
+                            g.DrawEllipse(p, 8, 5, 5, 5);
+                            g.DrawArc(p, 1, 9, 9, 6, 180, 180);
+                            g.DrawArc(p, 7, 10, 8, 5, 180, 180);
+                            break;
+                        case "sound":
+                            g.DrawRectangle(p, 2, 6, 3, 4);
+                            g.DrawLine(p, 5, 6, 9, 3);
+                            g.DrawLine(p, 9, 3, 9, 13);
+                            g.DrawLine(p, 5, 10, 9, 13);
+                            g.DrawArc(p, 7, 5, 6, 6, -50, 100);
+                            break;
+                        case "mute":
+                            g.DrawRectangle(p, 2, 6, 3, 4);
+                            g.DrawLine(p, 5, 6, 9, 3);
+                            g.DrawLine(p, 9, 3, 9, 13);
+                            g.DrawLine(p, 5, 10, 9, 13);
+                            g.DrawLine(p, 11, 5, 15, 11);
+                            g.DrawLine(p, 15, 5, 11, 11);
+                            break;
+                        case "lock":
+                            g.DrawRectangle(p, 3, 7, 10, 7);
+                            g.DrawArc(p, 4, 2, 8, 9, 180, 180);
+                            break;
+                        case "mini":
+                            g.DrawRectangle(p, 2, 4, 12, 9);
+                            g.DrawLine(p, 5, 11, 11, 11);
+                            break;
+                        case "gear":
+                            g.DrawEllipse(p, 4, 4, 8, 8);
+                            g.FillEllipse(b, 7, 7, 2, 2);
+                            break;
+                        case "down":      // 格格极磁：向下箭头 + 落点
+                            g.DrawLine(p, 8, 2, 8, 10);
+                            g.DrawLine(p, 4, 7, 8, 11);
+                            g.DrawLine(p, 12, 7, 8, 11);
+                            g.DrawLine(p, 3, 13, 13, 13);
+                            break;
+                        case "exit":
+                            g.DrawEllipse(p, 4, 4, 8, 8);
+                            g.DrawLine(p, 8, 2, 8, 6);
+                            break;
+                    }
+                }
+            }
+            return bmp;
+        }
+
+        public static Button ModernButton(string text, bool primary)
+        {
+            Button btn = new Button();
+            btn.Text = text;
+            btn.FlatStyle = FlatStyle.Flat;
+            btn.Font = new Font("Microsoft YaHei", 9.5f);
+            btn.Cursor = Cursors.Hand;
+            btn.Height = Dpi.S(32);
+            btn.Padding = new Padding(8, 0, 8, 0);
+            if (primary)
+            {
+                btn.BackColor = Theme.Accent;
+                btn.ForeColor = Color.White;
+                btn.FlatAppearance.BorderSize = 0;
+                btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(56, 166, 255);
+                btn.FlatAppearance.MouseDownBackColor = Color.FromArgb(10, 130, 220);
+            }
+            else
+            {
+                btn.BackColor = Theme.FieldBg;
+                btn.ForeColor = Theme.Text;
+                btn.FlatAppearance.BorderSize = 1;
+                btn.FlatAppearance.BorderColor = Theme.Border;
+                btn.FlatAppearance.MouseOverBackColor = Theme.Panel;
+                btn.FlatAppearance.MouseDownBackColor = Theme.BarBg;
+            }
+            return btn;
+        }
+
+        // 浅色菜单配色（QQ 风：白底、浅蓝 hover、细边框）
+        sealed class MenuColorTable : ProfessionalColorTable
+        {
+            public override Color MenuItemSelected { get { return Theme.AccentLight; } }
+            public override Color MenuItemBorder { get { return Theme.AccentLight; } }
+            public override Color ToolStripDropDownBackground { get { return Theme.FieldBg; } }
+            public override Color ImageMarginGradientBegin { get { return Theme.FieldBg; } }
+            public override Color ImageMarginGradientMiddle { get { return Theme.FieldBg; } }
+            public override Color ImageMarginGradientEnd { get { return Theme.FieldBg; } }
+            public override Color SeparatorDark { get { return Theme.Border; } }
+            public override Color SeparatorLight { get { return Theme.Border; } }
+            public override Color MenuStripGradientBegin { get { return Theme.FieldBg; } }
+            public override Color MenuStripGradientEnd { get { return Theme.FieldBg; } }
+        }
+
+        public static void StyleMenu(ContextMenuStrip m)
+        {
+            m.Font = new Font("Microsoft YaHei", 9f);
+            m.BackColor = Theme.FieldBg;
+            m.ForeColor = Theme.Text;
+            m.Renderer = new ToolStripProfessionalRenderer(new MenuColorTable());
+        }
+
+        // 所有弹窗共用的背景：拉伸铺满全局背景图，再叠半透明遮罩保证可读
+        // 参数为 Control，窗体与主内容面板可共用同一套绘制逻辑，不出现「有的带背景有的不带背景」
+        public static void ApplyDialogBg(Control c)
+        {
+            c.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                Bitmap bg = Skin.DialogBgImage();
+                if (bg != null)
+                    g.DrawImage(bg, c.ClientRectangle);
+                WidgetPalette dp = WidgetTheme.Get(AppData.WidgetSkin);
+                Color veil = Theme.Light ? dp.ListBg : Color.FromArgb(34, 37, 46);
+                int va = Math.Min(Theme.VeilAlpha, Theme.Light ? 170 : 150);
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(va, veil.R, veil.G, veil.B)))
+                    g.FillRectangle(b, new Rectangle(Point.Empty, c.ClientSize));
+            };
+        }
+
+        // 常规弹窗统一样式入口：与 Ui.Alert 同一底色/前景 + 全局弹窗背景，避免各自单独设计一套
+        public static void ApplyDialogStyle(Form f)
+        {
+            WidgetPalette p = WidgetTheme.Get(AppData.WidgetSkin);
+            Color body = Theme.Light ? p.ListBg : Color.FromArgb(34, 37, 46);
+            f.BackColor = body;
+            Chrome.SetBarColor(f, body);
+            f.ForeColor = Theme.Text;
+            ApplyDialogBg(f);
+        }
+
+        // 带应用 logo 的提示弹窗：标题栏与左上角图标均用任务栏图标
+        public static void Alert(string title, string message)
+        {
+            Form f = new Form();
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.StartPosition = FormStartPosition.CenterScreen;
+            f.Icon = AppIcon();
+            f.Text = title;
+            f.MinimizeBox = false;
+            f.MaximizeBox = false;
+            f.ShowInTaskbar = false;
+            f.BackColor = WidgetTheme.Get(AppData.WidgetSkin).Bg1;
+            ApplyDialogBg(f);
+            f.ClientSize = new Size(Dpi.S(430), Dpi.S(190));
+
+            PictureBox pb = new PictureBox();
+            pb.Tag = "appLogo";
+            pb.Image = AppIcon().ToBitmap();
+            pb.SizeMode = PictureBoxSizeMode.Zoom;
+            pb.Size = new Size(Dpi.S(52), Dpi.S(52));
+            pb.Location = new Point(Dpi.S(26), Dpi.S(28));
+            f.Controls.Add(pb);
+
+            Label msg = new Label();
+            msg.Text = message;
+            msg.AutoSize = false;
+            msg.BackColor = Color.Transparent;
+            msg.Location = new Point(Dpi.S(96), Dpi.S(30));
+            msg.Size = new Size(Dpi.S(310), Dpi.S(80));
+            msg.Font = new Font("Microsoft YaHei", 10f);
+            msg.ForeColor = Theme.Text;
+            f.Controls.Add(msg);
+
+            Button ok = ModernButton(I18n.T("done"), true);
+            ok.Size = new Size(Dpi.S(110), Dpi.S(32));
+            ok.Location = new Point(Dpi.S(160), Dpi.S(128));
+            ok.Click += delegate { f.Close(); };
+            f.Controls.Add(ok);
+
+            f.ShowDialog();
+        }
+    }
+
+    static class Frost
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool SystemParametersInfo(uint action, uint param, StringBuilder value, uint ini);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern bool SystemParametersInfo(uint action, uint param, string value, uint ini);
+        [DllImport("user32.dll")]
+        static extern int GetSysColor(int index);
+        [DllImport("user32.dll")]
+        static extern int GetSystemMetrics(int n);
+
+        static Bitmap screenWall;
+        static string cachedPath;
+        static Size screenWallSize;
+        static DateTime cachedWrite;
+        static long cachedLen;
+
+        static string WallPath()
+        {
+            try
+            {
+                StringBuilder sb = new StringBuilder(600);
+                if (!SystemParametersInfo(0x0073, 600, sb, 0)) return null;
+                string p = sb.ToString();
+                if (string.IsNullOrEmpty(p) || !File.Exists(p)) return null;
+                return p;
+            }
+            catch { return null; }
+        }
+
+        // 把壁纸按“填充”铺满整屏，缓存一张屏幕大小的底图；每个格子只做一次裁剪，拖拽时也跟得上
+        public static string CurrentPath() { return WallPath(); }
+
+        // 物理像素屏幕宽（与格子坐标同一坐标系）
+        public static int ScreenWidth() { return GetSystemMetrics(0); }
+        public static int ScreenHeight() { return GetSystemMetrics(1); }
+
+        // 壁纸池目录：data\wallpapers，放入图片后挂件可左键切换
+        public static string WallpaperDir()
+        {
+            string d = Path.Combine(AppData.DataRoot, "wallpapers");
+            try { Directory.CreateDirectory(d); } catch { }
+            return d;
+        }
+
+        public static string[] ListWallpapers()
+        {
+            try
+            {
+                string d = WallpaperDir();
+                string[] exts = { ".jpg", ".jpeg", ".png", ".bmp", ".gif" };
+                List<string> outl = new List<string>();
+                foreach (string f in Directory.GetFiles(d))
+                {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (Array.IndexOf(exts, ext) >= 0) outl.Add(f);
+                }
+                outl.Sort();
+                return outl.ToArray();
+            }
+            catch { return new string[0]; }
+        }
+
+        // 系统幻灯片轮播：从 Windows 转码缓存的 .meta 里还原原始图片路径，
+        // 取其所在目录枚举整组图；缓存里我们自己壁纸池的旧记录不计入。
+        static string SlideCacheDir()
+        {
+            try
+            {
+                string app = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                return Path.Combine(Path.Combine(Path.Combine(Path.Combine(app, "Microsoft"), "Windows"), "Themes"), "TranscodedWallpaperCache");
+            }
+            catch { return null; }
+        }
+
+        static bool IsOwnPool(string p)
+        {
+            try { return p.StartsWith(WallpaperDir(), StringComparison.OrdinalIgnoreCase); }
+            catch { return false; }
+        }
+
+        static List<string> MetaOriginals()
+        {
+            List<string> res = new List<string>();
+            string dir = SlideCacheDir();
+            if (dir == null || !Directory.Exists(dir)) return res;
+            try
+            {
+                foreach (string m in Directory.GetFiles(dir, "*.meta"))
+                {
+                    try
+                    {
+                        byte[] b = File.ReadAllBytes(m);
+                        string u = Encoding.Unicode.GetString(b);
+                        Match mt = Regex.Match(u, @"[A-Za-z]:\\[^\x00]+?\.(jpg|jpeg|png|bmp|gif)");
+                        if (mt.Success)
+                        {
+                            string p = mt.Groups[0].Value;
+                            if (File.Exists(p) && !IsOwnPool(p)) res.Add(p);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return res;
+        }
+
+        public static string[] ListSlideShow()
+        {
+            List<string> outl = new List<string>();
+            string[] exts = { ".jpg", ".jpeg", ".png", ".bmp", ".gif" };
+            try
+            {
+                List<string> originals = MetaOriginals();
+                string folder = originals.Count > 0 ? Path.GetDirectoryName(originals[0]) : null;
+                if (folder != null && Directory.Exists(folder))
+                {
+                    foreach (string f in Directory.GetFiles(folder))
+                    {
+                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (Array.IndexOf(exts, ext) >= 0) outl.Add(f);
+                    }
+                }
+                if (outl.Count == 0)
+                {
+                    // 兜底：直接用转码缓存里的图片本体
+                    string dir = SlideCacheDir();
+                    if (dir != null && Directory.Exists(dir))
+                    {
+                        foreach (string f in Directory.GetFiles(dir))
+                        {
+                            if (f.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) continue;
+                            outl.Add(f);
+                        }
+                    }
+                }
+                HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                List<string> uniq = new List<string>();
+                foreach (string f in outl)
+                {
+                    if (!seen.Contains(f)) { seen.Add(f); uniq.Add(f); }
+                }
+                uniq.Sort();
+                return uniq.ToArray();
+            }
+            catch { return new string[0]; }
+        }
+
+        public static bool SetWallpaper(string path)
+        {
+            try
+            {
+                // SPI_SETDESKWALLPAPER=0x0014；SPIF_UPDATEINIFILE|SPIF_SENDCHANGE=3
+                return SystemParametersInfo(0x0014, 0, path, 3);
+            }
+            catch { return false; }
+        }
+        public static Bitmap Wall() { return WallScreen(); }
+        public static void Reset()
+        {
+            if (screenWall != null) { screenWall.Dispose(); screenWall = null; }
+            screenWallSize = Size.Empty;
+            cachedPath = null;
+            cachedWrite = DateTime.MinValue;
+            cachedLen = 0;
+            foreach (KeyValuePair<string, Bitmap> kv in blurCache)
+            { try { kv.Value.Dispose(); } catch { } }
+            blurCache.Clear(); blurOrder.Clear(); lumaCache.Clear();
+        }
+
+        // 参考 Atrium Desktop「按壁纸亮度智能反色」：缓存每格覆盖区域的平均亮度（0..1），
+        // 复用 BlurCrop 生成的 1/12 降采样小图，采样约 300 个像素，不增加每帧开销。
+        static readonly Dictionary<string, double> lumaCache = new Dictionary<string, double>();
+
+        static string BlurKey(Rectangle rc)
+        {
+            return rc.X + "," + rc.Y + "," + rc.Width + "," + rc.Height + "|" + cachedPath + "|" + cachedWrite.Ticks + "|" + cachedLen;
+        }
+
+        public static double Luma(Rectangle rc)
+        {
+            if (rc.Width <= 0 || rc.Height <= 0) return 0.5;
+            string key = BlurKey(rc);
+            double v;
+            if (lumaCache.TryGetValue(key, out v)) return v;
+            BlurCrop(rc);
+            if (lumaCache.TryGetValue(key, out v)) return v;
+            return 0.5;
+        }
+
+        // 静态毛玻璃底：把该格覆盖的壁纸区域降采样再放大，得到柔和模糊，缓存后拖动/重绘不再重算。
+        // .NET 3.5 无高斯模糊 API，此近似每格一次、成本极低，且只在壁纸/位置/尺寸变化时失效。
+        static readonly Dictionary<string, Bitmap> blurCache = new Dictionary<string, Bitmap>();
+        static readonly List<string> blurOrder = new List<string>();
+
+        public static Bitmap BlurCrop(Rectangle rc)
+        {
+            if (rc.Width <= 0 || rc.Height <= 0) return null;
+            Bitmap w = WallScreen();
+            if (w == null) return null;
+            string key = BlurKey(rc);
+            Bitmap hit;
+            if (blurCache.TryGetValue(key, out hit)) return hit;
+            try
+            {
+                Bitmap full = new Bitmap(rc.Width, rc.Height, PixelFormat.Format24bppRgb);
+                using (Graphics g = Graphics.FromImage(full))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    Rectangle bounds = new Rectangle(0, 0, w.Width, w.Height);
+                    Rectangle src = Rectangle.Intersect(rc, bounds);
+                    if (src.Width > 0 && src.Height > 0)
+                        g.DrawImage(w, new Rectangle(src.X - rc.X, src.Y - rc.Y, src.Width, src.Height), src, GraphicsUnit.Pixel);
+                    else
+                        g.Clear(Color.FromArgb(28, 34, 46));
+                }
+                int f = 12;
+                int sw = Math.Max(2, rc.Width / f), sh = Math.Max(2, rc.Height / f);
+                Bitmap small = new Bitmap(sw, sh, PixelFormat.Format24bppRgb);
+                using (Graphics gs = Graphics.FromImage(small))
+                {
+                    gs.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    gs.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    gs.DrawImage(full, new Rectangle(0, 0, sw, sh));
+                }
+                Bitmap big = new Bitmap(rc.Width, rc.Height, PixelFormat.Format24bppRgb);
+                using (Graphics gb = Graphics.FromImage(big))
+                {
+                    gb.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    gb.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    gb.DrawImage(small, new Rectangle(0, 0, rc.Width, rc.Height));
+                }
+                long sum = 0; int n = 0;
+                for (int yy = 0; yy < sh; yy += 2)
+                    for (int xx = 0; xx < sw; xx += 2)
+                    {
+                        Color c = small.GetPixel(xx, yy);
+                        sum += (c.R * 299 + c.G * 587 + c.B * 114) / 1000;
+                        n++;
+                    }
+                lumaCache[key] = n > 0 ? (sum / (double)n) / 255.0 : 0.5;
+                small.Dispose(); full.Dispose();
+                blurCache[key] = big; blurOrder.Add(key);
+                while (blurOrder.Count > 12)
+                {
+                    string drop = blurOrder[0]; blurOrder.RemoveAt(0);
+                    Bitmap b;
+                    if (blurCache.TryGetValue(drop, out b)) { try { b.Dispose(); } catch { } blurCache.Remove(drop); }
+                    lumaCache.Remove(drop);
+                }
+                return big;
+            }
+            catch { return null; }
+        }
+
+        static Bitmap WallScreen()
+        {
+            // GetSystemMetrics 返回物理像素；窗口坐标也是物理像素，裁剪才能对齐
+            Rectangle scr = new Rectangle(0, 0, GetSystemMetrics(0), GetSystemMetrics(1));
+            string p = WallPath();
+            DateTime wt = DateTime.MinValue; long ln = 0;
+            if (p != null)
+            {
+                try { FileInfo fi = new FileInfo(p); wt = fi.LastWriteTimeUtc; ln = fi.Length; } catch { }
+            }
+            // 缓存命中要同时看路径、文件修改时间、文件大小：壁纸被覆盖成同路径文件时（Transcoded_002）也能识别并刷新，避免残留旧图
+            if (screenWall != null && screenWallSize == scr.Size && cachedPath == p && cachedWrite == wt && cachedLen == ln) return screenWall;
+            if (screenWall != null) { screenWall.Dispose(); screenWall = null; }
+            Bitmap canvas = new Bitmap(scr.Width, scr.Height, PixelFormat.Format24bppRgb);
+            using (Graphics g = Graphics.FromImage(canvas))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                bool ok = false;
+                if (p != null)
+                {
+                    try
+                    {
+                        using (Bitmap src = new Bitmap(p))
+                        {
+                            float scale = Math.Max((float)scr.Width / src.Width, (float)scr.Height / src.Height);
+                            int w = (int)Math.Round(src.Width * scale);
+                            int h = (int)Math.Round(src.Height * scale);
+                            g.DrawImage(src, new Rectangle((scr.Width - w) / 2, (scr.Height - h) / 2, w, h));
+                            ok = true;
+                        }
+                    }
+                    catch { }
+                }
+                if (!ok)
+                {
+                    int c = GetSysColor(1);
+                    g.Clear(Color.FromArgb(c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF));
+                }
+            }
+            cachedPath = p;
+            cachedWrite = wt;
+            cachedLen = ln;
+            screenWall = canvas;
+            screenWallSize = scr.Size;
+            return screenWall;
+        }
+
+        // 中间不做任何填充：直接取壁纸原样，看起来就是全透明；只在四边画 2~3px 毛玻璃描边
+        public static Bitmap Build(Rectangle screenRect, Size size)
+        {
+            if (size.Width <= 0 || size.Height <= 0) return null;
+            Bitmap big = null;
+            try
+            {
+                Bitmap w = WallScreen();
+                if (w == null) return null;
+                big = new Bitmap(size.Width, size.Height);
+                using (Graphics g = Graphics.FromImage(big))
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    Rectangle src = new Rectangle(screenRect.X, screenRect.Y, screenRect.Width, screenRect.Height);
+                    src.Intersect(new Rectangle(0, 0, w.Width, w.Height));
+                    if (src.Width <= 0 || src.Height <= 0) { big.Dispose(); return null; }
+                    g.DrawImage(w, new Rectangle(src.X - screenRect.X, src.Y - screenRect.Y, src.Width, src.Height), src, GraphicsUnit.Pixel);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    DrawEdge(g, size);
+                }
+            }
+            catch { if (big != null) { big.Dispose(); big = null; } }
+            return big;
+        }
+
+        public static GraphicsPath EdgePath(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = radius * 2;
+            if (d <= 0 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        // 2~3px 毛玻璃描边：外圈柔光托底 + 一根 2px 亮线，透明度滑条调浓淡
+        static void DrawEdge(Graphics g, Size size)
+        {
+            float k = 0.55f + 0.45f * (AppData.Transparency / 100f);
+            int inset = Dpi.S(3);
+            Rectangle r = new Rectangle(inset, inset, size.Width - inset * 2, size.Height - inset * 2);
+            using (GraphicsPath p = EdgePath(r, Dpi.S(14)))
+            {
+                using (Pen shadow = new Pen(Color.FromArgb((int)(36 * k), 0, 0, 0), Dpi.S(4)))
+                    g.DrawPath(shadow, p);
+                using (Pen line = new Pen(Color.FromArgb((int)(150 * k), 255, 255, 255), Dpi.S(2)))
+                    g.DrawPath(line, p);
+            }
+        }
+
+    }
+    // ---------------------------------------------------------------- 多语言
+    static class I18n
+    {
+        // 顺序：简体中文 / English
+        static readonly string[,] Rows = new string[,]
+        {
+            { "appName",        "格格坞", "GeGeWu" },
+            { "newGrid",        "新建方格    Ctrl+Alt+N", "New grid    Ctrl+Alt+N" },
+            { "searchFile",     "格格搜索    Ctrl+Alt+F", "GeGe Search    Ctrl+Alt+F" },
+            { "guide",          "使用指引", "Usage Guide" },
+            { "hideAll",        "隐藏所有方格", "Hide all grids" },
+            { "showAll",        "显示所有方格", "Show all grids" },
+            { "tidyConfirm",    "把桌面上的散落文件按类型放进对应方格？\n（文件夹和快捷方式也会被归类；方格不存在会自动新建）", "Sort loose desktop files into grids by type?\n(Folders and shortcuts are grouped too; grids are created automatically.)" },
+            { "tidyDone",       "已归位 {0} 个文件", "Placed {0} files" },
+            { "eulaMissing",    "找不到使用协议文件。", "License agreement file not found." },
+            { "uninstallMissing", "找不到卸载程序，可手动删除：{0}", "Uninstaller not found; delete manually: {0}" },
+            { "tidyDesktop",    "整理桌面文件到方格…", "Arrange desktop files into grids…" },
+            { "transparency",   "透明度…", "Transparency…" },
+            { "autoStart",      "开机自启", "Start with Windows" },
+            { "desktopShortcut", "创建桌面快捷方式", "Create desktop shortcut" },
+            { "wallWidget",     "显示壁纸挂件", "Show wallpaper widget" },
+            { "islandWidget",   "显示灵动岛", "Show dynamic island" },
+            { "islandPaletteTitle", "灵动岛强调色", "Island accent color" },
+            { "islandPalette_smoked", "烟熏玻璃 · 金", "Smoked glass · Gold" },
+            { "islandPalette_obsidian", "经典黑曜（暖橙）", "Obsidian (amber)" },
+            { "islandPalette_pearl", "珍珠白", "Pearl white" },
+            { "islandPalette_sakura", "樱花粉", "Sakura pink" },
+            { "islandPalette_mint", "薄荷绿", "Mint green" },
+            { "islandPalette_sky", "天青蓝", "Sky blue" },
+            { "islandPalette_amber", "琥珀橙", "Amber orange" },
+            { "islandPalette_violet", "星空紫", "Violet night" },
+            { "islandPalette_cocoa", "可可棕", "Cocoa brown" },
+            { "islandPagesTitle", "页面", "Pages" },
+            { "islandPage_today", "今日（常驻）", "Today (fixed)" },
+            { "islandPage_music", "音乐", "Music" },
+            { "islandPage_tools", "工具", "Tools" },
+            { "islandStripTitle", "收起态常驻栏", "Collapsed strip" },
+            { "islandStrip_weather", "天气", "Weather" },
+            { "islandStrip_music", "正在播放", "Now playing" },
+            { "islandStrip_todo", "今日待办", "Today's todo" },
+            { "islandStrip_chat", "传书未读", "Chat unread" },
+            { "islandStrip_download", "下载进度", "Downloads" },
+            { "islandAnchorTitle", "停靠位置", "Dock position" },
+            { "islandAnchor_tc", "顶部 · 居中", "Top · center" },
+            { "islandAnchor_tl", "顶部 · 左侧", "Top · left" },
+            { "islandAnchor_tr", "顶部 · 右侧", "Top · right" },
+            { "islandAnchor_bc", "底部 · 居中", "Bottom · center" },
+            { "islandScaleTitle", "大小", "Size" },
+            { "islandPinTitle", "保持展开（图钉）", "Keep expanded (pin)" },
+            { "islandResetPos", "回到顶部居中", "Reset to top center" },
+            { "wallWidgetPos",  "壁纸挂件位置", "Wallpaper widget position" },
+            { "wallWidgetReset", "复位到右上角", "Reset to top-right" },
+            { "remindSection",  "活动 / 喝水提醒", "Activity & water reminders" },
+            { "remindActivity", "活动提醒", "Activity reminder" },
+            { "remindWater",    "喝水提醒", "Water reminder" },
+            { "remindInterval", "间隔（分钟）", "Interval (min)" },
+            { "remindNextWall", "换下一张壁纸", "Next wallpaper" },
+            { "hideWidget",     "隐藏挂件", "Hide widget" },
+            { "widgetIcon",     "挂件图标", "Widget icon" },
+            { "widgetDefault",   "默认", "Default" },
+            { "snapSpeed",       "复位速度", "Snap-back speed" },
+            { "snapSpeedLabel",  "{0} ms", "{0} ms" },
+            { "theme",          "主题", "Theme" },
+            { "themeSystem",    "跟随系统", "System" },
+            { "themeDark",      "深色", "Dark" },
+            { "themeLight",     "浅色", "Light" },
+            { "uninstall",      "卸载", "Uninstall" },
+            { "exit",           "退出", "Exit" },
+            { "renameGrid",     "重命名方格", "Rename grid" },
+            { "lockPos",        "锁定位置", "Lock position" },
+            { "progGrid",       "程序方格", "Program grid" },
+            { "normalGrid",     "普通方格", "Normal grid" },
+            { "toGrid",         "转为方格", "Convert to grid" },
+            { "toFolder",       "转为普通文件夹", "Convert to folder" },
+            { "dissolveGrid",   "解散方格（文件移回桌面）", "Dissolve grid (move files to desktop)" },
+            { "open",           "打开", "Open" },
+            { "showInExplorer", "在资源管理器中显示", "Show in Explorer" },
+            { "moveToDesktop",  "移回桌面", "Move to desktop" },
+            { "cannotMove",     "移不动：", "Cannot move: " },
+            { "cannotOpen",     "打不开：", "Cannot open: " },
+            { "cannotRename",   "改名失败：", "Rename failed: " },
+            { "ok",             "确定", "OK" },
+            { "yes",            "是", "Yes" },
+            { "no",             "否", "No" },
+            { "retry",          "重试", "Retry" },
+            { "abort",          "中止", "Abort" },
+            { "ignore",         "忽略", "Ignore" },
+            { "cancel",         "取消", "Cancel" },
+            { "searchPlaceholder", "搜索文件…", "Search files…" },
+            { "searchTitle",      "格格搜索", "File Search" },
+            { "scopeThisPc",     "此电脑", "This PC" },
+            { "thisPcReject",    "不支持「此电脑」全盘搜索，请选择具体盘符或目录后再搜索。", "Full-drive search is not supported. Please choose a specific drive or folder." },
+            { "overLimitHint",   "已超过 200 个文件，请点击右下角分页查看更多。", "More than 200 files found. Use the pagination buttons at the bottom right to view more." },
+            { "scopeDesktop",    "桌面", "Desktop" },
+            { "scopeDownloads",  "下载", "Downloads" },
+            { "scopeDocuments",  "文档", "Documents" },
+            { "scopePictures",   "图片", "Pictures" },
+            { "scopeMusic",      "音乐", "Music" },
+            { "scopeVideos",     "视频", "Videos" },
+            { "scopeGrids",      "方格目录", "Grid Folders" },
+            { "scopePaste",      "粘贴路径…", "Paste path…" },
+            { "scopeBrowse",     "选择文件夹…", "Choose folder…" },
+            { "scopePasteBad",   "剪贴板中没有可访问的文件夹路径。", "No accessible folder path in the clipboard." },
+            { "scopeFavAdd",     "收藏当前路径", "Favorite current path" },
+            { "scopeFavEmpty",    "暂无收藏路径", "No favorite paths" },
+            { "scopeFavDup",     "该路径已在收藏列表中。", "This path is already in your favorites." },
+            { "viewList",        "列表", "List" },
+            { "viewIcon",        "■ 图标", "■ Icons" },
+            { "itemsCount",      "{0} 个项目", "{0} items" },
+            { "indexBusy",       "正在建立索引…", "Building index…" },
+            { "menuList",        "列表显示", "List view" },
+            { "menuIcon",        "图标显示", "Icon view" },
+            { "searchJump",      "格格搜索", "File Search" },
+            { "copyPath",        "复制完整路径", "Copy full path" },
+            { "colName",         "文件名", "Name" },
+            { "colLoc",          "文件地址", "Location" },
+            { "colCreated",      "创建时间", "Created" },
+            { "colModified",     "修改时间", "Modified" },
+            { "colSize",        "大小", "Size" },
+            { "catAll",         "全部", "All" },
+            { "catImage",       "图片", "Images" },
+            { "catDoc",         "文档", "Docs" },
+            { "catVideo",       "视频", "Video" },
+            { "catAudio",       "音频", "Audio" },
+            { "catArchive",     "压缩包", "Archive" },
+            { "catProgram",     "程序", "Programs" },
+            { "catFolder",      "文件夹", "Folders" },
+            { "optPath",        "匹配路径", "Match path" },
+            { "optCase",        "区分大小写", "Match case" },
+            { "optWhole",       "全字匹配", "Whole word" },
+            { "optTitle",       "选项", "Options" },
+            { "bmSave",         "保存当前搜索", "Save current search" },
+            { "bmTitle",        "收藏", "Bookmarks" },
+            { "histTitle",      "历史", "History" },
+            { "bmPrompt",       "收藏名称：", "Bookmark name:" },
+            { "bmEmpty",        "暂无收藏", "No bookmarks" },
+            { "histEmpty",      "暂无历史", "No history" },
+            { "searchEmpty",    "输入关键词开始搜索", "Type a keyword to start searching" },
+            { "dissolveConfirm", "把「{0}」里的文件全部移回桌面，然后删除这个方格？", "Move all files in \"{0}\" back to the desktop and delete this grid?" },
+            { "mergeConfirm",   "把「{0}」的全部图标合并到「{1}」？\n是：迁入并删除「{0}」；否：保持不变。", "Merge all icons of \"{0}\" into \"{1}\"?\nYes: move in and remove \"{0}\"; No: keep as is." },
+            { "mergeTo",        "合并到另一格…", "Merge into another grid…" },
+            { "mergeTitle",     "合并方格", "Merge grids" },
+            { "noTarget",       "没有可合并的目标方格。", "No target grid to merge into." },
+            { "hideFileSearch",  "隐藏文件搜索格", "Hide file search" },
+            { "showFileSearch",  "展开文件搜索格", "Show file search" },
+            { "hideToRail",      "隐藏到侧栏图标", "Collapse to side icon" },
+            { "transparencyLabel", "透明度 {0}%", "Transparency {0}%" },
+            { "transparencyHint",  "往左更实（0%），往右更透（100%）", "Left is more solid (0%), right is more transparent (100%)" },
+            { "done",          "完成", "Done" },
+            { "langMenu",       "语言", "Language" },
+            { "transparencyTitle", "格格坞 · 透明度", "GeGeWu · Transparency" },
+            { "settings",        "偏好设置", "Preferences" },
+            { "pageGeneral",     "通用", "General" },
+            { "pageAppearance",  "格格桌面", "GeGe Desktop" },
+            { "pageAbout",       "关于", "About" },
+            { "styleGuofeng",    "国风", "Ink" },
+            { "styleCartoon",    "卡通", "Cartoon" },
+            { "styleGuoman",     "国漫", "Anime" },
+            { "styleFilm",       "影视", "Film" },
+            { "styleGame",       "游戏", "Game" },
+            { "aboutFeature",    "开源免费 · 安全可控 · 轻量节能", "Open source & free · Safe & controllable · Lightweight & energy-efficient" },
+            { "borderStyle",    "边框线型", "Border style" },
+            { "solid",           "实线", "Solid" },
+            { "dash",            "虚线", "Dashed" },
+            { "pattern",        "纹理", "Pattern" },
+            { "borderWidth",     "边框粗细", "Border width" },
+            { "borderColor",     "边框颜色", "Border color" },
+            { "gridTitleColor",  "方格标题颜色", "Grid title color" },
+            { "skin",            "皮肤", "Skin" },
+            { "skinNone",        "无", "None" },
+            { "skinCustom",      "自定义", "Custom" },
+            { "customSkin",      "选择图片…", "Choose image…" },
+            { "fillTile",        "平铺", "Tile" },
+            { "fillStretch",     "拉伸", "Stretch" },
+            { "customSkinHint",  "上传的图片会自动优化处理", "Uploaded images are optimized automatically" },
+            { "fileLocked",      "文件「{0}」正在被程序打开，请关闭后再拖入方格。", "File \"{0}\" is in use. Close it before dropping into a grid." },
+            { "pickGridBg",      "选择背景图…", "Choose background image…" },
+            { "globalSkin",      "全局皮肤设置…", "Global skin settings…" },
+            { "clearBg",         "清除背景图", "Clear background" },
+            { "dialogBg",        "弹窗背景图", "Dialog background" },
+            { "noneBg",          "无背景", "None" },
+            { "glassTitle",      "液态玻璃材质", "Liquid glass" },
+            { "glassOn",         "开启", "On" },
+            { "glassOff",        "关闭（经典）", "Off (classic)" },
+            { "glassRadius",     "玻璃圆角", "Glass corner radius" },
+            { "glassHint",       "材质层叠加在原有皮肤之上，生肖 / 星座 / 四君子 / 水彩花卉与自定义背景图均保留；关闭即回到经典方格。", "Glass layer sits above existing skins; zodiac, constellation, Junzi, watercolor and custom images are preserved. Turn off to restore the classic grid." },
+            { "dockMenu", "灵动岛玻璃坞（统一容器与页签）", "Dynamic island dock (one glass, tabs)" },
+            { "dockEnable", "灵动岛玻璃坞：统一容器与页签（所有方格共用一块玻璃）", "Dynamic island dock: one glass container with tabs" },
+            { "dockShortFolder", "文件", "Files" },
+            { "dockShortDesk", "桌面", "Desk" },
+            { "dockShortGrid", "方格", "Grid" },
+            { "dockItemsN", "{0} 项", "{0} items" },
+            { "hideGrid", "隐藏此方格", "Hide this grid" },
+            { "dockRemoveTab", "删除页签（隐藏方格）", "Remove tab (hide grid)" },
+            { "dockMoveUp", "页签上移", "Move tab up" },
+            { "dockMoveDown", "页签下移", "Move tab down" },
+            { "dockEditLabel", "编辑标签…", "Edit label…" },
+            { "dockLabelTitle", "页签标签", "Tab label" },
+            { "dockLabelHint", "页签上显示的短名，最多 8 个字；留空恢复默认（名称前 2 字）", "Short name shown on the tab, up to 8 characters; leave blank for the default" },
+            { "dockLabelReset", "恢复默认", "Reset" },
+            { "dockLabelResident", "桌面文件、文件夹是常驻页签，不能改标签", "Desktop files and Folders are resident tabs; their label can't be changed" },
+            { "dockToday", "今日前台使用 {0}", "Today in front: {0}" },
+            { "glassMatTitle",   "材质档位", "Material" },
+            { "glassMatClear",   "轻", "Light" },
+            { "glassMatFrosted", "标准", "Standard" },
+            { "glassMatTinted",  "加深", "Tinted" },
+            { "glassAutoText",   "浅壁纸自动改用深色文字", "Dark text on light wallpapers" },
+            { "glassSnap",       "拖动后吸附到 30px 网格", "Snap to a 30px grid after dragging" },
+            { "gridLookTitle",   "方格外观", "Grid look" },
+            { "gridTitleAlways", "始终显示方格标题（默认悬停才显示）", "Always show grid titles (default: show on hover)" },
+            { "gridUniformSize", "统一尺寸模式（靠右排列时所有方格规整为同一大小）", "Uniform size (grids normalized when right-aligned)" },
+            { "gridLookHint",    "已移除每格背景图与自定义边框/标题色；方格统一为液态玻璃外观，标题悬停显示。", "Per-grid background and custom border/title color are removed; grids use a unified liquid-glass look, titles show on hover." },
+            { "version",         "版本", "Version" },
+            { "slogan",          "格物致知，律韵祺祥", "Truth in things, rhythm in harmony" },
+            { "widthUnit",       "{0} px", "{0} px" },
+            { "trayUnread",      "（{0} 条未读）", " ({0} unread)" },
+            { "newGridName",     "新方格 {0}", "New grid {0}" },
+            { "csMenuTooltip", "菜单", "Menu" },
+            { "csWeatherTipSuffix", "（点击打开菜单）", " (click for menu)" },
+            { "csInputHint", "输入消息，Enter 发送，Shift+Enter 换行", "Type a message · Enter to send · Shift+Enter for a new line" },
+            { "csFoldYes", "「是」：合成一条可展开 / 收起的图片消息\n", "Yes: combine into a collapsible group\n" },
+            { "csFoldNo", "「否」：逐张独立显示", "No: show each image separately" },
+            { "csImgFilter", "图片|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp", "Images|*.jpg;*.jpeg;*.png;*.gif;*.bmp;*.webp" },
+            { "csImgFilter2", "图片|*.png;*.jpg;*.jpeg;*.bmp", "Images|*.png;*.jpg;*.jpeg;*.bmp" },
+            { "csPickContacts", "选择联系人", "Choose contacts" },
+            { "csPickSendHint", "勾选要发送的好友", "Tick the friends to send to" },
+            { "csPickGroupHint", "勾选要拉进群的好友", "Tick the friends to add to the group" },
+            { "csPickSearch", "搜索联系人", "Search contacts" },
+            { "csPickChosen", "已选联系人", "Selected" },
+            { "csPickCount", "{0} 人", "{0} selected" },
+            { "csPickRemoveHint", "双击可移出", "Double-click to remove" },
+            { "csBtnSend", "发送", "Send" },
+            { "csPickAtLeast", "请至少选择一位联系人", "Select at least one contact" },
+            { "csRecentChats", "最近聊天", "Recent" },
+            { "csBtnOk", "确定", "OK" },
+            { "csBtnCancel", "取消", "Cancel" },
+            { "csBtnSave", "保存", "Save" },
+            { "csBtnClose", "关闭", "Close" },
+            { "csBtnDone", "完成", "Done" },
+            { "csAvatarTitle", "选择头像", "Choose avatar" },
+            { "csAvatarSub", "挑选喜欢的内置头像，也可以上传自己的图片", "Pick a built-in avatar, or upload your own image" },
+            { "csAvatarUpload", "上传图片", "Upload image" },
+            { "csAvatarReset", "恢复默认", "Reset to default" },
+            { "csAvatarTip", "第 {0} 计 · {1}", "#{0} · {1}" },
+            { "csAvatarTipSys", "系统头像 · {0}", "System avatar · {0}" },
+            { "csAvatarGroupSgj", "三十六计（36 款）", "36 Stratagems (36)" },
+            { "csAvatarGroupSys", "系统头像（61 款）", "System Avatars (61)" },
+            { "csAvatarGroupZod", "生肖头像（12 款）", "Zodiac (12)" },
+            { "csAvatarGroupCon", "星座头像（12 款）", "Constellation (12)" },
+            { "csAvatarFail", "头像保存失败，请检查程序目录权限。", "Could not save the avatar — check that the app folder is writable." },
+            { "csProfileTitle", "我的资料", "My profile" },
+            { "csEditNameTip", "点击修改昵称（最多 15 字，Enter 保存，Esc 取消）", "Click to edit nickname (max 15 characters; Enter to save, Esc to cancel)" },
+            { "csNickLimit",    "最多 15 个字", "Max 15 characters" },
+            { "csEditStatusTip", "点击切换状态", "Click to change status" },
+            { "csEditSignTip", "点击修改个性签名（Ctrl+Enter 保存，Esc 取消）", "Click to edit signature (Ctrl+Enter to save, Esc to cancel)" },
+            { "csProfileHint", "点击昵称、状态、签名或联系方式即可修改，改完自动保存", "Click to edit; changes save automatically" },
+            { "csAddSign", "点击添加个性签名", "Click to add a signature" },
+            { "csContactTitle", "联系方式", "Contact" },
+            { "csContactSync", "与偏好设置同步", "Synced with preferences" },
+            { "csContactEmpty", "点击填写", "Click to fill" },
+            { "csContactTip", "点击修改，Enter 保存、Esc 取消", "Click to edit (Enter saves, Esc cancels)" },
+            { "csContactEmail", "邮箱", "Email" },
+            { "csContactMobile", "手机", "Mobile" },
+            { "csContactOffice", "办公电话", "Office tel" },
+            { "csContactHome", "住宅电话", "Home tel" },
+            { "csContactQQ", "QQ / 其他", "QQ / Other" },
+            { "csContactAddr", "地址", "Address" },
+            { "csTopRank", "已达最高段位", "Top rank reached" },
+            { "csNextDay", "明天即可升级", "Rank up tomorrow" },
+            { "csRankGap", "距 {0} 还需 {1} 天", "{1} day(s) to {0}" },
+            { "csLoginDays", "实际使用 {0} 天 · ", "{0} days used · " },
+            { "csFriendMgrSub", "按分组整理内网好友 · 登录后自动出现", "Organize LAN friends by group — they appear after sign-in" },
+            { "csGrpTitle", "分组", "Groups" },
+            { "csGrpNew", "新建分组", "New group" },
+            { "csGrpRename", "重命名", "Rename" },
+            { "csGrpDel", "删除", "Delete" },
+            { "csSearchFriend", "搜索昵称或 IP", "Search name or IP" },
+            { "csColName", "昵称", "Name" },
+            { "csColRemark", "备注", "Note" },
+            { "csColStatus", "状态", "Status" },
+            { "csColIp", "IP 地址", "IP address" },
+            { "csColGroup", "分组", "Group" },
+            { "csColPerm", "好友权限", "Access" },
+            { "csColSign", "个性签名", "Signature" },
+            { "csEditRemark", "编辑备注", "Edit note" },
+            { "csOpenChat", "打开聊天", "Open chat" },
+            { "csMoveTo", "移动到分组…", "Move to group…" },
+            { "csMoveToCap", "移动选中好友到", "Move selected friends to" },
+            { "csGrpMove", "移动", "Move" },
+            { "csAllFriends", "全部好友", "All friends" },
+            { "csPermAllow", "允许", "Allowed" },
+            { "csFriendCount", "共 {0} 位好友", "{0} friends" },
+            { "csPickFirst", "请先选择好友和目标分组。", "Select friends and a target group first." },
+            { "csGroupName", "分组名称", "Group name" },
+            { "csGroupExists", "分组已存在。", "That group already exists." },
+            { "csPickGroupFirst", "请先在左侧选择一个分组。", "Select a group on the left first." },
+            { "csPickGroupRename", "请先在左侧选择一个分组（不能重命名“全部好友”）。", "Select a group on the left first (All friends cannot be renamed)." },
+            { "csRenameGroup", "重命名分组", "Rename group" },
+            { "csNewGroupName", "新的分组名称", "New group name" },
+            { "csDelGroupConfirm", "删除分组“{0}”？组内好友会移动到默认分组。", "Delete group “{0}”? Its friends move to the default group." },
+            { "csRmPeerOffline", "对方不在线，无法发起远程协助", "Contact is offline; remote assistance unavailable" },
+            { "csRmSentCtl", "已向 {0} 发送远程控制请求，等待对方同意…", "Remote control request sent to {0}; waiting for approval…" },
+            { "csRmSentAssist", "已向 {0} 发出远程协助邀请，等待对方接受…", "Remote assistance invite sent to {0}; waiting for acceptance…" },
+            { "csRmNoResp", "对方没有响应，远程协助已取消", "No response; remote assistance cancelled" },
+            { "csRmPortFail", "无法启动远程端口：", "Cannot open remote port: " },
+            { "csRmConnectFail", "连接对方失败，请确认双方在同一局域网且防火墙已放行", "Connection failed — make sure both PCs are on the same LAN and the firewall allows it" },
+            { "csRmAssistEnd", "远程协助已结束", "Remote assistance ended" },
+            { "csRmDisconnected", "远程连接已断开", "Remote connection closed" },
+            { "csRmRejectedAssist", "对方拒绝了远程协助请求", "Contact declined the remote assistance request" },
+            { "csRmSessionEnd", "远程会话已结束", "Remote session ended" },
+            { "csRmPeerBusy", "对方正在另一个远程会话中", "Contact is in another remote session" },
+            { "csRmReqCtlBody", "{0} 请求远程控制你的电脑。\n\n同意后，对方可以实时看到并操作你的屏幕。\n请确认对方身份后再同意。", "{0} wants to remotely control your PC.\n\nIf you agree, they can see and control your screen live.\nOnly accept if you trust this person." },
+            { "csRmReqCtlTitle", "远程控制请求", "Remote control request" },
+            { "csRmRejectedCtl", "对方拒绝了远程控制请求", "Contact declined remote control" },
+            { "csRmCtlAccepted", "已同意远程控制，正在建立连接…", "Approved; connecting…" },
+            { "csRmInviteBody", "{0} 邀请你远程协助他。\n\n接受后，你会看到并可以操作对方的屏幕。\n请确认对方身份后再接受。", "{0} invites you to assist them remotely.\n\nIf you accept, you can see and control their screen.\nOnly accept if you trust this person." },
+            { "csRmInviteTitle", "远程协助邀请", "Remote assistance invite" },
+            { "csRmRejectedInvite", "对方拒绝了远程协助邀请", "Contact declined the remote assistance invite" },
+            { "csRmInviteAccepted", "已接受远程协助邀请，正在连接对方电脑…", "Invite accepted; connecting to their PC…" },
+            { "csRmWaiting", "正在等待对方画面…", "Waiting for the remote screen…" },
+            { "csRmWinTitle", "远程控制 - ", "Remote control - " },
+            { "csRmWinTip", "正在控制 {0} 的电脑 · 对方可随时断开", "Controlling {0}'s PC · they can disconnect anytime" },
+            { "csRmEndCtl", "结束控制", "End control" },
+            { "csRmQuality", "画质", "Quality" },
+            { "csRmQ0", "流畅", "Fast" },
+            { "csRmQ1", "均衡", "Balanced" },
+            { "csRmQ2", "清晰", "Sharp" },
+            { "csRmScreen", "屏幕", "Screen" },
+            { "csRmScreenAll", "全部屏幕", "All screens" },
+            { "csRmScreenN", "屏幕 {0}", "Screen {0}" },
+            { "csRmBlack", "黑屏", "Blackout" },
+            { "csRmClipSend", "发剪贴板", "Send clipboard" },
+            { "csRmClipGet", "取剪贴板", "Get clipboard" },
+            { "csRmClipEmpty", "本机剪贴板没有文字", "Local clipboard has no text" },
+            { "csRmClipSent", "已发送 {0} 字到对方剪贴板", "Sent {0} chars to their clipboard" },
+            { "csRmClipGot", "已复制对方剪贴板（{0} 字）", "Copied their clipboard ({0} chars)" },
+            { "csRmClipRecv", "对方发来了剪贴板内容", "Clipboard text received" },
+            { "csRmBadgeTitle", "远程协助中", "Remote assistance" },
+            { "csRmBadgeLine", "{0} 正在远程控制你的电脑", "{0} is controlling your PC" },
+            { "csRmBadgeSub", "对方可以看到并操作你的屏幕，可随时断开", "They can see and control your screen; disconnect anytime" },
+            { "csRmDisconnect", "断开连接", "Disconnect" },
+            { "csRemarkPrefix", "备注：", "Note: " },
+            { "csSelfLocal", " · 本机 ", " · This device " },
+            { "csUserInfoName", "用户名：", "Username: " },
+            { "csUserInfoGroup", "分组：", "Group: " },
+            { "csThisDevice", "本机", "This device" },
+            { "csUserInfoIp", "IP 地址：", "IP: " },
+            { "csUserInfoLevel", "等级：", "Level: " },
+            { "csNickRank", "格格坞 Lv.{0} · {1}（昵称颜色随等级提升）", "GeGeWu Lv.{0} · {1} (nickname color rises with level)" },
+            { "csUserInfoStatus", "状态：", "Status: " },
+            { "csMyShape", "我的形象", "My avatar art" },
+            { "csOfflineSuffix", "（离线）", " (offline)" },
+            { "csNoHistory", "还没有聊天记录，发条消息打个招呼吧", "No messages yet — say hello!" },
+            { "csYouRecalled", "你撤回了一条消息", "You recalled a message" },
+            { "csPeerRecalled", "对方撤回了一条消息", "The contact recalled a message" },
+            { "csFileOfferFmt", "[文件] {0}（{1}）待接收", "[File] {0} ({1}) pending" },
+            { "csFileSavedFmt", "[文件] {0} 已保存到 {1}", "[File] {0} saved to {1}" },
+            { "csShakeTag", "（抖一抖）", "(Shake)" },
+            { "csEmojiTag", "［表情］", "[Emoji]" },
+            { "csMe", "我", "Me" },
+            { "csRead", "已读", "Read" },
+            { "csCopy", "复制", "Copy" },
+            { "csRecall", "撤回", "Recall" },
+            { "csRecallEdit", "撤回并重新编辑", "Recall & edit" },
+            { "csDeleteLocal", "删除本机记录", "Delete local messages" },
+            { "csMultiImgConfirm", "本次要发送 {0} 张图片，是否合并成一组折叠显示？\n\n「是」：合并成一个折叠组（点开可看全部）\n「否」：逐张独立显示", "Send {0} images as one collapsed group?\n\nYes: combine into a collapsible group\nNo: show each image separately" },
+            { "csMultiImgTitle", "多张图片的显示方式", "How to show multiple images" },
+            { "csNoMembers", "群里没有其他在线成员，消息只保存在本机", "No other members online; the message is stored locally only" },
+            { "csPeerOfflineMsg", "对方当前离线，消息未送达（仅保存在本机）", "Contact is offline; message not delivered (saved locally)" },
+            { "csPeerOfflineFile", "对方当前离线，文件已暂存，对方上线后自动补发", "Contact is offline; file queued and will be sent when they come online" },
+            { "csOfflineFileQueued", "对方当前离线，文件已暂存，对方上线后自动补发", "Contact is offline; file queued and will be sent when they come online" },
+            { "csOfflineFileQueuedFmt", "对方当前离线，{0} 已暂存，对方上线后自动补发", "Contact is offline; {0} queued and will be sent when they come online" },
+            { "csFileExpiredFmt", "离线文件超过保留期，已取消补发：{0}", "Queued file expired before delivery: {0}" },
+            { "csOfflineQueued", "对方当前离线，消息已暂存，对方上线后自动补发", "Contact is offline; message saved and will be delivered when they come online" },
+            { "csOfflineDeliveredFmt", "已向对方补发 {0} 条离线消息", "Delivered {0} queued message(s)" },
+            { "csOfflineDropFmt", "离线消息多次补发失败，已放弃：{0}", "Queued message could not be delivered and was dropped: {0}" },
+            { "csFileFailFmt", "文件发送失败，已放弃：{0}", "File transfer failed, gave up: {0}" },
+            { "csFileGoneFmt", "文件已不存在，已取消发送：{0}", "File no longer exists, cancelled: {0}" },
+            { "csFolderSentFmt", "[文件夹] {0} 已发送", "[Folder] {0} sent" },
+            { "csPickFolderDesc", "选择要发送的文件夹", "Choose a folder to send" },
+            { "csRemotePc", "远程控制对方电脑", "Remote control their PC" },
+            { "csRemoteAssist", "邀请对方远程协助", "Invite remote assistance" },
+            { "csRemoteGroupNo", "群聊里不能发起远程控制", "Remote control is not available in groups" },
+            { "csRemoteSelfNo", "不能对自己发起远程控制", "Cannot remote-control yourself" },
+            { "csFileList", "文件传输列表", "File transfers" },
+            { "csClearHistory", "删除聊天记录", "Delete chat history" },
+            { "csClearHistoryConfirm", "确定删除本机这段聊天记录？\n（只删本机，不影响对方）", "Delete this chat history on this device?\n(Local only; the contact is unaffected)" },
+            { "csDelFriend", "删除好友", "Remove friend" },
+            { "csDelFriendConfirm", "确定把 {0} 从好友列表删除？", "Remove {0} from your friends list?" },
+            { "csGroupDefault", "格格群聊", "GeGe Group" },
+            { "csPhraseTitle", "快捷短语", "Quick phrases" },
+            { "csAvatarSwitch", "默认形象 · 男 / 女（悬停点击箭头切换）", "Default figure · male / female (hover and click arrows)" },
+            { "csFigure", "个人形象", "Profile figure" },
+            { "csFigureMale", "男", "Male" },
+            { "csFigureFemale", "女", "Female" },
+            { "csFigureHint", "已选择个人形象", "Avatar art selected" },
+            { "csFigureCustom", "自定义…", "Custom…" },
+            { "csFigureUnset", "还没设置个人形象，可选男 / 女或自定义（不设置也可以）", "No avatar art yet — pick male/female or use your own image (optional)" },
+            { "csFigureCustomOn", "正在使用自定义形象", "Using your own avatar art" },
+            { "csFigurePick", "选择形象图片", "Choose an image" },
+            { "csFigureCrop", "裁剪个人形象", "Crop avatar art" },
+            { "csFigureCropTip", "拖动图片调整位置，滚轮缩放；白色方框内为最终形象。", "Drag to move, scroll to zoom; the white box is the final art." },
+            { "csPhraseGroupCommon", "常用", "Common" },
+            { "csPhraseGroupGreet", "问候", "Greetings" },
+            { "csPhraseGroupReply", "回复", "Replies" },
+            { "csPhraseGroupWork", "工作", "Work" },
+            { "csPhraseGroupWish", "祝福", "Wishes" },
+            { "csPhrase01", "我在开会", "In a meeting" },
+            { "csPhrase02", "马上回复", "Will reply shortly" },
+            { "csPhrase03", "请稍等", "Please wait" },
+            { "csPhrase04", "收到", "Got it" },
+            { "csPhrase05", "好的", "OK" },
+            { "csPhrase06", "谢谢", "Thank you" },
+            { "csPhrase07", "不客气", "You're welcome" },
+            { "csPhrase08", "抱歉", "Sorry" },
+            { "csPhrase09", "没关系", "No problem" },
+            { "csPhrase10", "辛苦了", "Thanks for your hard work" },
+            { "csPhrase11", "明白了", "I see" },
+            { "csPhrase12", "没问题", "No problem at all" },
+            { "csPhrase13", "在吗", "Are you there?" },
+            { "csPhrase14", "稍后联系", "I'll contact you later" },
+            { "csPhrase15", "电话沟通", "Let's talk on the phone" },
+            { "csPhrase16", "文件已发送", "File sent" },
+            { "csPhrase17", "请查收", "Please check it" },
+            { "csPhrase18", "回头聊", "Talk later" },
+            { "csPhrase19", "先这样", "That's all for now" },
+            { "csPhrase20", "早上好", "Good morning" },
+            { "csPhrase21", "中午好", "Good afternoon" },
+            { "csPhrase22", "晚上好", "Good evening" },
+            { "csPhrase23", "再见", "Goodbye" },
+            { "csPhrase24", "路上小心", "Take care on the way" },
+            { "csPhrase25", "注意休息", "Get some rest" },
+            { "csPhrase26", "加油", "Keep it up" },
+            { "csPhrase27", "恭喜", "Congratulations" },
+            { "csPhrase28", "生日快乐", "Happy birthday" },
+            { "csPhrase29", "新年快乐", "Happy New Year" },
+            { "csPhrase30", "祝好运", "Good luck" },
+            { "csPhrase31", "哈哈", "Haha" },
+            { "csPhrase32", "点赞", "Nice!" },
+            { "csPhrase33", "我马上到", "I'll be there soon" },
+            { "csPhrase34", "请你帮忙", "Could you help me?" },
+            { "csPhrase35", "稍等，我看看", "Let me check" },
+            { "csPhrase36", "已处理", "Done" },
+            { "csShotFail", "截图失败", "Screenshot failed" },
+            { "csPeerOfflineShake", "对方当前离线，抖动未送达", "Contact is offline; shake not delivered" },
+            { "csHistoryTitle", "聊天记录 - {0}", "Chat history - {0}" },
+            { "csSearchShort", "搜索", "Search" },
+            { "csFilterAll", "全部", "All" },
+            { "csFilterImage", "图片/视频", "Images/Video" },
+            { "csFilterEmoji", "表情", "Stickers" },
+            { "csFilterFile", "文件", "Files" },
+            { "csFilterLink", "链接", "Links" },
+            { "csCountFmt", "共 {0} 条记录", "{0} records" },
+            { "csLocateHint", "双击记录可定位", "Double-click a record to jump to it" },
+            { "csTimeAll", "全部时间", "All time" },
+            { "csTime7", "最近 7 天", "Last 7 days" },
+            { "csTime30", "最近 30 天", "Last 30 days" },
+            { "csNoMsg", "暂无消息", "No messages" },
+            { "csFilter", "筛选", "Filter" },
+            { "csRemoteBusy", "已经有一个远程会话在进行中", "A remote session is already in progress" },
+            { "csPendingTag", "待接收", "pending" },
+            { "csMediaVideo", "[视频] ", "[Video] " },
+            { "csMediaImage", "[图片] ", "[Image] " },
+            { "csMediaFile", "[文件] ", "[File] " },
+                                       { "csEmojiTitle", "表情", "Stickers" },
+           { "emoji_animal", "软萌动物", "Cute animals" },
+           { "emoji_festival", "节日祝福", "Festivals" },
+           { "emoji_mood", "心情日记", "Mood diary" },
+           { "emoji_round", "圆脸萌", "Cute round" },
+           { "emoji_emoji", "emoji 表情", "Emoji" },
+           { "emoji_classic", "经典表情", "Classic" },
+           { "emoji_small", "小黄脸表情", "Yellow faces" },
+           { "emoji_super", "超级表情", "Super" },
+           { "skin_custom", "自选", "Custom" },
+           { "skin_solid_plum", "紫檀", "Plum" },
+           { "skin_solid_red", "朱砂", "Cinnabar" },
+           { "skin_solid_amber", "琥珀", "Amber" },
+           { "skin_solid_pine", "松绿", "Pine" },
+           { "skin_solid_indigo", "靛蓝", "Indigo" },
+           { "skin_tu", "土", "Earth" },
+           { "skin_huo", "火", "Fire" },
+           { "skin_shui", "水", "Water" },
+           { "skin_mu", "木", "Wood" },
+           { "skin_jin", "金", "Metal" },
+           { "skin_sand", "暖沙", "Sand" },
+           { "skin_sakura", "樱粉", "Sakura" },
+           { "skin_mist", "雾蓝", "Mist" },
+           { "skin_mint", "青柠", "Mint" },
+           { "skin_cloud", "云白", "Cloud" },
+           { "skinGroupSolid", "纯色皮肤 · 选色块或自选", "Solid colors · pick a swatch or custom" },
+           { "skinGroupElement", "五行 · 金木水火土", "Five elements" },
+           { "skinGroupClassic", "经典", "Classic" },
+            { "csSearchConv", "搜索会话", "Search conversations" },
+            { "csRootRecent", "最近消息", "Recent chats" },
+            { "csMyFriends", "我的好友", "My friends" },
+            { "csUngrouped", "未分组", "Ungrouped" },
+            { "csSectionPinned",  "置顶", "Pinned" },
+            { "csSectionSpecial", "特别关心", "Special" },
+            { "csSectionCreated", "我创建的", "Created by me" },
+            { "csSectionManaged", "我管理的", "Managed by me" },
+            { "csSectionJoined",  "我加入的", "Joined" },
+            { "csMenuPin",    "📌 置顶", "📌 Pin to top" },
+            { "csMenuUnpin",  "📌 取消置顶", "📌 Unpin" },
+            { "csMenuSpecial",   "⭐ 设为特别关心", "⭐ Mark special" },
+            { "csMenuUnspecial", "⭐ 取消特别关心", "⭐ Unmark special" },
+            { "csMeSuffix", "（我）", " (me)" },
+            { "csGroupPrefix", "群｜", "Group | " },
+            { "csBlacklist", "黑名单", "Blocked" },
+            { "csNoGroups", "暂无群聊，点右上角 + 新建", "No groups yet — click + at top right" },
+            { "csRescan", "重新检索局域网好友", "Rescan LAN friends" },
+            { "csRescanning", "正在重新检索局域网好友…", "Rescanning LAN friends…" },
+            { "csRescanDone", "检索完成：当前 {0} 位好友在线", "Scan complete: {0} friends online" },
+            { "csCleanOffline", "清理离线历史好友", "Clean offline history" },
+            { "csSendMsg", "发送消息", "Send message" },
+            { "csBlockPerson", "屏蔽此人", "Block this person" },
+            { "csOpenGroup", "打开群聊", "Open group chat" },
+            { "csLeaveGroupChat", "退出群聊", "Leave group" },
+            { "csInviteToGroup", "拉好友进群", "Invite friends" },
+            { "csGroupRename",  "重命名群", "Rename group" },
+            { "csGroupRenamed", "群名已改为「{0}」", "Group renamed to \"{0}\"" },
+            { "csGroupAlbum",   "群相册", "Group album" },
+            { "csGroupAlbumEmpty", "群里还没有图片", "No images in this group yet" },
+            { "csGroupAlbumMissing", "图片不在本机，请让分享者重新发送", "Image is not on this device" },
+            { "csGroupTools",   "群工具", "Group tools" },
+            { "csGroupInvited", "{0} 邀请 {1} 加入群聊", "{0} invited {1}" },
+            { "csPickFirst",    "请先选择至少一位好友", "Select at least one friend first" },
+            { "csDismissGroupChat", "解散群聊", "Dismiss group" },
+            { "csNoOffline", "当前没有离线的历史好友。", "No offline history contacts." },
+            { "csCleanConfirm", "将清理 {0} 位离线的历史好友（聊天记录会保留）。\n是否继续？", "Remove {0} offline history contacts? Chat history is kept." },
+            { "csCleaned", "已清理 {0} 位离线历史好友", "Removed {0} offline history contacts" },
+            { "csCollapse", "- 收起", "- Collapse" },
+            { "csExpand", "+ 展开", "+ Expand" },
+            { "csImagesCount", "共 {0} 张图片", "{0} images" },
+            { "csChatPrivate", "私聊", "Chat" },
+            { "csChatGroup", "群聊", "Group chat" },
+            { "csPendingTip", "点击预览；点「发送」发出：", "Click to preview; send with Send: " },
+            { "csPendingDel", "移除这张图片", "Remove this image" },
+            { "csPendingCap", "待发送 {0} 张 · 点「发送」发出（Ctrl+V 可继续粘贴）", "{0} to send · click Send (Ctrl+V to paste more)" },
+            { "csAddedImages", "已添加 {0} 张图片，点「发送」发出（Ctrl+V 可继续粘贴）", "Added {0} images; click Send (Ctrl+V to paste more)" },
+            { "csRemoteCtl", "远程控制", "Remote control" },
+            { "csMore", "更多", "More" },
+            { "csInfoCollapse", "点击收起资料栏", "Click to collapse profile panel" },
+            { "csInfoExpand", "点击展开资料栏", "Click to expand profile panel" },
+            { "csSideExpand", "展开联系人", "Show contacts" },
+            { "csSideCollapse", "收起联系人", "Hide contacts" },
+            { "csCloseTitle", "关闭格格传书", "Close GeGe Messenger" },
+            { "csCloseBody", "要让格格传书留在托盘继续接收消息，还是退出整个应用？", "Keep GeGe Messenger in the tray to receive messages, or quit the app?" },
+            { "csCloseTray", "到托盘", "Minimize to tray" },
+            { "csCloseExit", "退出应用", "Quit app" },
+            { "csCloseRemember", "记住我的选择", "Remember my choice" },
+            { "csCloseTrayTip", "格格传书已最小化到托盘，双击托盘图标可重新打开", "GeGe Messenger is in the tray — double-click the icon to reopen" },
+            { "csGroupMembers", "群成员", "Members" },
+            { "csChatFiles", "聊天文件", "Chat files" },
+            { "csOpenDir", "打开目录", "Open folder" },
+            { "csPeerInfo", "对方资料", "Contact info" },
+            { "csMyInfo", "我的资料", "My profile" },
+            { "csPeerShape", "对方形象", "Contact avatar art" },
+            { "csNoShapeSelf", "暂无形象", "No avatar art" },
+            { "csNoShapePeer", "对方未设置形象", "Contact has not set avatar art" },
+            { "csGripTip", "拖动调整输入框高度（双击在默认 / 加高之间切换）", "Drag to resize the input (double-click toggles)" },
+            { "csEmojiTip", "表情", "Stickers" },
+            { "csShotTip", "截图", "Screenshot" },
+            { "csImageTip", "图片", "Image" },
+            { "csFileTip", "文件", "File" },
+            { "csFolderTip", "文件夹", "Folder" },
+            { "csShakeTip", "抖一抖", "Shake" },
+            { "csHistoryTip", "聊天记录", "Chat history" },
+            { "csPhraseTip", "快捷短语", "Quick phrases" },
+            { "csCloseBtn", "关闭", "Close" },
+            { "csSendBtn", "发送", "Send" },
+            { "csGroupFmt", "群聊 · {0} 人", "Group chat · {0} members" },
+            { "csGroupNoticeTitle", "群公告", "Group notice" },
+            { "csGroupNoticeMenu", "查看/编辑群公告", "View / edit group notice" },
+            { "csGroupNoticeEmpty", "群主还没有发布群公告", "No group notice yet" },
+            { "csGroupNoticeEdit", "编辑群公告（仅群主可改）", "Edit group notice (owner only)" },
+            { "csGroupNoticeSaved", "群公告已更新", "Group notice updated" },
+            { "csGroupNoticeUpdated", "{0} 更新了群公告", "{0} updated the group notice" },
+            { "csGroupFilesMenu", "群文件", "Group files" },
+            { "csGroupFilesTitle", "群文件", "Group files" },
+            { "csGroupFilesAdd", "添加文件…", "Add file…" },
+            { "csGroupFilesOpen", "打开", "Open" },
+            { "csGroupFilesDel", "移除记录", "Remove record" },
+            { "csGroupFilesColName", "文件名", "Name" },
+            { "csGroupFilesColSize", "大小", "Size" },
+            { "csGroupFilesColBy", "分享人", "Shared by" },
+            { "csGroupFilesColTime", "时间", "Time" },
+            { "csGroupFileShared", "{0} 分享了群文件：{1}", "{0} shared a group file: {1}" },
+            { "csGroupFileIncoming", "{0} 分享了群文件：{1}", "{0} shared a group file: {1}" },
+            { "csGroupFileMissing", "本机还没有这个文件，请让分享人发给你", "File is not on this PC yet; ask the sharer to send it" },
+            { "csMentionTag", "@了我", "@mentioned you" },
+            { "csMentionAll", "所有人（@全体成员）", "Everyone (@all)" },
+            { "csMentionAllName", "全体成员", "all" },
+            { "csMentionNotify", "{0} 在群里@了你：{1}", "{0} mentioned you in a group: {1}" },
+            { "csArchiveChk", "接收文件按「发送人/日期」归档", "Sort received files into sender/date folders" },
+            { "csGroupNo", "群号：", "Group ID: " },
+            { "csFileSentFmt", "[文件] {0} 已发送", "[File] {0} sent" },
+            { "csPastedImg", "粘贴图片", "Pasted image" },
+            { "csGroupNamePrompt", "群名称：", "Group name:" },
+            { "csWeatherPrompt", "天气城市（留空则按 IP 自动定位）：", "Weather city (blank = auto by IP):" },
+            { "csBroadcastPrompt", "广播内容：", "Broadcast message:" },
+            { "csDragSelect", "拖拽选择截图区域 · Esc 取消", "Drag to select a region · Esc to cancel" },
+            { "dmExtOn", "同意由格格极磁接管浏览器默认下载（需先安装扩展）", "Allow browser download takeover (extension)" },
+            { "dmExtHint", "扩展端也需在弹窗里单独勾选同意；仅监听本机 127.0.0.1。", "The extension popup also asks for consent; localhost 127.0.0.1 only." },
+            { "dmExtCode", "配对码：", "Pairing code: " },
+            { "dmExtCopy", "复制配对码", "Copy code" },
+            { "dmExtCopied", "配对码已复制，粘贴到浏览器扩展弹窗里即可。", "Pairing code copied. Paste it into the extension popup." },
+            { "dmExtFolder", "打开扩展文件夹", "Extension folder" },
+            { "dmExtGuide", "安装步骤", "Install guide" },
+            { "dmExtGuideText", "1. 打开 chrome://extensions（Edge 为 edge://extensions）\n2. 打开右上角「开发者模式」\n3. 点「加载已解压的扩展程序」，选择：\n   {0}\n4. 点浏览器工具栏的扩展图标，粘贴配对码，勾选同意并启用\n5. 回到本页勾选上面的「同意接管」", "1. Open chrome://extensions (Edge: edge://extensions)\n2. Turn on Developer mode (top right)\n3. Click Load unpacked and choose:\n   {0}\n4. Open the extension popup, paste the pairing code, tick consent and enable\n5. Tick the consent box above on this page" },
+            { "dmExtMissing", "找不到扩展文件夹：\n{0}\n请重新安装或从发布包解压 browser-extension 目录。", "Extension folder not found:\n{0}\nReinstall or extract the browser-extension folder from the release package." },
+            { "csImgSuffix", " 张", " imgs" },
+            { "csViewLarge", "点击查看大图：", "Click to view: " },
+            { "csImageTag", "[图片]", "[Image]" },
+            { "csShellSend",    "发送到格格传书好友", "Send to GeGe Messenger friend" },
+            { "csStartGroup",   "发起群聊", "Start group chat" },
+            { "csQuickPhrases", "快捷短语", "Quick phrases" },
+            { "pageChuanshu",  "格格传书", "GeGe Messenger" },
+            { "pageDownload",  "格格极磁", "GeGe Magnet" },
+            { "stOnline",       "在线", "Online" },
+            { "stAway",         "离开", "Away" },
+            { "stBusy",         "忙碌", "Busy" },
+            { "stDnd",          "请勿打扰", "DND" },
+            { "stInvisible",    "隐身", "Invisible" },
+            { "stOffline",      "离线", "Offline" },
+            { "stQme",          "Q我吧", "Call me" },
+            { "csTools",        "传书工具", "Messenger Tools" },
+            { "csScreenshot",   "截图发图", "Screenshot & Send" },
+            { "csFlashFile",    "闪传文件", "Flash Send File" },
+            { "csWebInbox",     "扫码传文件", "Scan to Send Files" },
+            { "pageBox",        "格格宝盒", "GeGe Box" },
+            { "boxAll",         "全部", "All" },
+            { "boxSearch",      "搜索名称或网址", "Search name or URL" },
+            { "boxOpenSite",    "打开宝盒", "Open Box" },
+            { "boxIntro",       "常用在线工具与开发者站点快捷入口，也可以打开完全离线的本地工具箱。", "Quick links to online tools and developer sites, plus an offline toolbox." },
+            { "boxEnable",      "启用格格宝盒（托盘显示入口）", "Enable GeGe Box (show in tray)" },
+            { "boxEnableHint",  "关闭后托盘不再显示格格宝盒入口；已保存的书签与本地工具箱不受影响。", "When off, the tray entry is hidden; saved bookmarks and the offline toolbox are kept." },
+            { "boxDataHint",    "书签保存在本地，本地工具箱离线可用", "Bookmarks are stored locally; the toolbox works offline" },
+            { "boxCatMusic",    "音乐", "Music" },
+            { "boxCatMap",      "地图", "Maps" },
+            { "boxCatNews",     "新闻资讯", "News" },
+            { "boxCatArt",      "艺术", "Arts" },
+            { "boxCatSport",    "体育", "Sports" },
+            { "boxCatParent",   "育儿", "Parenting" },
+            { "boxCatMail",     "邮箱", "Mail" },
+            { "musicTitle",     "音乐播放器", "Music player" },
+            { "musicEnabled",   "启用音乐播放器（本地）", "Enable local music player" },
+            { "musicNoTrack",   "未选择歌曲", "No track selected" },
+            { "musicAddFiles",  "添加文件", "Add files" },
+            { "musicAddFolder", "添加文件夹", "Add folder" },
+            { "musicRemove",    "移除", "Remove" },
+            { "musicClear",     "清空", "Clear" },
+            { "musicVolume",    "音量", "Volume" },
+            { "musicCannotPlay","无法播放（格式不支持或文件损坏）", "Cannot play (unsupported or damaged)" },
+            { "eventTitle",     "待办提醒", "To-do reminders" },
+            { "weatherTitle",   "天气", "Weather" },
+            { "weatherEnabled", "启用桌面天气卡", "Enable desktop weather card" },
+            { "eventEnabled",   "启用待办提醒", "Enable to-do reminders" },
+            { "eventAdd",       "新增", "Add" },
+            { "eventEdit",      "编辑", "Edit" },
+            { "eventDelete",    "删除", "Delete" },
+            { "eventTime",      "时间", "Time" },
+            { "eventName",      "待办事项", "To-do" },
+            { "eventRepeat",    "重复", "Repeat" },
+            { "eventState",     "状态", "Status" },
+            { "eventOn",        "启用", "On" },
+            { "eventOff",       "已停用", "Off" },
+            { "eventEnableChk", "启用该待办", "Enabled" },
+            { "eventRepeatOnce","仅一次", "Once" },
+            { "eventRepeatDaily","每天", "Daily" },
+            { "eventRepeatWeekday","工作日", "Weekdays" },
+            { "eventDeleteConfirm","删除这条待办？", "Delete this to-do?" },
+            { "eventNeedTitle", "请填写待办事项", "Please enter a to-do" },
+            { "eventDayCount",  "共 {0} 项", "{0} item(s)" },
+            { "calSeal",        "记", "R" },
+            { "calWeek",        "日|一|二|三|四|五|六", "S|M|T|W|T|F|S" },
+            { "calMonthShort",  "月", "M" },
+            { "calWeekShort",   "周", "W" },
+            { "calEvents",      "节日 · 节气 · 纪念", "Festivals & dates" },
+            { "calNoEvent",     "当天没有节日或纪念日", "No festival on this day" },
+            { "calDetailAdvice","衣食住行", "Practical tips" },
+            { "calDetailWeather","天气提示", "Weather" },
+            { "calHistory",     "历史上的今天", "This day in history" },
+            { "calHistoryNone", "暂无收录", "No entries" },
+            { "musicAdd",       "添加", "Add" },
+            { "musicMenu",      "文件", "File" },
+            { "musicNoLyrics",  "暂无歌词", "No lyrics" },
+            { "musicFolderEmpty","该文件夹没有可播放的音频", "No playable audio in that folder" },
+            { "skin_lilac",     "浅紫", "Lilac" },
+            { "skin_vermilion", "朱砂红", "Cinnabar" },
+            { "skin_cloud",     "云白", "Cloud" },
+            { "skin_blue",      "雾蓝", "Mist" },
+            { "skin_sand",      "暖沙", "Sand" },
+            { "skin_night",     "深空", "Night" },
+            { "eventCancel",    "取消", "Cancel" },
+            { "eventMenu",      "操作", "Actions" },
+            { "deskCompHint",   "关闭后托盘入口隐藏，不影响其它功能", "Turning off only hides the tray entry" },
+            { "deskComponents", "桌面组件", "Desktop widgets" },
+            { "widgetLook",     "组件外观", "Widget look" },
+            { "widgetSkinCloud","云白", "Cloud" },
+            { "widgetSkinBlue", "雾蓝", "Mist" },
+            { "widgetSkinSand", "暖沙", "Sand" },
+            { "widgetSkinNight","深空", "Night" },
+            { "widgetPickBg",   "选择背景图", "Background image" },
+            { "widgetClearBg",  "恢复默认", "Reset look" },
+            { "widgetGlass",    "液态玻璃底", "Liquid glass" },
+            { "widgetLookHint", "音乐播放器与待办提醒共用；选图后自动切换为自定义背景", "Shared by the music player and to-do reminders; picking an image switches to it" },
+            { "boxAdd",         "添加书签", "Add bookmark" },
+            { "boxDel",         "删除书签", "Delete bookmark" },
+            { "boxColName",     "名称", "Name" },
+            { "boxColUrl",      "网址", "URL" },
+            { "boxTip",         "点击卡片打开 · 用默认浏览器访问", "Click a card to open in default browser" },
+            { "boxCatTools",    "在线工具", "Online Tools" },
+            { "boxCatDev",      "开发资源", "Developer Resources" },
+            { "boxCatTransfer", "传输网盘", "Transfer & Storage" },
+            { "boxCatImage",    "图片素材", "Image Assets" },
+            { "boxCatAI",       "AI 工具", "AI Tools" },
+            { "boxCatMine",     "我的书签", "My Bookmarks" },
+            { "boxUrlLabel",    "网址 (https://...)", "URL (https://...)" },
+            { "boxAddBad",      "请填写名称和 http(s) 开头的网址。", "Enter a name and an http(s) URL." },
+            { "noteTitle",      "便签", "Notes" },
+            { "notePaper",      "配色", "Color" },
+            { "notePin",        "置顶", "Pin" },
+            { "notePinned",     "已顶", "Pinned" },
+            { "noteInk",        "字色", "Color" },
+            { "noteHighlight",  "高亮", "Mark" },
+            { "noteClear",      "清", "Clr" },
+            { "noteBlank",      "空白便签", "Blank note" },
+            { "noteAdd",        "＋ 新增便签", "＋ New note" },
+            { "noteOpen",       "打开", "Open" },
+            { "noteDelete",     "删除", "Delete" },
+            { "noteHint",       "双击便签可在桌面打开；关闭便签窗口只是收起来，内容仍保留在这里。", "Double-click to open a note on desktop; closing it only hides it." },
+            { "noteEmptyStat",  "暂无便签", "No notes" },
+            { "noteCount",      "共 {0} 条便签", "{0} notes" },
+            { "noteDeleteTitle", "删除便签", "Delete note" },
+            { "noteEmptyList",  "还没有便签，点左上角「新增便签」写一张吧", "No notes yet. Click \"＋ New note\" at the top left to write one." },
+            { "noteOpenedDesktop", "桌面已打开", "Open on desktop" },
+            { "noteInHub",      "在便签中心", "Listed here" },
+            { "notePaperYellow", "鹅黄", "Pale Yellow" },
+            { "notePaperPink",  "樱粉", "Cherry Pink" },
+            { "notePaperBlue",  "天蓝", "Sky Blue" },
+            { "notePaperGreen", "薄荷", "Mint" },
+            { "notePaperPurple", "藕荷", "Lilac" },
+            { "notePaperGray",  "浅灰", "Light Gray" },
+            { "noteInkDefault", "墨黑（默认）", "Ink Black (default)" },
+            { "noteInkBlack",   "纯黑", "Pure Black" },
+            { "noteInkRed",     "朱红", "Vermilion" },
+            { "noteInkOrange",  "橙棕", "Orange Brown" },
+            { "noteInkGreen",   "松绿", "Pine Green" },
+            { "noteInkIndigo",  "靛蓝", "Indigo" },
+            { "noteInkViolet",  "紫罗兰", "Violet" },
+            { "noteInkWhite",   "白色", "White" },
+            { "noteHlYellow",   "明黄", "Bright Yellow" },
+            { "noteHlGreen",    "浅绿", "Light Green" },
+            { "noteHlPink",     "粉红", "Pink" },
+            { "noteHlBlue",     "天蓝", "Sky Blue" },
+            { "noteHlOrange",   "杏橙", "Apricot" },
+            { "noteHlPurple",   "淡紫", "Lavender" },
+            { "noteHlNone",     "无高亮", "No highlight" },
+            { "noteMenuAdd",    "新增便签", "New note" },
+            { "noteMenuView",   "查看便签", "View notes" },
+            { "noteMenuViewCount", "查看便签（{0}）", "View notes ({0})" },
+            { "deskTools",      "桌面小工具", "Desktop tools" },
+            { "trayFixScreens", "找回跑出屏幕的方格", "Bring off-screen grids back" },
+            { "fixScreensDone", "已把跑出屏幕的方格移回可见区域", "Off-screen grids moved back on screen" },
+            { "fixScreensNone", "所有方格都在屏幕内", "All grids are on screen" },
+            { "shelfTitle",     "暂存架", "Shelf" },
+            { "shelfMissing",   "（文件已不在）", " (missing)" },
+            { "shelfOpenDir",   "打开所在位置", "Show in Explorer" },
+            { "shelfRemove",    "移除", "Remove" },
+            { "shelfClear",     "清空", "Clear all" },
+            { "gridFilterMenu", "筛选 / 排序…", "Filter / sort…" },
+            { "gridFilterClear", "清除筛选", "Clear filter" },
+            { "gridFilterTag",  "筛选：", "filter: " },
+            { "gridFilterTitle", "方格筛选与排序", "Grid filter and sort" },
+            { "gridFilterText", "名称包含（留空显示全部）", "Name contains (empty = all)" },
+            { "gridFilterSort", "排序方式", "Sort by" },
+            { "gridSortDefault", "默认顺序", "Default order" },
+            { "gridSortName",   "名称 A→Z", "Name A→Z" },
+            { "gridSortNameDesc", "名称 Z→A", "Name Z→A" },
+            { "gridSortSize",   "大小 小→大", "Size small→large" },
+            { "gridSortSizeDesc", "大小 大→小", "Size large→small" },
+            { "gridSortTime",   "修改时间 旧→新", "Modified old→new" },
+            { "gridSortTimeDesc", "修改时间 新→旧", "Modified new→old" },
+            { "gridSortType",   "类型 A→Z", "Type A→Z" },
+            { "gridSortTypeDesc", "类型 Z→A", "Type Z→A" },
+            { "markColor",      "颜色标签", "Color label" },
+            { "markNone",       "无", "None" },
+            { "markStar",       "加星标", "Add star" },
+            { "markUnstar",     "取消星标", "Remove star" },
+            { "mark_red",       "红", "Red" },
+            { "mark_orange",    "橙", "Orange" },
+            { "mark_yellow",    "黄", "Yellow" },
+            { "mark_green",     "绿", "Green" },
+            { "mark_blue",      "蓝", "Blue" },
+            { "mark_purple",    "紫", "Purple" },
+            { "clipHistTitle",  "剪贴板历史", "Clipboard history" },
+            { "clipHistCopy",   "复制", "Copy" },
+            { "clipHistDel",    "删除", "Delete" },
+            { "clipHistClear",  "清空", "Clear" },
+            { "shotTitle",      "截图", "Screenshot" },
+            { "shotHint",       "拖动鼠标选择截图区域，按 Esc 取消（Ctrl+Alt+A 可再次截图）", "Drag to select an area; Esc to cancel (Ctrl+Alt+A to capture again)" },
+            { "shotSaved",      "截图已保存并复制到剪贴板：{0}", "Screenshot saved and copied: {0}" },
+            { "shotFail",       "截图保存失败：", "Screenshot failed: " },
+            { "boxTools",       "本地工具箱", "Local toolbox" },
+            { "dmFromDrag",      "来自拖放", "from drag & drop" },
+            { "spaceCheck",      "空间体检：查找重复文件…", "Disk check: find duplicate files…" },
+            { "spaceCheckTitle", "空间体检 · 重复文件", "Disk check · duplicate files" },
+            { "spaceCheckDesc",  "扫描指定文件夹（默认桌面），找出内容完全相同的文件，按占用空间从大到小列出。", "Scan a folder (Desktop by default) for files with identical content, largest waste first." },
+            { "spaceCheckPick",  "选择文件夹…", "Choose folder…" },
+            { "spaceCheckScan",  "开始扫描", "Scan now" },
+            { "spaceCheckStop",  "停止", "Stop" },
+            { "spaceCheckDir",   "当前目录：", "Folder: " },
+            { "spaceCheckBusy",  "正在扫描… 已处理 {0} 个文件，发现 {1} 组重复", "Scanning… {0} files checked, {1} duplicate group(s)" },
+            { "spaceCheckDone",  "扫描完成：共 {0} 个文件，{1} 组重复，可释放约 {2}", "Done: {0} files, {1} duplicate group(s), about {2} reclaimable" },
+            { "spaceCheckNone",  "没有发现重复文件", "No duplicate files found" },
+            { "spaceCheckCol",   "重复组 / 文件", "Group / file" },
+            { "spaceCheckCol2",  "大小", "Size" },
+            { "spaceCheckOpen",  "打开所在位置", "Open location" },
+            { "spaceCheckDelete","移到回收站", "Move to recycle bin" },
+            { "spaceCheckDelAll","勾选副本移到回收站", "Recycle checked copies" },
+            { "spaceCheckGroupFmt", "第 {0} 组 · {1} 个相同文件（已勾选的可清理副本）", "Group {0} · {1} identical files (extra copies checked)" },
+            { "boxToolsDesc",   "JSON、Base64、时间戳、哈希等 12 个离线小工具，全部在本机浏览器内完成，不联网。", "12 offline tools such as JSON, Base64, timestamps and hashing; everything stays on this machine." },
+            { "csExportHistory", "导出聊天记录", "Export chat history" },
+            { "csExportOk",     "聊天记录已导出", "Chat history exported" },
+            { "csExportFail",   "导出失败：", "Export failed: " },
+            { "csSoundOff",     "关闭所有声音", "Mute all sounds" },
+            { "csSoundOn",      "开启所有声音", "Enable all sounds" },
+            { "csFlashOff",     "关闭头像闪动", "Disable avatar flashing" },
+            { "csOnlineNotify", "用户上线提醒", "Online alerts" },
+            { "csOnlineFmt",    "{0} 已上线", "{0} is online" },
+            { "lockAllGrids",   "锁定所有方格", "Lock all grids" },
+            { "railCollapsed",  "已收起", "Collapsed" },
+            { "railExpanded",   "已展开", "Expanded" },
+            { "gridHidden",     "已隐藏", "Hidden" },
+            { "gridShown",      "显示中", "Shown" },
+            { "dmOpenPanel",    "打开", "Open" },
+            { "dmAddLink",      "添加下载链接", "Add download link" },
+            { "dmResumeAll",    "全部开始", "Start all" },
+            { "dmStopAll",      "全部暂停", "Pause all" },
+            { "sndChime",       "清脆", "Chime" },
+            { "sndDrop",        "水滴", "Drop" },
+            { "sndPop",         "短促", "Pop" },
+            { "csEnable",       "启用格格传书（内网通信）", "Enable GeGe Messenger (LAN messaging)" },
+            { "csNickname",     "昵称", "Nickname" },
+            { "csStatus",       "状态", "Status" },
+            { "csSign",         "个性签名", "Signature" },
+            { "csSignHint",     "最多 150 字，可换行 · {0}/150", "Up to 150 chars, multi-line · {0}/150" },
+            { "csBindIp",       "绑定 IP", "Bind IP" },
+            { "csAvatar",       "头像", "Avatar" },
+            { "csAvatarImage",  "头像图片", "Avatar image" },
+            { "csChangeAvatar", "更换头像", "Change avatar" },
+            { "csResetDefault", "恢复默认", "Reset" },
+            { "csAvatarHint",   "可挑选内置头像，或上传自定义图片", "Choose a built-in avatar, or upload your own" },
+            { "csAutoReceive",  "自动接收文件和文件夹", "Auto-accept files and folders" },
+            { "csSaveDir",      "保存目录", "Save folder" },
+            { "dmBrowse",       "浏览", "Browse" },
+            { "changeBtn",      "更改…", "Change…" },
+            { "csNotify",       "收到消息桌面通知", "Desktop notifications for new messages" },
+            { "csFilePolicyTitle", "接收文件", "Incoming files" },
+            { "csFileAuto",     "免确认", "Auto-accept" },
+            { "csFileConfirm",  "需确认", "Ask me" },
+            { "csFileRefuse",   "拒收", "Refuse all" },
+            { "csArriveTitle",  "新消息到达", "New message" },
+            { "csArrivePopup",  "自动弹出", "Auto-open" },
+            { "csArriveFlash",  "任务栏闪烁", "Blink taskbar" },
+            { "csArriveSilent", "仅计未读", "Unread only" },
+            { "csGroupSoundTitle", "群消息提示音", "Group sound" },
+            { "csGsMention",    "仅@我", "Only @me" },
+            { "csGsAll",        "每条都响", "Every message" },
+            { "csGsOff",        "不响", "Silent" },
+            { "csAutoRefresh",  "定时自动重扫在线好友", "Auto re-scan online friends" },
+            { "csRefreshEvery", "重扫间隔", "Re-scan every" },
+            { "csArchiveTitle", "接收文件归档", "File archiving" },
+            { "csArchNone",     "不归档", "Off" },
+            { "csArchSender",   "按发送者", "By sender" },
+            { "csArchDate",     "按日期", "By date" },
+            { "csArchBoth",     "发送者+日期", "Sender + date" },
+            { "csHotkeyToggleTitle", "显示/隐藏传书主窗", "Show / hide Chuanshu" },
+            { "csRoleOwner", "群主", "Owner" },
+            { "csRoleAdmin", "管理员", "Admin" },
+            { "csMemberMgr",  "成员管理", "Manage members" },
+            { "csSetAdmin",   "设为管理员", "Set as admin" },
+            { "csUnsetAdmin", "取消管理员", "Remove admin" },
+            { "csKick",       "移出群聊", "Remove from group" },
+            { "csKickConfirm", "确定把「{0}」移出群聊？", "Remove “{0}” from the group?" },
+            { "csKickDone",   "已移出成员", "Member removed" },
+            { "csKicked",     "你已被移出该群聊", "You were removed from this group" },
+            { "csOwnerTransferred", "已转让群主", "Ownership transferred" },
+            { "csYouAreOwner", "你已成为群主", "You are now the group owner" },
+            { "csGroupMgr",   "群管理", "Group management" },
+            { "csTransferOwner", "转让群主", "Transfer ownership" },
+            { "csNoticeEdit", "编辑公告", "Edit notice" },
+            { "csSoundChk",     "消息提示音", "Message sound" },
+            { "csPreview",      "试听", "Preview" },
+            { "csSoundHint",    "选择后可试听，勾选后新消息播放", "Preview a sound; plays on new messages when enabled" },
+            { "csShake",        "抖一动窗口动效", "Window shake animation" },
+            { "csGroupInvite",  "新建群自动邀请在线好友", "Auto-invite online friends to new groups" },
+            { "csReadReceipt",  "允许好友查看消息已读状态（对所有好友和群聊生效，勾选后他们可见我是否已读）", "Let friends see my read receipts (applies to all contacts and group chats)" },
+            { "csTcpPort",      "TCP 端口", "TCP port" },
+            { "csUdpPort",      "UDP 端口", "UDP port" },
+            { "csLocalIp",      "本机 IP", "Local IP" },
+            { "csLanHint",      "仅局域网通信，不连接公网。", "LAN only; never connects to the internet." },
+            { "csCompat",       "与飞秋 / 内网通 互通（IPMsg 协议，UDP 2425）", "Interop with FeiQiu / NeiWangTong (IPMsg, UDP 2425)" },
+            { "csCompatRestart", "兼容开关将在重启格格坞后生效。", "Compatibility setting applies after restarting GeGeWu." },
+            { "csCompatAdvanced", "兼容与高级设置…", "Compatibility & advanced…" },
+            { "csCompatHint",   "个人资料 / 网络 / 显示 / 个性 / 网段好友 IP", "Profile / network / display / personalization / subnet peer IPs" },
+            { "csChatSkin",     "聊天皮肤", "Chat skin" },
+            { "csEmotePack",    "表情包", "Sticker pack" },
+            { "csDisplayHint",  "皮肤切换后立即应用到格格传书窗口（经典 / 五行 / 纯色），表情包用于聊天输入栏。", "Skin applies instantly to chat windows (classic / five elements / solid); stickers appear in the input bar." },
+            { "csSubnet",       "网段限制", "Subnet restriction" },
+            { "csSubnetHint",   "例如 192.168.1.*，留空表示不限网段。", "e.g. 192.168.1.*; leave blank for no restriction." },
+            { "csSubnetBad",    "网段格式不正确，例如 192.168.1.* 或 10.0.*.*，多个用分号分隔。", "Invalid subnet. Use 192.168.1.* or 10.0.*.*; separate multiple with semicolons." },
+            { "csIpBad",        "绑定 IP 格式不正确，请使用 192.168.1.1 这样的四段格式。", "Invalid bind IP. Use a four-part address like 192.168.1.1." },
+            { "csMyGroups",     "我的群聊", "My groups" },
+            { "csLeaveGroup",   "退出群", "Leave group" },
+            { "csDismissGroup", "解散群", "Dismiss group" },
+            { "csBlocked",      "屏蔽名单", "Blocked list" },
+            { "csBlockedEmpty", "（暂无屏蔽对象）", "(No blocked contacts)" },
+            { "csUnblock",      "解除屏蔽", "Unblock" },
+            { "dmEnable",       "启用格格极磁（分片下载 / 断点续传 / 队列）", "Enable GeGe Magnet (multi-part / resume / queue)" },
+            { "dmOpenPanelBtn", "打开面板", "Open panel" },
+            { "dmSaveDir",      "默认保存目录（按文件类型自动分文件夹）", "Default save folder (auto-sorted by file type)" },
+            { "dmConn",         "每任务分片连接数", "Connections" },
+            { "dmMaxTasks",     "同时下载任务数", "Concurrent" },
+            { "dmLimit",        "全局限速 KB/s（0 = 不限）", "Speed limit KB/s (0=\u221e)" },
+            { "dmUpnpChk",      "自动 UPnP 端口映射（路由器支持时 BT 更易连上节点）", "Auto UPnP port mapping for BT (when router supports it)" },
+            { "dmBtPort",       "BT 监听端口", "BT listen port" },
+            { "dmScheduleChk",  "启用计划任务（仅在设定时段内下载）", "Enable schedule (download only in set hours)" },
+            { "dmTimeHint",     "开始 / 结束时间 HH:mm", "Start / End time HH:mm" },
+            { "dmApply",        "应用设置", "Apply settings" },
+            { "dmSaved",        "格格极磁设置已保存。", "GeGe Magnet settings saved." },
+            { "dmTagline",      "分片下载 · 断点续传 · 队列与计划任务", "Multi-part download · Resume · Queue & schedule" },
+            { "dmCatDocs",      "文档", "Docs" },
+            { "dmCatArchive",   "压缩", "Archives" },
+            { "dmCatMusic",     "音乐", "Music" },
+            { "dmCatVideo",     "视频", "Video" },
+            { "dmCatProgram",   "程序", "Programs" },
+            { "dmCatOther",     "其它", "Other" },
+            { "dmStatusRunning", "下载中", "Downloading" },
+            { "dmStatusQueued",  "队列中", "Queued" },
+            { "dmStatusPaused",  "已暂停", "Paused" },
+            { "dmStatusDone",    "已完成", "Completed" },
+            { "dmStatusError",   "出错", "Error" },
+            { "dmNetFail",      "网络连接失败，未获取到下载内容，请检查网络或稍后重试", "Network error: no data received. Check your connection and try again." },
+            { "dmSchedulePrefix", "计划任务：", "Schedule: " },
+            { "dmScheduleOff",  "计划任务：关闭", "Schedule: Off" },
+            { "dmRunning",      "（运行中）", " (running)" },
+            { "dmWaiting",      "（等待中）", " (waiting)" },
+            { "dmTreeTitle",    "任务视图", "Task view" },
+            { "dmTreeType",     "按文件类型", "By file type" },
+            { "dmTreeAll",      "所有下载", "All downloads" },
+            { "dmTreeIncomplete", "未完成", "Incomplete" },
+            { "dmTreeCompleted",  "已完成", "Completed" },
+            { "dmTreeQueue",      "队列", "Queue" },
+            { "dmHeadName",      "文件名", "Name" },
+            { "dmHeadSize",      "大小", "Size" },
+            { "dmHeadProgress",  "进度", "Progress" },
+            { "dmHeadStatus",    "状态 / 速度", "Status / Speed" },
+            { "dmHeadEta",       "剩余", "Remaining" },
+            { "dmHeadAdded",     "添加时间", "Added" },
+            { "dmEmpty",         "这里还没有任务，点「添加链接」开始下载", "No tasks yet. Click \"Add link\" to start a download" },
+            { "dmLibLocal",      "本地", "Local" },
+            { "dmSec",           " 秒", " s" },
+            { "dmMin",           " 分", " min" },
+            { "dmHour",          " 时 ", " h " },
+            { "dmMenuResume",    "开始 / 继续", "Start / Resume" },
+            { "dmMenuPause",     "暂停", "Pause" },
+            { "dmMenuOpenFolder", "打开所在文件夹", "Open containing folder" },
+            { "dmMenuCopyLink",  "复制链接", "Copy link" },
+            { "dmMenuRemove",    "删除任务", "Remove task" },
+            { "dmToolAdd",       "+ 添加链接", "+ Add link" },
+            { "dmToolStart",     "开始", "Start" },
+            { "dmToolPause",     "暂停", "Pause" },
+            { "dmCancel",        "取消", "Cancel" },
+            { "csTabGroups", "群聊", "Groups" },
+            { "csTabFriends", "好友", "Friends" },
+            { "csSearchGroup", "搜索群聊", "Search groups" },
+            { "csSearch", "搜索好友", "Search friends" },
+            { "csSearchAll", "搜索好友或群聊", "Search friends or groups" },
+            { "csSearchNone", "没有匹配的好友或群", "No matching friends or groups" },
+            { "csSkinTip", "换肤", "Change skin" },
+            { "csSignEmpty", "编辑个性签名", "Edit signature" },
+            { "csSignTip", "点击编辑个性签名", "Click to edit signature" },
+            { "csExit", "退出传书", "Exit Messenger" },
+            { "csDockHide", "贴边自动隐藏", "Auto-hide at screen edge" },
+            { "csNewGroup", "新建群聊", "New group chat" },
+            { "csBroadcast", "广播消息", "Broadcast message" },
+            { "csFriendMgr", "好友管理器", "Friend Manager" },
+            { "csProfile", "个人信息", "Profile" },
+            { "csAutoLoc", "自动定位", "Auto locate" },
+            { "csWeatherCity", "天气城市：", "Weather city: " },
+            { "csSkinMore", "更多皮肤设置…", "More skin settings…" },
+            { "csSkinHint", "点击配色即时应用", "Click a palette to apply instantly" },
+            { "csSkinTitle", "换肤", "Skin" },
+            { "dmToolRemove",    "删除", "Remove" },
+            { "dmToolClear",     "清除已完成", "Clear done" },
+            { "dmToolQueue",     "队列", "Queue" },
+            { "dmToolSchedule",  "计划任务", "Schedule" },
+            { "dmToolSettings",  "设置", "Settings" },
+            { "dmRemoveConfirm", "删除任务「{0}」？\n（已下载的文件会保留）", "Remove task \"{0}\"?\n(Downloaded files are kept.)" },
+            { "dmUrlSchemeBad",  "只支持 http / https / ftp 链接与 magnet 磁力：\n{0}", "Only http / https / ftp links and magnet URIs are supported:\n{0}" },
+            { "dmAddTitle",      "添加下载链接", "Add download link" },
+            { "dmAddUrlLabel",   "下载链接（一行一个，可批量）", "Download links (one per line)" },
+            { "dmAddSaveAs",     "保存为（留空自动按链接推断）", "Save as (blank = infer from link)" },
+            { "dmAdd",           "添加", "Add" },
+            { "dmAddEmpty",      "请填写下载链接。", "Please enter a download link." },
+            { "dmSettingsTitle", "下载设置", "Download settings" },
+            { "dmFieldConn",     "每个任务的分片连接数（1 - 16）", "Connections per task (1 - 16)" },
+            { "dmFieldTasks",    "同时下载的任务数（1 - 8）", "Concurrent tasks (1 - 8)" },
+            { "dmFieldLimit",    "全局限速 KB/s（0 = 不限速）", "Global speed limit KB/s (0 = unlimited)" },
+            { "dmRangeHint",     "下载中断后可从已下载的部分继续，无需重新开始。", "Downloads resume from where they stopped after a pause or interruption." },
+            { "dmSaveBtn",       "保存", "Save" },
+            { "dmScheduleTitle", "计划任务", "Schedule" },
+            { "dmScheduleEnable", "启用计划任务（只在设定时段内下载）", "Enable schedule (download only in set hours)" },
+            { "dmSchedStart",    "开始时间 (HH:mm)", "Start time (HH:mm)" },
+            { "dmSchedEnd",      "结束时间 (HH:mm)", "End time (HH:mm)" },
+            { "dmSchedHint",     "窗口开始时自动恢复队列，窗口结束时暂停进行中的任务。", "Queue resumes at window start and pauses at window end." },
+            { "dmTimeBad",       "时间格式请用 02:00 这样的 HH:mm。", "Use HH:mm time format, e.g. 02:00." },
+            { "dmStatusFmt",     "共 {0} 个任务 · 下载中 {1} · 已完成 {2}", "{0} tasks · Downloading {1} · Completed {2}" },
+            { "dmSpeedFmt",      " · 总速度 {0}/s", " · Total speed {0}/s" },
+            { "dmQueueFmt",      " · 队列{0}", " · Queue {0}" },
+            { "dmQueueOn",       "开", "On" },
+            { "dmQueueOff",      "关", "Off" },
+            { "dmLimitFmt",      " · 限速 {0} KB/s", " · Limit {0} KB/s" },
+            { "dmNoTask",        "当前没有下载任务", "No active downloads" },
+            { "dmDoneMenu",      "下载完成后", "When finished" },
+            { "dmDoneKeepAwake", "下载时阻止系统睡眠", "Prevent sleep while downloading" },
+            { "dmQrTitle",       "手机扫码投任务", "Add task by phone QR" },
+            { "close",           "关闭", "Close" },
+            { "dmQrHint",        "手机与电脑连接同一 Wi-Fi，扫码后在网页里粘贴磁力或下载链接即可添加到格格极磁。", "Connect your phone to the same Wi-Fi, scan the code and paste a magnet or download link." },
+            { "dmQrOpenFail",    "无法启动手机投任务服务（端口被占用）", "Cannot start phone task service (port in use)" },
+            { "dmQrCountFmt",    "已通过手机添加 {0} 个任务", "{0} task(s) added from phone" },
+            { "dmQrPageHint",    "粘贴磁力链接、HTTP/HTTPS 或 FTP 下载地址，提交后任务会直接出现在电脑端的格格极磁里。", "Paste a magnet, HTTP/HTTPS or FTP link; it will be added to GeGe Magnet on your PC." },
+            { "dmQrSubmit",      "添加到格格极磁", "Add to GeGe Magnet" },
+            { "dmQrEmpty",       "请先粘贴下载链接", "Please paste a link first" },
+            { "dmQrOkPrefix",    "已添加：", "Added: " },
+            { "dmQrBad",         "链接格式不正确", "Invalid link" },
+            { "dmQrNetErr",      "提交失败，请确认与电脑在同一网络", "Submit failed; check that you are on the same network" },
+            { "dmFromPhone",     "来自手机投任务", "from phone" },
+            { "dmRetryFailed",   "重试失败任务", "Retry failed tasks" },
+            { "dmMenuPickFiles", "选择种子内文件…", "Choose files in torrent…" },
+            { "dmMenuSendCs",    "发送给传书好友…", "Send to Messenger friend…" },
+            { "dmPickFilesTitle", "选择要下载的文件", "Choose files to download" },
+            { "dmPickFilesHint", "取消勾选的文件不会被下载；已下载的分片会保留。", "Unchecked files will be skipped; finished pieces are kept." },
+            { "dmPickFilesOnlyTorrent", "只有 .torrent 种子任务支持选择文件；磁力任务需要先获取到种子元数据。", "File selection is available for .torrent tasks only." },
+            { "dmPickFilesNoMeta", "读取种子元数据失败，无法选择文件。", "Failed to read torrent metadata." },
+            { "dmPickFilesAll",  "全选", "Select all" },
+            { "dmPickFilesNone", "全不选", "Select none" },
+            { "dmPickFilesEmpty","请至少勾选一个文件。", "Please select at least one file." },
+            { "dmSendCsNotDone", "只有已完成的下载才能发送。", "Only finished downloads can be sent." },
+            { "dmDoneNotify",    "弹出完成提示", "Show completion notification" },
+            { "dmDoneOpen",      "完成后打开文件", "Open the file when finished" },
+            { "dmDoneSha",       "生成 SHA256 校验文件", "Write SHA256 checksum file" },
+            { "dmDonePower",     "全部完成后关机", "Shut down when all finish" },
+            { "dmDoneAutoSend",  "自动传给传书好友…", "Auto-send to a Messenger friend…" },
+            { "dmDoneAutoSendOff", "关闭自动发送", "Disable auto-send" },
+            { "dmDoneAutoSendOnFmt", "自动发给：{0}（点击更改）", "Auto-send to: {0} (click to change)" },
+            { "dmAddFromClip",   "从剪贴板添加下载链接", "Add download link from clipboard" },
+            { "dmClipNone",      "剪贴板里没有可下载的链接", "No downloadable link in clipboard" },
+            { "dmFromClipboard", "来自剪贴板", "from clipboard" },
+            { "dmQueuedFmt",     "已添加到格格极磁：{0}", "Added to GeGe Magnet: {0}" },
+            { "dmAddFail",       "添加下载任务失败", "Failed to add the download task" },
+            { "dmDoneBalloonFmt","下载完成：{0}", "Download finished: {0}" },
+            { "dmPowerOffTip",   "全部下载已完成，将在 60 秒后关机（shutdown /a 可取消）", "All downloads finished. Shutting down in 60 seconds (run shutdown /a to cancel)." },
+            { "csSendToFriend",  "传给传书好友", "Send to Messenger friend" },
+            { "csSendToDm",      "用格格极磁下载", "Download with GeGe Magnet" },
+            { "csFromChuanshu",  "来自格格传书", "from GeGe Messenger" },
+            // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强 =====
+            { "checkUpdate",     "检查更新", "Check for updates" },
+            { "updateNoSrc",     "未配置更新源。可在偏好设置里填写版本地址。", "No update source configured. Set a version URL in preferences." },
+            { "updateLatest",    "已是最新版本", "You are up to date" },
+            { "updateFound",     "发现新版本 {0}", "New version {0} available" },
+            { "updateFail",      "检查更新失败：{0}", "Update check failed: {0}" },
+            { "updateGo",        "前往下载", "Download" },
+            { "rememberPos",     "记住窗口位置与大小", "Remember window position & size" },
+            { "appearanceEx",    "外观细节", "Appearance details" },
+            { "cardRadius",      "卡片圆角", "Card corner radius" },
+            { "cardShadow",      "卡片阴影", "Card shadow" },
+            { "showClock",       "时间 / 农历组件", "Time / lunar component" },
+            { "showWeather",     "天气组件", "Weather component" },
+            { "selfHeal",        "窗口自愈", "Window self-heal" },
+            { "selfHealTip",     "窗口异常关闭后会自动恢复", "Windows are restored automatically if they close unexpectedly" },
+            { "hotkeyCustom",    "快捷键", "Hotkeys" },
+            { "hotkeyNew",       "新建方格", "New grid" },
+            { "hotkeySearch",    "格格搜索", "Search" },
+            { "hotkeyTip",       "格式：Ctrl+Alt+N。改后需重启托盘生效。", "Format: Ctrl+Alt+N. Restart tray to apply." },
+            { "layoutPreset",    "布局预设", "Layout preset" },
+            { "layoutTidy",      "整齐排列", "Tidy arrangement" },
+            { "layoutCompact",   "紧凑排列", "Compact arrangement" },
+            { "layoutRight",     "靠右排列", "Align right" },
+            { "layoutRightAuto", "启动时靠右排列", "Align right on startup" },
+            { "deskIconAlign",   "桌面图标自动对齐", "Auto-align desktop icons" },
+            { "deskIconAlignNow", "立即对齐桌面图标", "Align desktop icons now" },
+            { "deskIconRestore",  "恢复桌面图标位置", "Restore desktop icon positions" },
+            { "deskIconAligned",  "桌面图标已对齐", "Desktop icons aligned" },
+            { "deskIconRestored", "桌面图标位置已恢复", "Desktop icon positions restored" },
+            { "tidyAllGrids",    "一键收纳全部（靠右整齐）", "Tidy all grids (align right)" },
+            { "tidyAfterNew",    "已新增方格，是否一键收纳整齐（靠右排列）？", "Grid added. Tidy all grids to the right now?" },
+            { "layoutExport",    "导出布局…", "Export layout…" },
+            { "layoutImport",    "导入布局…", "Import layout…" },
+            { "layoutExportOk",  "布局已导出", "Layout exported" },
+            { "layoutImportOk",  "布局已导入并应用", "Layout imported" },
+            { "layoutImportBad", "所选文件不是有效的布局配置", "Invalid layout file" },
+            { "layoutKeep",      "保持当前", "Keep current" },
+            { "rulesEngine",     "条件联动", "Conditional rules" },
+            { "rulesTip",        "格式：条件=值>动作;…  例：unread>3>闪动  多条件用分号隔开", "Format: condition=value>action;…  e.g. unread>3>flash" },
+            { "rulesSaved",      "规则已保存", "Rules saved" },
+            { "updateSource",    "版本地址（纯文本三行：版本|日志|下载）", "Version URL (3 text lines: version|notes|download)" },
+            { "preview",        "预览", "Preview" },
+            { "previewTitle",   "预览", "Preview" },
+            { "previewHint",    "← → 切换文件 · Esc 关闭", "← → switch file · Esc close" },
+            { "previewNoFile",  "文件已不存在", "File no longer exists" },
+            { "previewOpen",    "用默认程序打开", "Open with default app" },
+            { "undoLast",       "撤销上一步", "Undo last step" },
+            { "undoDone",       "已撤销上一步操作", "Undone the last operation" },
+            { "undoEmpty",      "没有可撤销的操作", "Nothing to undo" },
+            { "firstRunTitle",   "欢迎使用格格坞", "Welcome to GeGeWu" },
+            { "firstRunBody",    "桌面方格整理、格格传书内网通信、文件极磁与便签都已就绪。右键托盘可随时打开功能。", "Desktop grids, LAN chat, file transfer and notes are ready. Right-click the tray anytime." },
+        };
+
+        public static string T(string key)
+        {
+            // 列顺序：0=键名，1=简体中文，2=English
+            int col = AppData.Lang == "en" ? 2 : 1;
+            for (int i = 0; i < Rows.GetLength(0); i++)
+                if (Rows[i, 0] == key) return Rows[i, col];
+            return key;
+        }
+
+        public static string F(string key, params object[] args)
+        {
+            return string.Format(T(key), args);
+        }
+    }
+
+    // ---------------------------------------------------------------- 内存整理
+    static class Mem
+    {
+        public static bool Opaque;   // 调试：关闭半透明
+        public static string ParentMode = "none"; // none（顶层贴底，默认）/ worker / progman
+
+        [DllImport("psapi.dll")]
+        static extern bool EmptyWorkingSet(IntPtr hProcess);
+
+        public static void Trim()
+        {
+            try
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                EmptyWorkingSet(Process.GetCurrentProcess().Handle);
+            }
+            catch { }
+        }
+
+    }
+
+    // ---------------------------------------------------------------- 原生 OLE 拖放目标
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINTL { public int X; public int Y; }
+
+    [ComImport, Guid("00000122-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IGridDropTarget
+    {
+        void DragEnter(System.Runtime.InteropServices.ComTypes.IDataObject dataObj, int grfKeyState, POINTL pt, ref int pdwEffect);
+        void DragOver(int grfKeyState, POINTL pt, ref int pdwEffect);
+        void DragLeave();
+        void DragDrop(System.Runtime.InteropServices.ComTypes.IDataObject dataObj, int grfKeyState, POINTL pt, ref int pdwEffect);
+    }
+
+    [System.Runtime.InteropServices.ComVisible(true)]
+    class GridDropTarget : IGridDropTarget
+    {
+        [DllImport("ole32.dll")] static extern int RegisterDragDrop(IntPtr hwnd, IGridDropTarget t);
+        [DllImport("ole32.dll")] static extern void RevokeDragDrop(IntPtr hwnd);
+        [DllImport("ole32.dll")] static extern void ReleaseStgMedium(ref System.Runtime.InteropServices.ComTypes.STGMEDIUM m);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
+
+        readonly LayeredGrid host;
+        bool overLogged;
+        bool allowDrop;
+        public GridDropTarget(LayeredGrid g) { host = g; }
+
+        public int Register(IntPtr hwnd)
+        {
+            RevokeDragDrop(hwnd);
+            return RegisterDragDrop(hwnd, this);
+        }
+
+        static bool HasFileDrop(System.Runtime.InteropServices.ComTypes.IDataObject data)
+        {
+            try
+            {
+                if (data == null) return false;
+                System.Runtime.InteropServices.ComTypes.FORMATETC fmt = new System.Runtime.InteropServices.ComTypes.FORMATETC();
+                fmt.cfFormat = 15; // CF_HDROP
+                fmt.dwAspect = System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT;
+                fmt.lindex = -1;
+                fmt.tymed = System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL;
+                System.Runtime.InteropServices.ComTypes.STGMEDIUM m;
+                data.GetData(ref fmt, out m);
+                ReleaseStgMedium(ref m);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static string[] ReadHdrop(System.Runtime.InteropServices.ComTypes.IDataObject data)
+        {
+            List<string> res = new List<string>();
+            try
+            {
+                System.Runtime.InteropServices.ComTypes.FORMATETC fmt = new System.Runtime.InteropServices.ComTypes.FORMATETC();
+                fmt.cfFormat = 15;
+                fmt.dwAspect = System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT;
+                fmt.lindex = -1;
+                fmt.tymed = System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL;
+                System.Runtime.InteropServices.ComTypes.STGMEDIUM m;
+                data.GetData(ref fmt, out m);
+                try
+                {
+                    IntPtr hDrop = m.unionmember;
+                    uint count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
+                    for (uint i = 0; i < count; i++)
+                    {
+                        StringBuilder sb = new StringBuilder(1024);
+                        DragQueryFile(hDrop, i, sb, (uint)sb.Capacity);
+                        res.Add(sb.ToString());
+                    }
+                }
+                finally { ReleaseStgMedium(ref m); }
+            }
+            catch { }
+            return res.ToArray();
+        }
+
+        public void DragEnter(System.Runtime.InteropServices.ComTypes.IDataObject dataObj, int grfKeyState, POINTL pt, ref int pdwEffect)
+        {
+            overLogged = false;
+            bool h = HasFileDrop(dataObj);
+            string[] files = h ? ReadHdrop(dataObj) : new string[0];
+            allowDrop = h && host.AcceptDropItems(files);
+            AppData.Log("OLE DragEnter " + host.Cfg.Name + " hdrop=" + h + " allow=" + allowDrop);
+            // 同时接受 复制/移动/链接（Explorer 拖 .lnk 时源会提供 Link 效果，缺失会被 OLE 判为不兼容而 Leave）
+            pdwEffect = allowDrop ? (int)(DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link) : (int)DragDropEffects.None;
+        }
+        public void DragOver(int grfKeyState, POINTL pt, ref int pdwEffect)
+        {
+            if (!overLogged) { overLogged = true; AppData.Log("OLE DragOver " + host.Cfg.Name + " allow=" + allowDrop); }
+            pdwEffect = allowDrop ? (int)(DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link) : (int)DragDropEffects.None;
+        }
+        public void DragLeave() { allowDrop = false; AppData.Log("OLE DragLeave " + host.Cfg.Name); }
+        public void DragDrop(System.Runtime.InteropServices.ComTypes.IDataObject dataObj, int grfKeyState, POINTL pt, ref int pdwEffect)
+        {
+            AppData.Log("OLE Drop " + host.Cfg.Name);
+            string[] files = ReadHdrop(dataObj);
+            host.DropFiles(files);
+        }
+    }
+
+
+    // ---------------------------------------------------------------- 分层自绘格子（ULW + DIBSection，中间全透明）
+    class LayeredGrid : Form
+    {
+        // ---------------- Win32 / ULW ----------------
+        [StructLayout(LayoutKind.Sequential)]
+        struct BLENDFUNCTION { public byte BlendOp; public byte BlendFlags; public byte SourceConstantAlpha; public byte AlphaFormat; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFOHEADER { public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount; public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct WINDOWPOS { public IntPtr hwnd; public IntPtr hwndInsertAfter; public int x, y, cx, cy; public uint flags; }
+
+        [DllImport("user32.dll", SetLastError=true)] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObj);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hDC);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr hObj);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER bi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint dw);
+        [DllImport("shell32.dll")] static extern bool DragAcceptFiles(IntPtr hWnd, bool fAccept);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern uint DragQueryFile(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
+        [DllImport("shell32.dll")] static extern void DragFinish(IntPtr hDrop);
+
+        const uint WS_EX_LAYERED = 0x80000;
+        const uint ULW_ALPHA = 2;
+
+        class Entry
+        {
+            public string Path;
+            public bool IsDir;
+            public Bitmap Icon;
+            public string Name;
+            public string Ext;
+            public Rectangle Rect;
+            public long Size;
+            public DateTime Modified;
+        }
+
+        public GridCfg Cfg;
+        List<Entry> entries = new List<Entry>();
+        public int MemberCount { get { return entries.Count; } }
+
+        bool dragging, resizing;
+        Point dragStart, winStart;
+        bool glassAutoDark;   // 玻璃材质 + 浅壁纸时自动切换深色标题/文件名（智能反色）
+        Point rsStart; Size origSize;
+        bool hovered;
+        int hoverIndex = -1;
+        int selected = -1;
+        int scrollTop;
+        bool scrollDrag; int scrollDragCursorY, scrollDragStartTop;
+        Entry downEntry;
+        Entry dragEntry;     // 本次拖拽自本格的条目（用于同格内排序）
+        Point downPoint;
+        bool itemDragStarted;
+        bool nchLogged;
+        bool overLogged;
+        GridDropTarget oleTarget;
+        IntPtr hitRgn = IntPtr.Zero;
+        IntPtr hDib = IntPtr.Zero;
+        IntPtr dibBits = IntPtr.Zero;
+        Bitmap dibBmp;
+        IntPtr memDC = IntPtr.Zero;
+        Bitmap bgCache;
+        string bgCachePath;
+
+        public LayeredGrid(GridCfg cfg)
+        {
+            Cfg = cfg;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Color.Black;
+            Bounds = new Rectangle(Dpi.S(cfg.X), Dpi.S(cfg.Y), Dpi.S(cfg.W), Dpi.S(cfg.H));
+            DoubleBuffered = true;
+            ImeMode = ImeMode.On;
+            InitSink();
+            GlassDock.RegisterGrid(Cfg, this);   // 玻璃坞算自适应高度时按配置找到本窗体
+            // 原生 OLE 拖放目标（在 OnHandleCreated 里挂到分层窗句柄）；托管事件作兜底。
+            AllowDrop = true;
+            DragEnter += delegate(object s, DragEventArgs e)
+            {
+                bool fd = e.Data.GetDataPresent(DataFormats.FileDrop);
+                string[] files = null;
+                if (fd) { try { files = (string[])e.Data.GetData(DataFormats.FileDrop); } catch { } }
+                bool allow = fd && AcceptDropItems(files);
+                AppData.Log("WF DragEnter " + Cfg.Name + " fileDrop=" + fd + " allow=" + allow);
+                if (allow) e.Effect = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link;
+                else e.Effect = DragDropEffects.None;
+            };
+            DragOver += delegate(object s, DragEventArgs e)
+            {
+                bool fd = e.Data.GetDataPresent(DataFormats.FileDrop);
+                string[] files = null;
+                if (fd) { try { files = (string[])e.Data.GetData(DataFormats.FileDrop); } catch { } }
+                bool allow = fd && AcceptDropItems(files);
+                if (!overLogged) { overLogged = true; AppData.Log("WF DragOver " + Cfg.Name + " allow=" + allow); }
+                if (allow) e.Effect = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link;
+                else e.Effect = DragDropEffects.None;
+            };
+            DragLeave += delegate(object s, EventArgs e)
+            {
+                AppData.Log("WF DragLeave " + Cfg.Name);
+            };
+            DragDrop += delegate(object s, DragEventArgs e)
+            {
+                AppData.Log("WF Drop " + Cfg.Name);
+                if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+                string[] files = (string[])e.Data.GetData(DataFormats.FileDrop);
+                DropFiles(files);
+            };
+            ApplyRail();
+
+            Load += delegate
+            {
+                RefreshTiles();
+                ApplyCollapsed();
+                Repaint();
+            };
+            Shown += delegate { Repaint(); };
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= (int)WS_EX_LAYERED;
+                cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                oleTarget = new GridDropTarget(this);
+                oleTarget.Register(Handle);
+                DragAcceptFiles(Handle, true);
+            }
+            catch (Exception ex) { AppData.Log("挂拖放目标失败: " + ex); }
+        }
+
+        // ---------------- 几何 ----------------
+        // 玻璃坞模式下窗体是统一容器：标题栏 / 拖拽带 / 折叠 / 计数角标全部不画，内容改由 GlassDock 的几何接管
+        bool DockMode { get { return AppData.GlassDock; } }
+        int HeaderH { get { return Cfg.Collapsed ? Dpi.S(30) : Dpi.S(42); } }
+        static int TileH { get { return Dpi.S(96); } }
+        static int IconSize { get { return Dpi.S(48); } }
+        static int ListRowH { get { return Dpi.S(32); } }
+        const int IconTopPad = 8;
+        Rectangle GripRect { get { int g = Dpi.S(26); return new Rectangle(Width - g, Height - g, g, g); } }
+        // 右侧 / 下侧边缘缩放带（只覆盖标题栏以下的主体，避免吞掉右上角按钮）
+        Rectangle RightEdge { get { return new Rectangle(Width - Dpi.S(6), HeaderH, Dpi.S(6), Height - HeaderH); } }
+        Rectangle BottomEdge { get { return new Rectangle(0, Height - Dpi.S(6), Width, Dpi.S(6)); } }
+        bool InGrip(Point pt) { if (Cfg.Collapsed || DockMode) return false; return GripRect.Contains(pt) || RightEdge.Contains(pt) || BottomEdge.Contains(pt); }
+        Rectangle HeaderRect { get { return new Rectangle(0, 0, Width, HeaderH); } }
+        Rectangle CollapseRect { get { return new Rectangle(Width - Dpi.S(70), 0, Dpi.S(32), HeaderH); } }
+        Rectangle MenuRect { get { return new Rectangle(Width - Dpi.S(36), 0, Dpi.S(34), HeaderH); } }
+        int SearchH { get { return (IsFileGrid && !DockMode) ? Dpi.S(30) : 0; } }
+        int BodyTop { get { return HeaderH + SearchH; } }
+        // 玻璃坞：内容卡内再内缩 CardPad；文件格（桌面文件搜索格）顶部让出搜索框
+        Rectangle DockBodyRect { get { return GlassDock.BodyRect(Width, Height); } }
+        Rectangle ContentBox
+        {
+            get
+            {
+                if (DockMode)
+                {
+                    Rectangle b = DockBodyRect;
+                    int p = GlassDock.CardPad;
+                    int top = b.Y + p;
+                    if (IsFileGrid) top += Dpi.S(30) + Dpi.S(8);
+                    return new Rectangle(b.X + p, top, Math.Max(1, b.Width - p * 2), Math.Max(1, b.Bottom - p - top));
+                }
+                int pad = Dpi.S(4);
+                return new Rectangle(pad, BodyTop, Math.Max(1, Width - pad * 2), Math.Max(1, Height - BodyTop - pad));
+            }
+        }
+        // 玻璃坞：深色半透明搜索框（贴在内容卡顶部）；经典模式保持原位置
+        Rectangle SearchBoxRect
+        {
+            get
+            {
+                int pad = Dpi.S(4);
+                if (DockMode)
+                {
+                    Rectangle b = DockBodyRect;
+                    int p = GlassDock.CardPad;
+                    return new Rectangle(b.X + p, b.Y + p, Math.Max(1, b.Width - p * 2), Dpi.S(30));
+                }
+                return new Rectangle(pad, HeaderH + Dpi.S(4), Width - pad * 2, Dpi.S(26));
+            }
+        }
+
+        // ---------------- 数据 ----------------
+        public bool IsFileGrid { get { return Cfg.Kind == "file"; } }
+        public bool IsFolderGrid { get { return Cfg.Kind == "folder"; } }
+        bool FileIconMode { get { return IsFileGrid && AppData.SearchView == "icon"; } }
+        int RowH { get { return (IsFileGrid && !FileIconMode) ? ListRowH : TileH; } }
+
+        // 程序图标：.exe / 快捷方式（.lnk / .url）
+        static bool IsProgramPath(string path)
+        {
+            string ext = Path.GetExtension(path).ToLower();
+            return ext == ".exe" || ext == ".lnk" || ext == ".url";
+        }
+
+        static readonly string[] ProgExt = new string[] { ".exe", ".com", ".scr", ".msi", ".bat", ".cmd", ".pif", ".sys" };
+        static bool IsProgExt(string ext)
+        {
+            foreach (string x in ProgExt) if (x == ext) return true;
+            return false;
+        }
+
+        // 解析 .lnk 目标路径（失败返回空串）
+        static string LnkTarget(string lnk)
+        {
+            try
+            {
+                Type wt = Type.GetTypeFromProgID("WScript.Shell");
+                if (wt == null) return "";
+                object sh = Activator.CreateInstance(wt);
+                object sc = wt.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
+                Type sct = sc.GetType();
+                object t = sct.InvokeMember("TargetPath", System.Reflection.BindingFlags.GetProperty, null, sc, null);
+                return t == null ? "" : (string)t;
+            }
+            catch { return ""; }
+        }
+
+        // 文件搜索格只收：非程序的真实文件与文件夹；排除快捷方式、网页快捷方式、隐藏文件
+        static bool FileSearchable(string path)
+        {
+            try { if ((File.GetAttributes(path) & FileAttributes.Hidden) != 0) return false; } catch { return false; }
+            string ext = Path.GetExtension(path).ToLower();
+            if (ext == ".url" || ext == ".lnk") return false;
+            if (IsProgExt(ext)) return false;
+            return true;
+        }
+
+        // 只要含一个程序图标即判定为程序方格（仅分类标记，行为不变）
+        public bool IsProgramGrid
+        {
+            get { foreach (Entry e in entries) if (IsProgramPath(e.Path)) return true; return false; }
+        }
+        string searchText = "";
+        bool searchFocused;
+        string viewFilter = "";   // 格子内就地过滤（仅本会话有效）
+        TextBox sink;   // 隐藏输入框：承接输入法中文上屏（自绘窗口直接收 IME 不可靠）
+        bool caretOn = true;
+        System.Windows.Forms.Timer caretTimer;
+        bool railHidden = false;   // 文件搜索格：是否收起到右缘细条
+        bool railPinned = false;   // 细条被点击固定：展开后不自动收回
+        int railHoverTicks = 0, railLeaveTicks = 0;   // 悬停/离开计时（railTimer 每 120ms 一跳）
+        System.Windows.Forms.Timer railTimer;         // 右缘抽屉：悬停滑出 / 移开收回 轮询
+
+        public void RefreshTiles()
+        {
+            // 图标由 Icons 缓存统一持有，这里只清条目，不能 Dispose 共享位图
+            entries.Clear();
+
+            List<string> paths = new List<string>();
+            if (IsFolderGrid)
+            {
+                try { foreach (string d in Directory.GetDirectories(AppData.Desktop)) paths.Add(d); }
+                catch (Exception ex) { AppData.Log("读取文件夹失败：" + ex.Message); }
+            }
+            else if (IsFileGrid)
+            {
+                Dictionary<string, bool> seen = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                AddFiles(seen, AppData.Desktop);
+                foreach (GridCfg g in AppData.Grids) AddFiles(seen, AppData.GridDir(g));
+                foreach (string p in seen.Keys) if (FileSearchable(p)) paths.Add(p);
+            }
+            else
+            {
+                string dir = AppData.GridDir(Cfg);
+                try
+                {
+                    foreach (string d in Directory.GetDirectories(dir)) AddEntry(d, true);
+                    foreach (string f in Directory.GetFiles(dir))
+                    {
+                        string fn = Path.GetFileName(f);
+                        if (fn.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (fn.Equals("order.txt", StringComparison.OrdinalIgnoreCase)) continue;   // 顺序名单是内部文件，不进格子
+                        if (!string.IsNullOrEmpty(Cfg.BgImage) && fn.Equals(Cfg.BgImage, StringComparison.OrdinalIgnoreCase)) continue;   // 背景图不是格子成员
+                        AddEntry(f, false);
+                    }
+                }
+                catch (Exception ex) { AppData.Log("读取方格失败：" + ex.Message); }
+                ApplyOrder();
+                ApplyView();
+                GlassDock.SetCount(Cfg, entries.Count);
+                GrowToFit();   // 图标换行成多行后，按所需高度自动长高并留足底部余量，避免末行被裁、内容微溢出露滑条尾巴
+                if (DockMode) GlassDock.SyncSize();   // 玻璃坞：内容数变了，高度跟着内容自适应
+                return;
+            }
+
+            string q = searchText.Trim().ToLower();
+            foreach (string p in paths)
+            {
+                string name = Path.GetFileName(p);
+                if (q.Length > 0 && name.ToLower().IndexOf(q) < 0) continue;
+                AddEntry(p, IsFolderGrid);
+            }
+            if (IsFileGrid)
+            {
+                entries.Sort(delegate(Entry a, Entry b)
+                {
+                    int c = string.Compare(a.Ext, b.Ext, StringComparison.OrdinalIgnoreCase);
+                    if (c != 0) return c;
+                    return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                });
+            }
+            ApplyView();
+            Relayout();
+            GlassDock.SetCount(Cfg, entries.Count);
+            if (DockMode) GlassDock.SyncSize();
+        }
+
+        // 就地过滤 + 自定义排序（排序偏好存 GgDb.grid_prefs，按方格 Id）
+        void ApplyView()
+        {
+            if (viewFilter.Length > 0)
+                entries.RemoveAll(delegate(Entry e) { return e.Name.IndexOf(viewFilter, StringComparison.OrdinalIgnoreCase) < 0; });
+            string s = GridPrefs.SortOf(Cfg.Id);
+            if (s.Length == 0) return;
+            bool desc = s.EndsWith("_desc");
+            string key = desc ? s.Substring(0, s.Length - 5) : s;
+            entries.Sort(delegate(Entry a, Entry b)
+            {
+                int c = 0;
+                if (key == "size") c = a.Size.CompareTo(b.Size);
+                else if (key == "time") c = a.Modified.CompareTo(b.Modified);
+                else if (key == "type") c = string.Compare(a.Ext, b.Ext, StringComparison.OrdinalIgnoreCase);
+                if (c == 0) c = string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                return desc ? -c : c;
+            });
+        }
+
+        void ShowGridFilter()
+        {
+            using (GridFilterForm dlg = new GridFilterForm(viewFilter, GridPrefs.SortOf(Cfg.Id)))
+            {
+                if (dlg.ShowDialog() != DialogResult.OK) return;
+                viewFilter = dlg.FilterText;
+                GridPrefs.SetSort(Cfg.Id, dlg.SortKey);
+            }
+            RefreshTiles();
+            GrowToFit();
+            Repaint();
+        }
+
+        void DrawTileMark(Graphics g, Entry e, int ix, int iy, int iconSize)
+        {
+            try
+            {
+                if (e == null || string.IsNullOrEmpty(e.Path)) return;
+                string col = TileMarks.ColorOf(e.Path);
+                if (col.Length > 0)
+                {
+                    Color c = TileMarks.DrawColor(col);
+                    if (c != Color.Transparent)
+                    {
+                        int d = Math.Max(Dpi.S(8), iconSize / 4);
+                        Rectangle dr = new Rectangle(ix + iconSize - d + Dpi.S(1), iy + Dpi.S(1), d, d);
+                        using (SolidBrush db = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
+                            g.FillEllipse(db, dr);
+                        using (SolidBrush cb = new SolidBrush(c))
+                            g.FillEllipse(cb, dr.X + 2, dr.Y + 2, dr.Width - 4, dr.Height - 4);
+                    }
+                }
+                if (TileMarks.IsStar(e.Path))
+                {
+                    using (Font sf = new Font("Microsoft YaHei", Math.Max(8f, iconSize * 0.24f), FontStyle.Bold))
+                    using (SolidBrush sb = new SolidBrush(Color.FromArgb(250, 196, 60)))
+                        g.DrawString("★", sf, sb, ix - Dpi.S(3), iy - Dpi.S(2));
+                }
+            }
+            catch { }
+        }
+
+        static Bitmap ColorSwatch(Color c)
+        {
+            Bitmap b = new Bitmap(16, 16);
+            using (Graphics g = Graphics.FromImage(b))
+            using (SolidBrush sb = new SolidBrush(c))
+                g.FillEllipse(sb, 2, 2, 12, 12);
+            return b;
+        }
+
+        static void AddFiles(Dictionary<string, bool> seen, string root)
+        {
+            if (!Directory.Exists(root)) return;
+            try
+            {
+                foreach (string f in Directory.GetFiles(root))
+                {
+                    string nm = Path.GetFileName(f);
+                    if (nm.StartsWith("~$", StringComparison.Ordinal)) continue;
+                    if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!seen.ContainsKey(f)) seen[f] = true;
+                }
+                foreach (string d in Directory.GetDirectories(root))
+                    try { foreach (string f in Directory.GetFiles(d)) if (!seen.ContainsKey(f)) seen[f] = true; } catch { }
+            }
+            catch { }
+        }
+
+        void AddEntry(string path, bool isDir)
+        {
+            Entry e = new Entry();
+            e.Path = path;
+            e.IsDir = isDir;
+            e.Icon = Icons.Get(path, isDir);
+            e.Name = Path.GetFileName(path);
+            e.Ext = Path.GetExtension(path).ToLower();
+            try
+            {
+                if (isDir) { DirectoryInfo di = new DirectoryInfo(path); e.Modified = di.LastWriteTime; }
+                else { FileInfo fi = new FileInfo(path); e.Size = fi.Length; e.Modified = fi.LastWriteTime; }
+            }
+            catch { }
+            if (e.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) e.Name = e.Name.Substring(0, e.Name.Length - 4);
+            entries.Add(e);
+        }
+
+        void Relayout()
+        {
+            if (Width <= 0) return;
+            // 经典模式 = 窗体四周 4px 内边距；玻璃坞 = 统一内容卡内缩后的 ContentBox
+            Rectangle cb = ContentBox;
+            int bodyX = cb.X, bodyY = cb.Y, bodyW = cb.Width, bodyH = cb.Height;
+            if (bodyW <= 0 || bodyH <= 0) return;
+            if (IsFileGrid && !FileIconMode)
+            {
+                int rowH = ListRowH;
+                for (int i = 0; i < entries.Count; i++)
+                    entries[i].Rect = new Rectangle(bodyX, bodyY + i * rowH - scrollTop, bodyW - Dpi.S(10), rowH);
+                return;
+            }
+            int cols = LayoutCols();
+            int tileW = bodyW / cols;
+            int tileH = TileH;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                int row = i / cols, col = i % cols;
+                entries[i].Rect = new Rectangle(bodyX + col * tileW, bodyY + row * tileH - scrollTop, tileW, tileH);
+            }
+        }
+
+        // 实际列数：与 Relayout 保持同一口径，避免布局与滚动度量算出不一致的行数
+        int LayoutCols()
+        {
+            if (IsFileGrid && !FileIconMode) return 1;
+            int bodyW = ContentBox.Width;
+            return Math.Max(1, Math.Min(4, bodyW / Dpi.S(76)));
+        }
+
+        // 玻璃坞：当前方格在内容卡里需要多高（高度随内容自适应，供 GlassDock.Rect 使用）
+        public int DockCardPreferredHeight(int cardW)
+        {
+            int p = GlassDock.CardPad;
+            int innerW = Math.Max(Dpi.S(80), cardW - p * 2);
+            if (IsFileGrid && !FileIconMode)
+            {
+                int n = Math.Max(1, Math.Min(entries.Count, 24));
+                return p * 2 + Dpi.S(30) + Dpi.S(8) + n * ListRowH;
+            }
+            int cols = Math.Max(1, Math.Min(4, innerW / Dpi.S(76)));
+            int rows = Math.Max(1, (entries.Count + cols - 1) / cols);
+            return p * 2 + rows * TileH + Dpi.S(4);
+        }
+
+        // 内容实际行数（按真实列数计算）
+        int LayoutRows()
+        {
+            if (IsFileGrid && !FileIconMode) return entries.Count;
+            int cols = LayoutCols();
+            return (entries.Count + cols - 1) / cols;
+        }
+
+        // 给定宽度下，容纳现有条目所需的高度（文件格超出部分隐藏，只按一行算）
+        int RequiredHeight(int width)
+        {
+            int pad = Dpi.S(4);
+            if (IsFileGrid) return BodyTop + pad + (entries.Count > 0 ? RowH : 0);
+            int bodyW = width - pad * 2;
+            int cols = Math.Max(1, Math.Min(4, bodyW / Dpi.S(76)));
+            int rows = (entries.Count + cols - 1) / cols;
+            return BodyTop + pad + rows * TileH + Dpi.S(24);   // 底部预留余量：末行两行名称不贴边，也留出余量避免误判溢出露滑条尾巴
+        }
+
+        // 拖入新条目后，若当前高度已容不下，自动长高到所需高度，避免缩出滚动条尾巴
+        void GrowToFit()
+        {
+            // 玻璃坞里所有方格共用容器尺寸，不能按条目数改高，也不能触发靠右排布把容器打回原位置
+            if (AppData.GlassDock) { Relayout(); return; }
+            if (IsFileGrid || IsFolderGrid) { Relayout(); return; }
+            // 收起的格子只占标题条高度，不能按内容撑开（否则排布按 30px 算完又长高，压到下方方格）
+            if (Cfg.Collapsed) { Relayout(); return; }
+            int need = RequiredHeight(Width);
+            // 按当前条目数自适应高度：不足则长高，多出整行（幻影条目/删条目后）则收回多余行
+            if (Height < need || Height > need + Dpi.S(24))
+            {
+                int oldH = Dpi.U(Height);
+                Size = new Size(Width, need);
+                Cfg.H = Dpi.U(need);   // 配置存去缩放值，避免下次启动 Dpi.S 二次放大
+                AppData.Log("自适应高度 " + Cfg.Name + " " + oldH + " -> " + Dpi.U(need) + " entries=" + entries.Count);
+                AppData.Save();
+                // 高度变化可能压到相邻方格：靠右自动排布模式下立刻重排（装载期由启动稳定计时器兜底）
+                try { if (AppData.GridRightAligned && TrayApp.Current != null) TrayApp.Current.ArrangeRight(); } catch { }
+            }
+            ClampScroll();
+            Relayout();
+        }
+
+        // 缩放时的最小尺寸：宽至少一列，高至少装下现有全部条目，避免缩出滚动条
+        Size MinResizeSize()
+        {
+            int minW = Dpi.S(160);
+            return new Size(minW, Math.Max(Dpi.S(160), RequiredHeight(Width)));
+        }
+
+        // ---------------- 同格内排序（顺序持久化到格子目录下 order.txt） ----------------
+        string OrderFile { get { return Path.Combine(AppData.GridDir(Cfg), "order.txt"); } }
+
+        List<string> LoadOrder()
+        {
+            var list = new List<string>();
+            try
+            {
+                if (File.Exists(OrderFile))
+                    foreach (string raw in File.ReadAllLines(OrderFile, Encoding.UTF8))
+                    {
+                        string s = raw.Trim();
+                        if (s.Length > 0) list.Add(s);
+                    }
+            }
+            catch (Exception ex) { AppData.Log("读取顺序失败：" + ex.Message); }
+            return list;
+        }
+
+        void SaveOrder()
+        {
+            try { File.WriteAllLines(OrderFile, entries.ConvertAll(e => e.Name).ToArray(), Encoding.UTF8); }
+            catch (Exception ex) { AppData.Log("保存顺序失败：" + ex.Message); }
+        }
+
+        // 按持久化顺序重排：在顺序名单里的按名单先后，未登记的保持原相对顺序追加在后
+        void ApplyOrder()
+        {
+            var order = LoadOrder();
+            if (order.Count == 0) return;
+            var byName = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+            foreach (Entry e in entries) byName[e.Name] = e;
+            var res = new List<Entry>();
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string n in order)
+            {
+                Entry e;
+                if (byName.TryGetValue(n, out e) && e != null && !used.Contains(e.Name))
+                { res.Add(e); used.Add(e.Name); }
+            }
+            foreach (Entry e in entries) if (!used.Contains(e.Name)) res.Add(e);
+            entries = res;
+        }
+
+        // 把拖拽条目放到落点所在条目之前（同格内排序）
+        void ReorderTo(Point pt)
+        {
+            if (dragEntry == null) return;
+            int from = entries.IndexOf(dragEntry);
+            if (from < 0) return;
+            Entry target = TileAt(pt);
+            int to = target == null ? entries.Count - 1 : entries.IndexOf(target);
+            if (to == from) return;
+            entries.RemoveAt(from);
+            if (to > from) to--;
+            if (to < 0) to = 0;
+            if (to > entries.Count) to = entries.Count;
+            entries.Insert(to, dragEntry);
+            SaveOrder();
+            Relayout();
+            Repaint();
+            AppData.Log("同格内排序：" + dragEntry.Name + " -> 位置 " + to);
+        }
+
+        // 把滚动偏移收敛到当前可视范围；尺寸变化后避免残留旧偏移/滑条
+        void ClampScroll()
+        {
+            int bodyH = ContentBox.Height;
+            int rows = LayoutRows();
+            int needH = rows * RowH;
+            int max = Math.Max(0, needH - bodyH - Dpi.S(8));
+            if (scrollTop > max) scrollTop = max;
+            if (scrollTop < 0) scrollTop = 0;
+        }
+
+        public void ScrollBy(int dy)
+        {
+            if (IsFileGrid) return;   // 文件格超出条目直接隐藏，不滚动
+            int bodyH = ContentBox.Height;
+            int rows = LayoutRows();
+            int needH = rows * RowH;
+            int max = Math.Max(0, needH - bodyH - Dpi.S(8));
+            int t = scrollTop + dy;
+            if (t < 0) t = 0;
+            if (t > max) t = max;
+            scrollTop = t;
+            Relayout();
+            Repaint();
+        }
+
+        // 滚动条度量：bodyH 可视高、needH 内容高、thumb 滑块高、thumbY 滑块顶（全部以 ContentBox 为口径）
+        void ScrollMetrics(out int bodyH, out int needH, out int thumb, out int thumbY)
+        {
+            Rectangle cb = ContentBox;
+            bodyH = cb.Height;
+            int rows = LayoutRows();
+            needH = IsFileGrid ? rows * ListRowH : rows * TileH;
+            thumb = Math.Max(Dpi.S(26), (int)(bodyH * (float)bodyH / needH));
+            if (thumb > bodyH) thumb = bodyH;
+            float ratio = needH > bodyH ? (float)scrollTop / (needH - bodyH) : 0;
+            thumbY = cb.Y + (int)((bodyH - thumb) * ratio);
+        }
+
+        Rectangle ScrollBarRect()
+        {
+            int wBar = Dpi.S(5);
+            if (DockMode)
+            {
+                // 坞里滑条贴内容卡右缘（在内容卡的 padding 里，不压内容）
+                Rectangle b = DockBodyRect, cb = ContentBox;
+                return new Rectangle(b.Right - wBar - Dpi.S(5), cb.Y, wBar, Math.Max(1, cb.Height));
+            }
+            return new Rectangle(Width - wBar - Dpi.S(4), BodyTop, wBar, Height - BodyTop - Dpi.S(4));
+        }
+
+        bool ScrollThumbContains(Point pt)
+        {
+            if (IsFileGrid) return false;
+            int bodyH, needH, thumb, thumbY;
+            ScrollMetrics(out bodyH, out needH, out thumb, out thumbY);
+            if (needH <= bodyH + Dpi.S(8)) return false;
+            Rectangle br = ScrollBarRect();
+            return new Rectangle(br.X, thumbY, br.Width, thumb).Contains(pt);
+        }
+
+        // ---------------- 渲染 ----------------
+        public void RefreshView() { Repaint(); }
+
+        // 统一玻璃容器：Bounds 变化后按新尺寸重排条目并立即重绘（不写回 GridCfg 坐标）
+        public void DockRelayout() { ClampScroll(); Relayout(); Repaint(); }
+
+        // 进入玻璃坞：文件格不再走右缘抽屉（页签已经承载它），搜索框常驻在内容卡顶部
+        public void PrepareForDock()
+        {
+            searchFocused = false;
+            HideSink();
+            searchText = "";
+            scrollTop = 0;
+            if (IsFileGrid) { railHidden = false; railPinned = false; railHoverTicks = 0; railLeaveTicks = 0; }
+        }
+
+        // 退出玻璃坞：文件格恢复经典右缘抽屉状态（Bounds 随后由 ArrangeRight 还原）
+        public void LeaveDock()
+        {
+            BlurInput();
+            if (IsFileGrid)
+            {
+                railHidden = true; railPinned = false; railHoverTicks = 0; railLeaveTicks = 0;
+                ApplyRail();
+            }
+        }
+
+        // 收起到右缘细条 / 展开为搜索抽屉
+        void ApplyRail()
+        {
+            if (IsFileGrid && railHidden)
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                int tw = Dpi.S(12), th = Dpi.S(120);
+                Location = new Point(wa.Right - tw, wa.Top + (wa.Height - th) / 2);
+                Size = new Size(tw, th);
+            }
+            else
+            {
+                Location = new Point(Dpi.S(Cfg.X), Dpi.S(Cfg.Y));
+                Size = new Size(Dpi.S(Cfg.W), Dpi.S(Cfg.H));
+            }
+            Relayout();
+        }
+
+        public void ExpandRail()
+        {
+            if (IsFileGrid && railHidden)
+            {
+                railHidden = false;
+                railHoverTicks = 0;
+                ApplyRail();
+                Repaint();
+                try { Activate(); Focus(); } catch { }
+                searchFocused = true;
+                try { FocusSink(); } catch { }
+            }
+        }
+
+        void CollapseRail()
+        {
+            if (!IsFileGrid || railHidden) return;
+            railHidden = true;
+            railLeaveTicks = 0;
+            searchFocused = false;
+            HideSink();
+            ApplyRail();
+            Repaint();
+        }
+
+        void ToggleRail()
+        {
+            if (!IsFileGrid) return;
+            if (railHidden) { railPinned = true; ExpandRail(); }
+            else { railPinned = false; CollapseRail(); }
+        }
+
+        public void ToggleFileRail() { ToggleRail(); }
+        public bool IsRailHidden { get { return railHidden; } }
+
+        public void ActivateSearch()
+        {
+            ExpandRail();
+            searchFocused = true;
+            try { Activate(); } catch { }
+            FocusSink();
+            Repaint();
+        }
+
+        void InitSink()
+        {
+            sink = new TextBox();
+            sink.BorderStyle = BorderStyle.None;
+            sink.ImeMode = ImeMode.On;
+            sink.BackColor = DockMode ? Color.FromArgb(44, 52, 68) : Theme.FieldBg;
+            sink.ForeColor = DockMode ? Color.FromArgb(240, 246, 250) : Theme.Accent;
+            sink.Font = new Font("Microsoft YaHei", 9.5f);
+            CaretFx.Set(sink);
+            sink.Visible = false;
+            sink.Multiline = false;
+            sink.TextChanged += delegate
+            {
+                if (!searchFocused) return;
+                searchText = sink.Text;
+                RefreshTiles();
+                Repaint();
+            };
+            sink.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape)
+                {
+                    searchText = "";                    sink.Text = "";
+                    searchFocused = false;
+                    HideSink();
+                    RefreshTiles();
+                    Repaint();
+                }
+            };
+            Controls.Add(sink);
+            caretTimer = new System.Windows.Forms.Timer();
+            caretTimer.Interval = 500;
+            caretTimer.Tick += delegate { caretOn = !caretOn; Repaint(); };
+
+            // 右缘搜索抽屉：仅文件格启用，默认收起成细条，120ms 轮询光标位置做悬停滑出 / 移开收回
+            if (IsFileGrid)
+            {
+                railHidden = true;
+                railPinned = false;
+                railTimer = new System.Windows.Forms.Timer();
+                railTimer.Interval = 120;
+                railTimer.Tick += delegate { RailTick(); };
+                railTimer.Start();
+            }
+        }
+
+        void RailTick()
+        {
+            if (!IsFileGrid || IsDisposed) return;
+            if (AppData.GlassDock) return;   // 玻璃坞：文件格由页签承载，右缘抽屉轮流停用（不再乱跳/抢位置）
+            Point cp = Cursor.Position;
+            if (railHidden)
+            {
+                if (Bounds.Contains(cp)) { if (++railHoverTicks >= 1) ExpandRail(); }
+                else railHoverTicks = 0;
+            }
+            else
+            {
+                if (railPinned || searchFocused) { railLeaveTicks = 0; return; }
+                if (!Bounds.Contains(cp)) { if (++railLeaveTicks >= 3) CollapseRail(); }   // ~360ms
+                else railLeaveTicks = 0;
+            }
+        }
+
+        void FocusSink()
+        {
+            if (sink == null) return;
+            Rectangle sb = SearchBoxRect;
+            bool dock = AppData.GlassDock;
+            int ty = dock ? Dpi.S(2) : 0, th = dock ? sb.Height - Dpi.S(4) : sb.Height;
+            sink.BackColor = dock ? Color.FromArgb(44, 52, 68) : Theme.FieldBg;
+            sink.ForeColor = dock ? Color.FromArgb(240, 246, 250) : Theme.Accent;
+            sink.Bounds = new Rectangle(sb.X + Dpi.S(30), sb.Y + ty, sb.Width - Dpi.S(36), th);
+            sink.Text = searchText;
+            sink.Visible = true;
+            sink.SelectionStart = sink.Text.Length;
+            try { sink.Focus(); } catch { }
+            try { Native.HideCaret(sink.Handle); } catch { }
+            caretOn = true;
+            if (caretTimer != null) caretTimer.Start();
+        }
+
+        void HideSink()
+        {
+            if (sink != null) sink.Visible = false;
+            if (caretTimer != null) caretTimer.Stop();
+        }
+
+        public void BlurInput()
+        {
+            searchFocused = false;
+            HideSink();
+        }
+
+        public void Repaint()
+        {
+            if (IsDisposed) return;
+            try
+            {
+            RenderCore();
+            ApplyHitRegion();
+            }
+            catch (Exception ex) { AppData.Log("绘格失败 " + Cfg.Name + "：" + ex); }
+        }
+
+        // 分层窗透明主体默认会被命中测试穿透到下层；这里用整格矩形区域做与透明度无关的硬命中掩码，
+        // 保证拖放/点击在整格范围内都落到本格。
+        void ApplyHitRegion()
+        {
+            if (IsDisposed || !IsHandleCreated || Width <= 0 || Height <= 0) return;
+            IntPtr r = Native.CreateRectRgn(0, 0, Width, Height);
+            if (r == IntPtr.Zero) return;
+            Native.SetWindowRgn(Handle, r, true);
+            if (hitRgn != IntPtr.Zero) Native.DeleteObject(hitRgn);
+            hitRgn = r;
+        }
+
+        void RenderCore()
+        {
+            int w = Width, h = Height;
+            if (w <= 0 || h <= 0) return;
+            ReleaseResources();
+
+            IntPtr screenDC = GetDC(IntPtr.Zero);
+            BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
+            bi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+            bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32; bi.biCompression = 0;
+            IntPtr ppv;
+            hDib = CreateDIBSection(screenDC, ref bi, 0, out ppv, IntPtr.Zero, 0);
+            dibBits = ppv;
+            dibBmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, ppv);
+            using (Graphics g = Graphics.FromImage(dibBmp))
+            {
+                g.Clear(Color.FromArgb(0, 0, 0, 0));
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                DrawGrid(g);
+            }
+
+            memDC = CreateCompatibleDC(screenDC);
+            IntPtr old = SelectObject(memDC, hDib);
+            Point dst = new Point(Left, Top), src = Point.Empty;
+            Size sz = new Size(w, h);
+            BLENDFUNCTION bf = new BLENDFUNCTION();
+            bf.BlendOp = 0; bf.BlendFlags = 0; bf.SourceConstantAlpha = 255; bf.AlphaFormat = 1;
+            bool ulw = UpdateLayeredWindow(Handle, screenDC, ref dst, ref sz, memDC, ref src, 0, ref bf, ULW_ALPHA);
+            if (!ulw) AppData.Log("ULW失败 err=" + Marshal.GetLastWin32Error());
+            SelectObject(memDC, old);
+            DeleteDC(memDC); memDC = IntPtr.Zero;
+            ReleaseDC(IntPtr.Zero, screenDC);
+        }
+
+        void ReleaseResources()
+        {
+            if (dibBmp != null) { dibBmp.Dispose(); dibBmp = null; }
+            if (memDC != IntPtr.Zero) { DeleteDC(memDC); memDC = IntPtr.Zero; }
+            if (hDib != IntPtr.Zero) { DeleteObject(hDib); hDib = IntPtr.Zero; }
+        }
+
+        GraphicsPath RoundRect(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = radius * 2;
+            if (d <= 0 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        Bitmap BgImage()
+        {
+            if (!string.IsNullOrEmpty(Cfg.BgImage))
+            {
+                string path = Path.Combine(AppData.GridDir(Cfg), Cfg.BgImage);
+                if (!File.Exists(path)) return null;
+                if (bgCache != null && bgCachePath == path) return bgCache;
+                if (bgCache != null) { bgCache.Dispose(); bgCache = null; }
+                bgCachePath = path;
+                try { bgCache = new Bitmap(path); } catch { bgCache = null; }
+                return bgCache;
+            }
+            if (!string.IsNullOrEmpty(Cfg.BgKey))
+                return Skin.BuiltinScenePreview(Cfg.BgKey);
+            return null;
+        }
+
+        // 收起到右侧的小图标按钮
+        void DrawRail(Graphics g)
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            // 贴右缘的细条：左侧圆角、右侧平齐，深色半透明 + 亮边
+            int rad = Math.Min(Dpi.S(6), Width / 2);
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                p.AddArc(0, 0, rad * 2, rad * 2, 270, 90);
+                p.AddLine(rad, 0, Width, 0);
+                p.AddLine(Width, 0, Width, Height);
+                p.AddLine(Width, Height, rad, Height);
+                p.AddArc(0, Height - rad * 2, rad * 2, rad * 2, 180, 90);
+                p.CloseFigure();
+                using (Brush b = new SolidBrush(Color.FromArgb(216, 44, 50, 64)))
+                    g.FillPath(b, p);
+                using (Pen pen = new Pen(Color.FromArgb(130, 255, 255, 255), Math.Max(1, Dpi.S(1))))
+                    g.DrawPath(pen, p);
+            }
+            // 放大镜图标（居中，避开右缘）
+            int cx = Width / 2 - Dpi.S(1), cy = Height / 2, rr = Math.Max(Dpi.S(3), Dpi.S(4));
+            using (Pen mp = new Pen(Color.FromArgb(240, 250, 250, 250), Math.Max(1.5f, (float)Dpi.S(2))))
+            {
+                g.DrawEllipse(mp, cx - rr, cy - rr, rr * 2, rr * 2);
+                g.DrawLine(mp, cx + rr - Dpi.S(1), cy + rr - Dpi.S(1), cx + rr + Dpi.S(2), cy + rr + Dpi.S(2));
+            }
+        }
+
+void DrawSearchBox(Graphics g)
+        {
+            Rectangle sb = SearchBoxRect;
+            bool dock = DockMode;
+            if (dock)
+            {
+                // 深色半透明搜索框：嵌在内容卡顶部，跟整体烟熏玻璃同一套色系
+                GlassDock.LiquidCard(g, sb, Dpi.S(10), Skin.BaseColor("auto"), searchFocused, 1f);
+            }
+            else
+            {
+                using (GraphicsPath bp = RoundRect(sb, Dpi.S(8)))
+                {
+                    using (Brush bg = new SolidBrush(Color.FromArgb(232, Theme.FieldBg)))
+                        g.FillPath(bg, bp);
+                    Color border = searchFocused ? Theme.Text : Theme.Hint;
+                    using (Pen bd = new Pen(Color.FromArgb(180, border), Dpi.S(1)))
+                        g.DrawPath(bd, bp);
+                }
+            }
+            Color hintCol = dock ? GlassDock.Sub : Theme.Hint;
+            Color textCol = dock ? GlassDock.Text : Theme.Accent;
+            Color iconCol = dock ? Color.FromArgb(220, 214, 226, 244) : Theme.Hint;
+            Color caretCol = dock ? Color.FromArgb(233, 198, 125) : Theme.Accent;
+            int cx = sb.X + Dpi.S(16), cy = sb.Y + sb.Height / 2;
+            int ir = Dpi.S(6);
+            using (Pen mp = new Pen(iconCol, Dpi.S(2)))
+            {
+                g.DrawEllipse(mp, cx - ir, cy - ir, ir * 2, ir * 2);
+                g.DrawLine(mp, cx + ir, cy + ir, cx + ir + Dpi.S(5), cy + ir + Dpi.S(5));
+            }
+            RectangleF tr = new RectangleF(sb.X + Dpi.S(30), sb.Y, sb.Width - Dpi.S(36), sb.Height);
+            bool has = searchText.Length > 0;
+            bool showHint = !has && !searchFocused;
+            if (has || showHint)
+            {
+                Color col = has ? textCol : hintCol;
+                using (Font fn = new Font("Microsoft YaHei", 9.5f))
+                using (Brush b = new SolidBrush(col))
+                {
+                    StringFormat sf = new StringFormat();
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString(has ? searchText : I18n.T("searchPlaceholder"), fn, b, tr, sf);
+                }
+            }
+            // 自绘橙色闪烁光标（ULW 内嵌输入框的系统光标不稳定，改为自绘）
+            if (searchFocused && caretOn)
+            {
+                using (Font fnc = new Font("Microsoft YaHei", 9.5f))
+                {
+                    float tw = has ? g.MeasureString(searchText, fnc).Width : 0;
+                    int caretX = (int)(tr.X + tw);
+                    int caretY = sb.Y + Dpi.S(6);
+                    int caretH = sb.Height - Dpi.S(12);
+                    using (Pen cp = new Pen(caretCol, Dpi.S(2)))
+                        g.DrawLine(cp, caretX, caretY, caretX, caretY + caretH);
+                }
+            }
+        }
+
+        void DrawGrid(Graphics g)
+        {
+            if (IsFileGrid && railHidden && !DockMode) { DrawRail(g); return; }
+
+            // 按该格覆盖的壁纸亮度决定是否智能反色；每格背景图已移除，仅按全局皮肤判断
+            Rectangle screen = new Rectangle(Left, Top, Width, Height);
+            bool noImage = AppData.Skin == "none";
+            bool dock = DockMode;
+            glassAutoDark = !dock && AppData.Glass && AppData.GlassAutoText && noImage && Frost.Luma(screen) > 0.60;
+
+            // 玻璃材质 hover 浮起：整格内容上移 2px，命中区仍是整格矩形，不影响拖放
+            if (AppData.Glass && hovered && !dock) g.TranslateTransform(0, -Dpi.S(2));
+
+            // 透明度滑条只调描边/文字浓淡；中间始终全透明
+            float k = 0.55f + 0.45f * (AppData.Transparency / 100f);
+            int pad = Dpi.S(4);
+            Rectangle r = new Rectangle(pad, pad, Width - pad * 2, Height - pad * 2);
+
+            // 玻璃材质用独立圆角（默认 20px，比方向预览的 30px 收小）；经典材质沿用可调圆角
+            int radius = Dpi.S(AppData.Glass ? AppData.GlassRadius : AppData.CardRadius);
+            if (dock)
+            {
+                // 方案 B：方格页签和功能面板共用同一块深色烟熏玻璃 + 同一套版式（页签行 → 内容卡 → 状态行）
+                GlassDock.PaintGlass(g, new Rectangle(0, 0, Width, Height), screen, hovered);
+                GlassDock.DrawTabs(g, Width);
+                GlassDock.LiquidCard(g, DockBodyRect, GlassDock.CardRadius, Skin.BaseColor("auto"), false, 0.62f);
+            }
+            else
+            {
+                using (GraphicsPath gp = RoundRect(r, radius))
+                {
+                    if (AppData.Glass) { Skin.GlassShadow(g, r, hovered); if (noImage) Skin.GlassGlow(g, r, hovered); }
+                    // 主体铺底 + 皮肤花纹（分层窗 alpha=0 像素会被命中测试穿透，须保留极小不透明度）
+                    Color accent = Skin.BaseColor("auto");
+                    Skin.Paint(g, gp, r, accent, null, Cfg.BgFill, hovered, screen);
+                    // P1-6 卡片阴影开关：玻璃材质已有自己的外阴影，避免重复描边
+                    if (AppData.CardShadow && !AppData.Glass)
+                        using (Pen shadow = new Pen(Color.FromArgb((int)(36 * k), 0, 0, 0), Dpi.S(4)))
+                            g.DrawPath(shadow, gp);
+                    // 统一为液态玻璃边缘：一圈淡彩内衬 + 一圈白色亮边；不再使用边框线型/粗细/颜色
+                    float gm = Skin.GlassStrength();
+                    Color gtint = Skin.BaseColor("auto");
+                    using (Pen tp = new Pen(Color.FromArgb((int)(56 * gm), gtint), Math.Max(1, Dpi.S(1))))
+                        g.DrawPath(tp, gp);
+                    using (Pen rim = new Pen(Color.FromArgb((int)((hovered ? 158 : 108) * gm), 240, 248, 255), Math.Max(1, Dpi.S(1))))
+                        g.DrawPath(rim, gp);
+                }
+            }
+
+            if (!dock)
+            {
+                // 标题：默认隐藏，悬停或开启「始终显示标题」时显示；颜色取中性（不再用标题色配置）
+                bool showTitle = hovered || AppData.GridTitleAlways;
+                if (showTitle)
+                {
+                    int ta = AppData.GridTitleAlways ? 235 : 245;
+                    using (Font f = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold))
+                    using (StringFormat sf = new StringFormat())
+                    {
+                        sf.LineAlignment = StringAlignment.Center;
+                        sf.Alignment = StringAlignment.Center;
+                        sf.Trimming = StringTrimming.EllipsisCharacter;
+                        sf.FormatFlags = StringFormatFlags.NoWrap;
+                        RectangleF tr = new RectangleF(0, 0, Width, HeaderH);
+                        string ttl = viewFilter.Length > 0 ? Cfg.Name + "  [" + I18n.T("gridFilterTag") + viewFilter + "]" : Cfg.Name;
+                        Color tShadow = glassAutoDark ? Color.FromArgb(110, 255, 255, 255)
+                            : (Theme.Light ? Color.FromArgb(30, 0, 0, 0) : Color.FromArgb(110, 0, 0, 0));
+                        Color tCol = glassAutoDark ? Color.FromArgb(ta, 26, 32, 44) : Color.FromArgb(ta, 250, 248, 244);
+                        using (Brush sh = new SolidBrush(tShadow))
+                            g.DrawString(ttl, f, sh, new RectangleF(tr.X, tr.Y + Dpi.S(1), tr.Width, tr.Height), sf);
+                        using (Brush b = new SolidBrush(tCol))
+                            g.DrawString(ttl, f, b, tr, sf);
+                    }
+                }
+
+                if (AppData.Glass && !Cfg.Collapsed && entries.Count > 0) DrawCountBadge(g);
+
+                if (hovered || Cfg.Collapsed)
+                {
+                    using (Brush b = new SolidBrush(Color.FromArgb(150, 178, 188, 204)))
+                    {
+                        using (Font f2 = new Font("Microsoft YaHei", 9f, FontStyle.Bold))
+                        using (StringFormat c = new StringFormat())
+                        {
+                            c.Alignment = StringAlignment.Center; c.LineAlignment = StringAlignment.Center;
+                            g.DrawString(Cfg.Collapsed ? "▢" : "—", f2, b, CollapseRect, c);
+                        }
+                        if (!Cfg.Collapsed)
+                        {
+                            using (Font f3 = new Font("Microsoft YaHei", 10f, FontStyle.Bold))
+                            using (StringFormat c2 = new StringFormat())
+                            {
+                                c2.Alignment = StringAlignment.Center; c2.LineAlignment = StringAlignment.Center;
+                                g.DrawString("⋯", f3, b, MenuRect, c2);
+                            }
+                        }
+                    }
+                }
+
+                // 右下角缩放抓手：仅在悬停右下角或缩放中显示并加粗；弧线内缩与圆角同心，不超出边框轮廓
+                if (hovered || resizing)
+                {
+                    int rr = Dpi.S(14);
+                    int gripW = Math.Max(1, Math.Max(1, Dpi.S(AppData.BorderWidth)) + Dpi.S(2));
+                    int half = gripW / 2;
+                    int ir = Math.Max(Dpi.S(4), rr - half);
+                    int cx = r.Right - rr, cy = r.Bottom - rr;
+                    Rectangle cr = new Rectangle(cx - ir, cy - ir, ir * 2, ir * 2);
+                    using (Pen gp = new Pen(Skin.BorderColor(220), gripW))
+                        g.DrawArc(gp, cr, 0, 90);
+                }
+
+                if (Cfg.Collapsed) return;
+            }
+
+            if (IsFileGrid) DrawSearchBox(g);
+
+            // 统一内容区：经典 = 四周 4px 内边距；玻璃坞 = 内容卡内缩后的 ContentBox
+            Rectangle cb = ContentBox;
+            int bodyX = cb.X, bodyY = cb.Y, bodyW = cb.Width, bodyH = cb.Height;
+            Rectangle clip = new Rectangle(bodyX, bodyY, bodyW, bodyH);
+            Color nmShadow = dock ? Color.FromArgb(170, 0, 0, 0) : (glassAutoDark ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(165, 0, 0, 0));
+            Color nmColor = dock ? GlassDock.Text : (glassAutoDark ? Color.FromArgb(240, 26, 32, 44) : Theme.GridText);
+
+            if (IsFileGrid && !FileIconMode)
+            {
+                DrawList(g, clip);
+            }
+            else
+            {
+                int cols = LayoutCols();
+                int tileW = bodyW / cols;
+                int iconSize = IconSize;
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    Entry e = entries[i];
+                    if (!clip.IntersectsWith(e.Rect)) continue;
+
+                    if (i == hoverIndex || i == selected)
+                    {
+                        // 高亮贴住图标+文字：左右内缩更多，上下略收；超出格子正文区的部分裁掉
+                        int insetX = Dpi.S(8), insetY = Dpi.S(4);
+                        Rectangle hrect = Rectangle.Intersect(
+                            new Rectangle(e.Rect.X + insetX, e.Rect.Y + insetY, e.Rect.Width - insetX * 2, e.Rect.Height - insetY * 2),
+                            clip);
+                        if (hrect.Width > 0 && hrect.Height > 0)
+                        {
+                            int alpha = i == selected ? 30 : 16;
+                            using (GraphicsPath hp = RoundRect(hrect, Dpi.S(10)))
+                            using (Brush hb = new SolidBrush(Color.FromArgb(alpha, 120, 160, 220)))
+                                g.FillPath(hb, hp);
+                        }
+                    }
+
+                    int ix = e.Rect.X + (e.Rect.Width - iconSize) / 2;
+                    int iy = e.Rect.Y + Dpi.S(IconTopPad);
+                    if (e.Icon != null) g.DrawImage(e.Icon, ix, iy, iconSize, iconSize);
+                    DrawTileMark(g, e, ix, iy, iconSize);
+
+                    using (StringFormat sf = new StringFormat())
+                    {
+                        sf.Alignment = StringAlignment.Center;
+                        sf.LineAlignment = StringAlignment.Near;
+                        sf.Trimming = StringTrimming.EllipsisCharacter;
+                        sf.FormatFlags = StringFormatFlags.LineLimit;
+                        RectangleF lr = new RectangleF(e.Rect.X + Dpi.S(2), iy + iconSize + Dpi.S(4), e.Rect.Width - Dpi.S(4), Dpi.S(36));
+                        using (Font fn = new Font("Microsoft YaHei", 9f))
+                        {
+                            using (Brush sh = new SolidBrush(nmShadow))
+                                g.DrawString(e.Name, fn, sh, new RectangleF(lr.X, lr.Y + Dpi.S(1), lr.Width, lr.Height), sf);
+                            using (Brush b = new SolidBrush(nmColor))
+                                g.DrawString(e.Name, fn, b, lr, sf);
+                        }
+                    }
+                }
+            }
+
+            // 细滚动条（普通格内容确实溢出时绘制；文件格超出条目隐藏，不出滑条）
+            int mBodyH, mNeedH, mThumb, mThumbY;
+            ScrollMetrics(out mBodyH, out mNeedH, out mThumb, out mThumbY);
+            int tol = Dpi.S(8);   // 取整/圆角造成的一两像素余量不算溢出，避免右侧滑条尾巴
+            if (!IsFileGrid && mNeedH > mBodyH + tol)
+            {
+                int wBar = Dpi.S(5);
+                Rectangle br = ScrollBarRect();
+                int x = br.X, barTop = br.Y, barH = br.Height;
+                Region oldClip = g.Clip;
+                Rectangle clipR = dock ? DockBodyRect : new Rectangle(bodyX, bodyY, bodyW, bodyH);
+                using (Region barClip = new Region(clipR))
+                    g.Clip = barClip;
+                using (GraphicsPath tp = RoundRect(new Rectangle(x, barTop, wBar, barH), Math.Max(1, wBar / 2)))
+                using (Brush tb = new SolidBrush(Color.FromArgb(36, 255, 255, 255)))
+                    g.FillPath(tb, tp);
+                int thumbTop = mThumbY;
+                int thumbBot = thumbTop + mThumb;
+                if (thumbTop < barTop) thumbTop = barTop;
+                if (thumbBot > barTop + barH) { thumbBot = barTop + barH; thumbTop = Math.Max(barTop, thumbBot - mThumb); }
+                Color thumbCol = (Theme.Light && !dock) ? Color.FromArgb(150, 90, 100, 120) : Color.FromArgb(150, 210, 220, 235);
+                using (GraphicsPath gp = RoundRect(new Rectangle(x, thumbTop, wBar, mThumb), Math.Max(1, wBar / 2)))
+                using (Brush b = new SolidBrush(thumbCol))
+                    g.FillPath(b, gp);
+                g.Clip = oldClip;
+            }
+
+            if (dock)
+            {
+                // 底部状态行 + hover 全名提示（与面板页签同一条状态行）
+                GlassDock.DrawFooter(g, Width, Height);
+                GlassDock.DrawHoverTip(g, Width, Height);
+            }
+        }
+
+        // 标题栏左侧的格内数量胶囊：一颗品牌色状态点 + 数字，信息密度参考 Arke / Atrium 的玻璃小组件
+        void DrawCountBadge(Graphics g)
+        {
+            string t = entries.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            int h = Dpi.S(18);
+            using (Font fb = new Font("Microsoft YaHei", 8f, FontStyle.Bold))
+            {
+                int tw = TextRenderer.MeasureText(t, fb, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width;
+                int w = Math.Max(Dpi.S(30), tw + Dpi.S(20));
+                Rectangle br = new Rectangle(Dpi.S(10), (HeaderH - h) / 2, w, h);
+                using (GraphicsPath p = RoundRect(br, h / 2))
+                using (Brush b = new SolidBrush(glassAutoDark ? Color.FromArgb(48, 255, 255, 255) : Color.FromArgb(48, 16, 24, 36)))
+                    g.FillPath(b, p);
+                using (Brush dot = new SolidBrush(Theme.Accent))
+                    g.FillEllipse(dot, new Rectangle(br.X + Dpi.S(5), br.Y + h / 2 - Dpi.S(2), Dpi.S(4), Dpi.S(4)));
+                TextRenderer.DrawText(g, t, fb, new Rectangle(br.X + Dpi.S(12), br.Y, w - Dpi.S(14), h),
+                    glassAutoDark ? Color.FromArgb(230, 26, 32, 44) : Theme.GridText,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
+            }
+        }
+
+        // 文件搜索格：单列列表（小图标 + 文件名，整行高亮）
+        void DrawList(Graphics g, Rectangle clip)
+        {
+            int rowH = ListRowH;
+            int icon = Dpi.S(16);
+            int padX = Dpi.S(8);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                Entry e = entries[i];
+                if (!clip.IntersectsWith(e.Rect)) continue;
+
+                if (i == hoverIndex || i == selected)
+                {
+                    int alpha = i == selected ? 30 : 16;
+                    using (GraphicsPath hp = RoundRect(e.Rect, Dpi.S(6)))
+                    using (Brush hb = new SolidBrush(Color.FromArgb(alpha, 120, 160, 220)))
+                        g.FillPath(hb, hp);
+                }
+
+                int iy = e.Rect.Y + (rowH - icon) / 2;
+                int ix = e.Rect.X + padX;
+                if (e.Icon != null) g.DrawImage(e.Icon, ix, iy, icon, icon);
+                DrawTileMark(g, e, ix, iy, icon);
+
+                RectangleF lr = new RectangleF(ix + icon + Dpi.S(8), e.Rect.Y,
+                    e.Rect.Width - ix - icon - Dpi.S(12), rowH);
+                using (Font fn = new Font("Microsoft YaHei", 9f))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    sf.FormatFlags = StringFormatFlags.NoWrap;
+                    bool dockList = DockMode;
+                    Color lShadow = dockList ? Color.FromArgb(170, 0, 0, 0) : (glassAutoDark ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(165, 0, 0, 0));
+                    Color lColor = dockList ? GlassDock.Text : (glassAutoDark ? Color.FromArgb(240, 26, 32, 44) : Theme.GridText);
+                    using (Brush sh = new SolidBrush(lShadow))
+                        g.DrawString(e.Name, fn, sh, new RectangleF(lr.X, lr.Y + Dpi.S(1), lr.Width, lr.Height), sf);
+                    using (Brush b = new SolidBrush(lColor))
+                        g.DrawString(e.Name, fn, b, lr, sf);
+                }
+            }
+        }
+
+        // ---------------- 命中测试 ----------------
+        Entry TileAt(Point pt)
+        {
+            for (int i = 0; i < entries.Count; i++)
+                if (entries[i].Rect.Contains(pt)) return entries[i];
+            return null;
+        }
+
+        Point ToLocal(Point p) { return new Point(p.X - Left, p.Y - Top); }
+
+        // ---------------- 鼠标 / 消息 ----------------
+        [StructLayout(LayoutKind.Sequential)]
+        struct TRACKMOUSEEVENT { public int cbSize; public int dwFlags; public IntPtr hwndTrack; public int dwHoverTime; }
+        [DllImport("user32.dll")] static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT lpEventTrack);
+
+        protected override void WndProc(ref Message m)
+        {
+            switch (m.Msg)
+            {
+                case 0x0112:
+                    if ((m.WParam.ToInt32() & 0xFFF0) == 0xF020) return;   // 拒绝「显示桌面」最小化
+                    break;
+                case 0x001A:
+                    Frost.Reset();
+                    Repaint();
+                    break;
+                case 0x0046:
+                    {
+                        WINDOWPOS wp = (WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(WINDOWPOS));
+                        IntPtr host = Native.DesktopHost();
+                        wp.hwndInsertAfter = Native.WinAbove(host);
+                        wp.flags &= ~0x0004u;
+                        Marshal.StructureToPtr(wp, m.LParam, false);
+                    }
+                    break;
+                case 0x0084:   // WM_NCHITTEST：分层窗透明体默认会穿透到桌面图标，这里强制把格子矩形收为本窗命中
+                    {
+                        Point sp = Cursor.Position;
+                        if (sp.X >= Left && sp.X <= Right && sp.Y >= Top && sp.Y <= Bottom)
+                            m.Result = (IntPtr)1; // HTCLIENT
+                        else
+                            m.Result = (IntPtr)(-1); // HTTRANSPARENT
+                        if (!nchLogged) { nchLogged = true; AppData.Log("NCHITTEST 命中本窗 " + Cfg.Name); }
+                        return;
+                    }
+                case 0x0233:
+                    {
+                        HandleDrop(m.WParam);
+                        return;
+                    }
+            }
+            base.WndProc(ref m);
+
+            switch (m.Msg)
+            {
+                case 0x0200: OnMouseMove(ToLocal(Cursor.Position)); break;
+                case 0x0201: OnLDown(ToLocal(Cursor.Position)); break;
+                case 0x0202: OnLUp(ToLocal(Cursor.Position)); break;
+                case 0x0203: OnLDbl(ToLocal(Cursor.Position)); break;
+                case 0x0205: OnRUp(ToLocal(Cursor.Position)); break;
+                case 0x0100: OnKeyDown((int)m.WParam.ToInt32()); break;
+                case 0x0102: OnChar((char)m.WParam.ToInt32()); break;
+                case 0x0286: OnChar((char)m.WParam.ToInt32()); break;   // WM_IME_CHAR：输入法上屏的中文
+                case 0x010F: m.Result = IntPtr.Zero; break;            // WM_IME_COMPOSITION：组合期由输入法处理
+                case 0x02A3:   // WM_MOUSELEAVE：光标离开窗体时清掉 hover 态（避免页签全名提示/高亮残留）
+                    if (DockMode && (GlassDock.HoverTab != -1 || hoverIndex != -1 || hovered))
+                    {
+                        GlassDock.HoverTab = -1; hoverIndex = -1; hovered = false;
+                        Repaint();
+                    }
+                    break;
+            }
+        }
+
+        void OnKeyDown(int vk)
+        {
+            if (!searchFocused)
+            {
+                if (vk == 0x20 && selected >= 0 && selected < entries.Count) { OpenPreview(entries[selected]); return; }
+                if (vk == 0x5A && (Control.ModifierKeys & Keys.Control) != 0)
+                {
+                    if (TrayApp.Current != null) TrayApp.Current.UndoLast();
+                    return;
+                }
+                return;
+            }
+            if (vk == 0x1B) { searchText = ""; searchFocused = false; RefreshTiles(); Repaint(); }
+            else if (vk == 0x08) { if (searchText.Length > 0) { searchText = searchText.Substring(0, searchText.Length - 1); RefreshTiles(); Repaint(); } }
+        }
+
+        void OnChar(char ch)
+        {
+            if (!searchFocused) return;
+            if (ch >= 32) { searchText += ch; RefreshTiles(); Repaint(); }
+        }
+
+        // 把格子约束在主屏幕工作区内：顶部不超出屏幕上沿，左右/底部也保留可见
+        void ClampLocation()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int x = Location.X, y = Location.Y;
+            if (x < wa.Left) x = wa.Left;
+            if (x > wa.Right - Width) x = wa.Right - Width;
+            if (y < wa.Top) y = wa.Top;
+            if (y > wa.Bottom - Height) y = wa.Bottom - Height;
+            Location = new Point(x, y);
+        }
+
+        void OnMouseMove(Point pt)
+        {
+            if (IsHandleCreated)
+            {
+                TRACKMOUSEEVENT tme = new TRACKMOUSEEVENT();
+                tme.cbSize = Marshal.SizeOf(typeof(TRACKMOUSEEVENT));
+                tme.dwFlags = 2;   // TME_LEAVE
+                tme.hwndTrack = Handle;
+                TrackMouseEvent(ref tme);
+            }
+            if (resizing)
+            {
+                Point p = Cursor.Position;
+                int cw = Math.Max(Dpi.S(160), origSize.Width + p.X - rsStart.X);
+                int ch = Math.Max(Dpi.S(160), origSize.Height + p.Y - rsStart.Y);
+                // 高度不得小于按候选宽度容纳现有图标所需的面积，防止缩出滚动条尾巴
+                ch = Math.Max(ch, RequiredHeight(cw));
+                Size = new Size(cw, ch);
+                ClampLocation();
+                ClampScroll();
+                Relayout();
+                Repaint();
+                return;
+            }
+            if (dragging)
+            {
+                Point p = Cursor.Position;
+                Location = new Point(winStart.X + (p.X - dragStart.X), winStart.Y + (p.Y - dragStart.Y));
+                ClampLocation();
+                Repaint();
+                return;
+            }
+            if (scrollDrag)
+            {
+                int bodyH, needH, thumb, thumbY;
+                ScrollMetrics(out bodyH, out needH, out thumb, out thumbY);
+                int range = bodyH - thumb;
+                if (range > 0)
+                {
+                    int dy = Cursor.Position.Y - scrollDragCursorY;
+                    int total = needH - bodyH;
+                    int newTop = scrollDragStartTop + (int)(dy * total / range);
+                    if (newTop < 0) newTop = 0;
+                    if (newTop > total) newTop = total;
+                    scrollTop = newTop;
+                    Relayout();
+                    Repaint();
+                }
+                return;
+            }
+
+            if (downEntry != null && !itemDragStarted)
+            {
+                Size ds = SystemInformation.DragSize;
+                Point cp = Cursor.Position;
+                if (Math.Abs(cp.X - downPoint.X) > ds.Width || Math.Abs(cp.Y - downPoint.Y) > ds.Height)
+                {
+                    itemDragStarted = true;
+                    StartItemDrag();
+                    return;
+                }
+            }
+
+            Entry e = TileAt(pt);
+            int hi = e == null ? -1 : entries.IndexOf(e);
+            bool inside = Bounds.Contains(Cursor.Position);
+            if (DockMode)
+            {
+                // 玻璃坞：页签带 hover 出全名提示；光标不再出现 SizeAll/缩放箭头（坞里不能拖/缩）
+                int th = inside ? GlassDock.TabHit(pt) : -1;
+                bool tabChanged = th != GlassDock.HoverTab;
+                if (tabChanged) GlassDock.HoverTab = th;
+                bool hoverChanged = (hi != hoverIndex || inside != hovered);
+                if (hoverChanged) { hoverIndex = hi; hovered = inside; }
+                if (tabChanged || hoverChanged) Repaint();
+                if (IsFileGrid && SearchBoxRect.Contains(pt)) Cursor = Cursors.IBeam;
+                else if (th >= 0 || GlassDock.TabArrowHit(pt) != 0) Cursor = Cursors.Hand;
+                else Cursor = Cursors.Default;
+                return;
+            }
+            if (hi != hoverIndex || inside != hovered)
+            {
+                hoverIndex = hi; hovered = inside;
+                Repaint();
+            }
+            if (IsFileGrid && SearchBoxRect.Contains(pt)) Cursor = Cursors.IBeam;
+            else if (InGrip(pt)) Cursor = Cursors.SizeNWSE;
+            else if (HeaderRect.Contains(pt)) Cursor = Cursors.SizeAll;
+            else Cursor = Cursors.Default;
+        }
+
+        void OnLDown(Point pt)
+        {
+            if (DockMode)
+            {
+                // 玻璃坞：页签带 = 切页签 / 溢出箭头；其余区域（条目、文件格搜索框、滑条）继续走下面的常规交互
+                int arr = GlassDock.TabArrowHit(pt);
+                if (arr != 0) { GlassDock.ScrollTabs(arr); return; }
+                int ti = GlassDock.TabHit(pt);
+                if (ti >= 0) { GlassDock.Activate(ti); return; }
+                if (pt.Y < GlassDock.TabTop + GlassDock.TabH) return;   // 页签带空白处：不拖动、不弹菜单
+            }
+            if (IsFileGrid && railHidden && !DockMode)
+            {
+                ToggleRail();
+                try { Activate(); Focus(); } catch { }
+                return;
+            }
+            // 重叠时点到哪格，就把哪格顶到最前，保证能拖动/选中最上层那格
+            if (TrayApp.Current != null) TrayApp.Current.RaiseToFront(this);
+            if (IsFileGrid)
+            {
+                if (SearchBoxRect.Contains(pt))
+                {
+                    // 内嵌文件格只在本格范围内就地过滤自己收集的文件，不跳转独立搜索窗
+                    ActivateSearch();
+                    return;
+                }
+                if (searchFocused) { searchFocused = false; HideSink(); Repaint(); }
+                int sBodyH, sNeedH, sThumb, sThumbY;
+                ScrollMetrics(out sBodyH, out sNeedH, out sThumb, out sThumbY);
+                if (sNeedH > sBodyH && ScrollBarRect().Contains(pt))
+                {
+                    if (ScrollThumbContains(pt))
+                    {
+                        scrollDrag = true;
+                        scrollDragCursorY = Cursor.Position.Y;
+                        scrollDragStartTop = scrollTop;
+                        Capture = true;
+                    }
+                    else
+                    {
+                        int thumbMid = sThumbY + sThumb / 2;
+                        ScrollBy(pt.Y < thumbMid ? -sBodyH : sBodyH);
+                    }
+                    return;
+                }
+            }
+            if (InGrip(pt) && !Cfg.Locked)
+            {
+                resizing = true;
+                rsStart = Cursor.Position;
+                origSize = Size;
+                Capture = true;
+                return;
+            }
+            if (!DockMode && HeaderRect.Contains(pt))
+            {
+                if (MenuRect.Contains(pt)) { ShowMenu(); return; }
+                if (CollapseRect.Contains(pt)) { if (IsFileGrid) ToggleRail(); else ToggleCollapse(); return; }
+                if (!Cfg.Locked)
+                {
+                    dragging = true;
+                    dragStart = Cursor.Position;
+                    winStart = Location;
+                    Capture = true;
+                }
+                return;
+            }
+            Entry e = TileAt(pt);
+            downEntry = e;
+            dragEntry = e;
+            downPoint = Cursor.Position;
+            itemDragStarted = false;
+            if (e != null)
+            {
+                int idx = entries.IndexOf(e);
+                selected = idx;
+                Capture = true;
+                try { Focus(); } catch { }
+                Repaint();
+            }
+        }
+
+        void OnLUp(Point pt)
+        {
+            if (scrollDrag) scrollDrag = false;
+            downEntry = null;
+            dragEntry = null;
+            itemDragStarted = false;
+            Capture = false;
+            if (dragging)
+            {
+                dragging = false;
+                // 参考 Atrium Desktop 小组件磁吸 30px 网格：仅在松开时吸附，不改变拖动过程
+                if (AppData.Glass && AppData.GlassSnap)
+                {
+                    int step = Dpi.S(30);
+                    Location = new Point((int)Math.Round(Left / (double)step) * step,
+                                         (int)Math.Round(Top / (double)step) * step);
+                    ClampLocation();
+                }
+                Cfg.X = Dpi.U(Left); Cfg.Y = Dpi.U(Top);
+                AppData.Save();
+                DesktopIconAlign.Schedule();
+            }
+            if (resizing)
+            {
+                resizing = false;
+                Cfg.W = Dpi.U(Width); Cfg.H = Dpi.U(Height);
+                AppData.Save();
+                DesktopIconAlign.Schedule();
+            }
+        }
+
+        void OnLDbl(Point pt)
+        {
+            if (DockMode)
+            {
+                // 玻璃坞里页签带没有「标题栏」概念：双击页签空白不再触发重命名；条目双击照常打开
+                if (pt.Y < GlassDock.TabTop + GlassDock.TabH) return;
+            }
+            else if (HeaderRect.Contains(pt)) { ShowRename(); return; }
+            Entry e = TileAt(pt);
+            if (e != null) OpenEntry(e);
+        }
+
+        void OnRUp(Point pt)
+        {
+            Entry e = TileAt(pt);
+            if (e != null) { ShowTileMenu(e); return; }
+            if (DockMode)
+            {
+                // 页签右键 = 编辑菜单（仅普通方格页签；常驻格与面板页签不弹）
+                int ti = GlassDock.TabHit(pt);
+                if (ti >= 0) GlassDock.ShowTabMenu(ti);
+                return;
+            }
+            if (HeaderRect.Contains(pt)) ShowMenu();
+        }
+
+        void OpenEntry(Entry e)
+        {
+            try { Process.Start(e.Path); }
+            catch (Exception ex) { MsgBox.Show(I18n.T("cannotOpen") + ex.Message); }
+        }
+
+        void OpenPreview(Entry e)
+        {
+            if (e == null) return;
+            List<string> paths = new List<string>();
+            int at = -1;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                paths.Add(entries[i].Path);
+                if (entries[i] == e) at = i;
+            }
+            if (at < 0) { paths.Clear(); paths.Add(e.Path); at = 0; }
+            PreviewForm.Show(e.Path, paths, at);
+        }
+
+        // 从格子里把图标拖出去：拖到桌面、资源管理器或其他格子
+        void StartItemDrag()
+        {
+            if (downEntry == null) return;
+            try
+            {
+                // 文件夹格里的目录是桌面顶层目录的镜像（默认带隐藏属性）；拖出时先取消隐藏，
+                // 拖到桌面后图标就能正常显示出来（拖回本格或拖入其它格会重新归位）。
+                if (IsFolderGrid && Directory.Exists(downEntry.Path))
+                {
+                    try { AppData.UnhideDesktopFolder(downEntry.Path); } catch { }
+                }
+                System.Collections.Specialized.StringCollection files = new System.Collections.Specialized.StringCollection();
+                files.Add(downEntry.Path);
+                DataObject data = new DataObject();
+                data.SetFileDropList(files);
+                DoDragDrop(data, DragDropEffects.Move | DragDropEffects.Copy);
+                dragEntry = null;
+                RefreshTiles();
+                Repaint();
+            }
+            catch (Exception ex) { AppData.Log("拖拽失败：" + ex.Message); }
+        }
+
+        // ---------------- 拖入 ----------------
+        void HandleDrop(IntPtr hDrop)
+        {
+            try
+            {
+                uint count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
+                List<string> items = new List<string>();
+                for (uint i = 0; i < count; i++)
+                {
+                    StringBuilder sb = new StringBuilder(1024);
+                    DragQueryFile(hDrop, i, sb, (uint)sb.Capacity);
+                    items.Add(sb.ToString());
+                }
+                DragFinish(hDrop);
+                BodyDropCore(items.ToArray());
+            }
+            catch (Exception ex) { AppData.Log("拖入失败：" + ex.Message); }
+        }
+
+        public void TakeDrop(string[] items)
+        {
+            if (items != null) AppData.Log("收到拖入 " + Cfg.Name + " 共 " + items.Length + " 项");
+            BodyDropCore(items);
+        }
+
+        // 各格可接收的拖入类型：普通格收文件和文件夹；文件夹格只收文件夹；桌面文件格只收文件
+        public bool AcceptDropItems(string[] items)
+        {
+            if (items == null || items.Length == 0) return false;
+            if (IsFolderGrid)
+            {
+                foreach (string p in items) if (string.IsNullOrEmpty(p) || !Directory.Exists(p)) return false;
+                return true;
+            }
+            if (IsFileGrid)
+            {
+                foreach (string p in items) if (string.IsNullOrEmpty(p) || Directory.Exists(p)) return false;
+                return true;
+            }
+            return true;
+        }
+
+        public void DropFiles(string[] files)
+        {
+            if (files == null || files.Length == 0) return;
+            if (!AcceptDropItems(files)) return;
+            // 同格内拖拽自身条目：按落点排序，不搬运文件（文件夹格 / 文件搜索格不参与）
+            if (dragEntry != null && files.Length == 1
+                && string.Equals(files[0], dragEntry.Path, StringComparison.OrdinalIgnoreCase)
+                && !IsFileGrid && !IsFolderGrid)
+            {
+                ReorderTo(ToLocal(Cursor.Position));
+                return;
+            }
+            TakeDrop(files);
+        }
+
+        void BodyDropCore(string[] items)
+        {
+            if (items == null) return;
+            if (!AcceptDropItems(items)) return;
+            // 文件夹格：把拖入的目录归入桌面顶层并隐藏桌面图标（由文件夹格统一展示，不丢文件）；
+            // 非目录已在 AcceptDropItems 拦截，这里兜底忽略。
+            if (IsFolderGrid)
+            {
+                bool changed = false;
+                foreach (string src in items)
+                {
+                    try
+                    {
+                        if (!Directory.Exists(src)) continue;
+                        string name = Path.GetFileName(src.TrimEnd('\\', '/'));
+                        string dst = Path.Combine(AppData.Desktop, name);
+                        if (!string.Equals(src.TrimEnd('\\', '/'), dst.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                        {
+                            dst = UniqueDir(dst);
+                            try { Directory.Move(src, dst); FileUndo.RecordMove(src, dst, true); }
+                            catch
+                            {
+                                AppData.CopyDir(src, dst);
+                                AppData.Log("目录被占用，已复制到桌面：" + name);
+                            }
+                        }
+                        AppData.HideDesktopFolder(dst);
+                        changed = true;
+                    }
+                    catch (Exception ex) { AppData.Log("拖入失败：" + src + " " + ex.Message); }
+                }
+                if (changed) { RefreshTiles(); Repaint(); }
+                return;
+            }
+            // 检测被占用（Excel 等已打开）的文件：提示后中止，不复制副本
+            List<string> locked = new List<string>();
+            foreach (string src in items)
+            {
+                if (File.Exists(src) && AppData.IsFileLocked(src)) locked.Add(Path.GetFileName(src));
+            }
+            if (locked.Count > 0)
+            {
+                Ui.Alert(I18n.T("appName"), I18n.F("fileLocked", string.Join("、", locked.ToArray())));
+                return;
+            }
+            string dir = AppData.GridDir(Cfg);
+            foreach (string src in items)
+            {
+                string name = Path.GetFileName(src);
+                try
+                {
+                    if (IsFileGrid && Directory.Exists(src)) continue;
+                    if (Directory.Exists(src))
+                    {
+                        if (string.Equals(src.TrimEnd('\\'), dir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) continue;
+                        string dst = UniqueDir(Path.Combine(dir, name));
+                        try { Directory.Move(src, dst); FileUndo.RecordMove(src, dst, true); }
+                        catch
+                        {
+                            // 目录被占用/打开中无法移动：复制一份进格子，原目录保留在桌面
+                            AppData.CopyDir(src, dst);
+                            AppData.Log("目录被占用，已复制进方格：" + name);
+                        }
+                    }
+                    else if (File.Exists(src))
+                    {
+                        if (string.Equals(Path.GetDirectoryName(src), dir, StringComparison.OrdinalIgnoreCase)) continue;
+                        string dst = UniqueFile(Path.Combine(dir, name));
+                        try { File.Move(src, dst); FileUndo.RecordMove(src, dst, false); }
+                        catch
+                        {
+                            // 文件正被程序打开占用（如 Excel）：移动会失败，改为复制一份进格子，原文件保留
+                            File.Copy(src, dst, true);
+                            AppData.Log("文件被占用，已复制进方格：" + name);
+                        }
+                    }
+                }
+                catch (Exception ex) { AppData.Log("拖入失败：" + src + " " + ex.Message); }
+            }
+            RefreshTiles();
+            GrowToFit();
+            Repaint();
+        }
+
+        public static string UniqueFile(string p)
+        {
+            if (!File.Exists(p)) return p;
+            string d = Path.GetDirectoryName(p), n = Path.GetFileNameWithoutExtension(p), e = Path.GetExtension(p);
+            for (int i = 2; i < 999; i++)
+            {
+                string c = Path.Combine(d, n + " (" + i + ")" + e);
+                if (!File.Exists(c)) return c;
+            }
+            return p;
+        }
+
+        public static string UniqueDir(string p)
+        {
+            if (!Directory.Exists(p)) return p;
+            string d = Path.GetDirectoryName(p), n = Path.GetFileName(p);
+            for (int i = 2; i < 999; i++)
+            {
+                string c = Path.Combine(d, n + " (" + i + ")");
+                if (!Directory.Exists(c)) return c;
+            }
+            return p;
+        }
+
+        // ---------------- 菜单 / 折叠 / 改名 ----------------
+        public void PickGridBg()
+        {
+            using (OpenFileDialog of = new OpenFileDialog())
+            {
+                of.Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp";
+                if (of.ShowDialog() != DialogResult.OK) return;
+                try
+                {
+                    string dir = AppData.GridDir(Cfg);
+                    string ext = Path.GetExtension(of.FileName).ToLower();
+                    if (ext != ".png" && ext != ".jpg" && ext != ".jpeg") ext = ".png";
+                    string dst = Path.Combine(dir, "bg" + ext);
+                    using (Image src = Image.FromFile(of.FileName))
+                    {
+                        double sc = Math.Min(1.0, 512.0 / Math.Max(src.Width, src.Height));
+                        int nw = Math.Max(1, (int)(src.Width * sc));
+                        int nh = Math.Max(1, (int)(src.Height * sc));
+                        using (Bitmap bmp = new Bitmap(nw, nh))
+                        using (Graphics g = Graphics.FromImage(bmp))
+                        {
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.Clear(Color.White);
+                            g.DrawImage(src, 0, 0, nw, nh);
+                            if (ext == ".jpg" || ext == ".jpeg") bmp.Save(dst, ImageFormat.Jpeg);
+                            else bmp.Save(dst, ImageFormat.Png);
+                        }
+                    }
+                    // 清掉上一版本格背景图残留
+                    if (!string.IsNullOrEmpty(Cfg.BgImage) && !Cfg.BgImage.Equals(Path.GetFileName(dst), StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(Path.Combine(dir, Cfg.BgImage)); } catch { }
+                    }
+                    bgCache = null; bgCachePath = null;
+                    Cfg.BgImage = Path.GetFileName(dst);
+                    Cfg.BgKey = "";
+                    AppData.Save();
+                    Repaint();
+                }
+                catch (Exception ex) { AppData.Log("背景图设置失败：" + ex.Message); }
+            }
+        }
+
+        void ToggleBgFill()
+        {
+            Cfg.BgFill = Cfg.BgFill == "tile" ? "stretch" : "tile";
+            AppData.Save();
+            Repaint();
+        }
+
+        public void ClearGridBg()
+        {
+            string dir = AppData.GridDir(Cfg);
+            if (!string.IsNullOrEmpty(Cfg.BgImage))
+            {
+                try { File.Delete(Path.Combine(dir, Cfg.BgImage)); } catch { }
+            }
+            bgCache = null; bgCachePath = null;
+            Cfg.BgImage = "";
+            Cfg.BgKey = "";
+            AppData.Save();
+            Repaint();
+        }
+
+        // 面板单格模式：选用内置生肖/国风背景，仅作用本格
+        public void ApplyGridBuiltin(string key)
+        {
+            string dir = AppData.GridDir(Cfg);
+            if (!string.IsNullOrEmpty(Cfg.BgImage))
+            {
+                try { File.Delete(Path.Combine(dir, Cfg.BgImage)); } catch { }
+            }
+            bgCache = null; bgCachePath = null;
+            Cfg.BgImage = "";
+            Cfg.BgKey = key;
+            AppData.Save();
+            Repaint();
+        }
+
+        void ShowMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip();
+            Ui.StyleMenu(m);
+            m.Items.Add(I18n.T("renameGrid"), null, delegate { ShowRename(); });
+            m.Items.Add(I18n.T("gridFilterMenu"), null, delegate { ShowGridFilter(); });
+            if (viewFilter.Length > 0)
+                m.Items.Add(I18n.T("gridFilterClear"), null, delegate { viewFilter = ""; RefreshTiles(); GrowToFit(); Repaint(); });
+            ToolStripMenuItem lockItem = new ToolStripMenuItem(I18n.T("lockPos"));
+            lockItem.Checked = Cfg.Locked;
+            lockItem.Click += delegate { Cfg.Locked = !Cfg.Locked; AppData.Save(); };
+            m.Items.Add(lockItem);
+
+            // 一键收纳：把所有方格/组件按靠右整齐排列（文件搜索细条右键也走这里）
+            m.Items.Add(new ToolStripMenuItem(I18n.T("tidyAllGrids"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.ArrangeRight(true); }));
+
+            // P0-4 启用/禁用方格：隐藏后配置保留，可从托盘「显示已隐藏方格」恢复
+            ToolStripMenuItem enItem = new ToolStripMenuItem(I18n.T("hideGrid"));
+            enItem.Click += delegate { HideGridCore(); };
+            m.Items.Add(enItem);
+
+            // 程序方格判定：含任一 .exe / 快捷方式即标记（仅分类，行为不变）
+            ToolStripMenuItem progItem = new ToolStripMenuItem(IsProgramGrid ? I18n.T("progGrid") : I18n.T("normalGrid"));
+            progItem.Enabled = false;
+            m.Items.Add(progItem);
+
+            // 方格 ↔ 普通文件夹 互转（仅普通方格；文件夹格 / 文件搜索格不参与转换）
+            if (!IsFolderGrid && !IsFileGrid)
+            {
+                ToolStripMenuItem modeItem = new ToolStripMenuItem(Cfg.Mode == "folder" ? I18n.T("toGrid") : I18n.T("toFolder"));
+                modeItem.Click += delegate
+                {
+                    Cfg.Mode = Cfg.Mode == "folder" ? "grid" : "folder";
+                    AppData.Save();
+                    Repaint();
+                };
+                m.Items.Add(modeItem);
+            }
+
+            // 每格背景图已移除；仅保留「全局皮肤」入口（打开偏好设置·外观）
+            ToolStripMenuItem globalItem = new ToolStripMenuItem(I18n.T("globalSkin"));
+            globalItem.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenSettings("appearance", null); };
+            m.Items.Add(globalItem);
+
+            if (!IsFileGrid)
+                m.Items.Add(I18n.T("mergeTo"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.PickMerge(this); });
+            else
+            {
+                // 文件格：列表 / 图标 视图切换
+                ToolStripMenuItem viewItem = new ToolStripMenuItem(FileIconMode ? I18n.T("menuList") : I18n.T("menuIcon"));
+                viewItem.Click += delegate
+                {
+                    AppData.SearchView = FileIconMode ? "list" : "icon";
+                    AppData.SaveSettings();
+                    // 切换视图前先按新视图重算条目布局，避免先用旧坐标/旧图标尺寸画出一帧再定型
+                    RefreshTiles();
+                    Relayout();
+                    if (TrayApp.Current != null) TrayApp.Current.RefreshAll();
+                    Repaint();
+                };
+                m.Items.Add(viewItem);
+                // 跳转到独立格格搜索窗
+                m.Items.Add(I18n.T("searchJump"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.Search(); });
+                ToolStripMenuItem railItem = new ToolStripMenuItem(I18n.T("hideToRail"));
+                railItem.Enabled = !DockMode;   // 玻璃坞里文件格已由页签承载，不再有右缘抽屉
+                railItem.Click += delegate { ToggleRail(); };
+                m.Items.Add(railItem);
+            }
+
+            m.Items.Add(new ToolStripSeparator());
+            // 常驻格（文件夹格 / 文件搜索格）不能解散删除；仅普通方格提供解散
+            if (!IsFileGrid && !IsFolderGrid)
+                m.Items.Add(I18n.T("dissolveGrid"), null, delegate { Dissolve(); });
+            m.Show(Cursor.Position);
+        }
+
+        void ShowTileMenu(Entry e)
+        {
+            ContextMenuStrip m = new ContextMenuStrip();
+            Ui.StyleMenu(m);
+            m.Items.Add(I18n.T("open"), null, delegate { OpenEntry(e); });
+            m.Items.Add(I18n.T("preview"), null, delegate { OpenPreview(e); });
+            ToolStripMenuItem colorMenu = new ToolStripMenuItem(I18n.T("markColor"));
+            string curCol = TileMarks.ColorOf(e.Path);
+            ToolStripMenuItem noneCol = new ToolStripMenuItem(I18n.T("markNone"));
+            noneCol.Checked = curCol.Length == 0;
+            noneCol.Click += delegate { TileMarks.SetColor(e.Path, ""); Repaint(); };
+            colorMenu.DropDownItems.Add(noneCol);
+            string[] ckeys = { "red", "orange", "yellow", "green", "blue", "purple" };
+            foreach (string ck in ckeys)
+            {
+                string cck = ck;
+                ToolStripMenuItem ci = new ToolStripMenuItem(I18n.T("mark_" + cck));
+                ci.Checked = curCol == cck;
+                ci.Image = ColorSwatch(TileMarks.DrawColor(cck));
+                ci.Click += delegate { TileMarks.SetColor(e.Path, cck); Repaint(); };
+                colorMenu.DropDownItems.Add(ci);
+            }
+            m.Items.Add(colorMenu);
+            bool starred = TileMarks.IsStar(e.Path);
+            m.Items.Add(starred ? I18n.T("markUnstar") : I18n.T("markStar"), null, delegate { TileMarks.ToggleStar(e.Path); Repaint(); });
+            if (AppData.CsEnabled && !string.IsNullOrEmpty(e.Path) && (File.Exists(e.Path) || Directory.Exists(e.Path)))
+                m.Items.Add(I18n.T("csSendToFriend"), Ui.MenuIcon("chat"), delegate { ChuanShu.SendPathsInteractive(new string[] { e.Path }); });
+            m.Items.Add(I18n.T("showInExplorer"), null, delegate
+            {
+                try { Process.Start("explorer.exe", "/select,\"" + e.Path + "\""); } catch { }
+            });
+            m.Items.Add(I18n.T("moveToDesktop"), null, delegate
+            {
+                try
+                {
+                    string dest = Path.Combine(AppData.Desktop, Path.GetFileName(e.Path));
+                    if (File.Exists(e.Path)) { string d1 = UniqueFile(dest); File.Move(e.Path, d1); FileUndo.RecordMove(e.Path, d1, false); }
+                    else if (Directory.Exists(e.Path)) { string d2 = UniqueDir(dest); Directory.Move(e.Path, d2); FileUndo.RecordMove(e.Path, d2, true); }
+                    RefreshTiles(); Repaint();
+                }
+                catch (Exception ex) { MsgBox.Show(I18n.T("cannotMove") + ex.Message); }
+            });
+            m.Show(Cursor.Position);
+        }
+
+        void ShowRename()
+        {
+            using (Form d = new Form())
+            {
+                d.Icon = Ui.AppIcon();
+                d.Text = I18n.T("renameGrid");
+                d.FormBorderStyle = FormBorderStyle.FixedDialog;
+                d.StartPosition = FormStartPosition.CenterScreen;
+                d.MaximizeBox = false; d.MinimizeBox = false;
+                d.ShowInTaskbar = false;
+                d.ClientSize = new Size(Dpi.S(300), Dpi.S(116));
+                d.BackColor = Theme.WindowBg;
+                d.ForeColor = Theme.Text;
+                d.Font = new Font("Microsoft YaHei", 9f);
+                TextBox box = new TextBox();
+                box.Text = Cfg.Name;
+                box.BackColor = Theme.FieldBg; box.ForeColor = Theme.Text;
+                box.BorderStyle = BorderStyle.FixedSingle;
+                box.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(268), Dpi.S(28));
+                box.SelectAll();
+                Button cancel = Ui.ModernButton(I18n.T("cancel"), false); cancel.SetBounds(Dpi.S(16), Dpi.S(64), Dpi.S(96), Dpi.S(32));
+                Button ok = Ui.ModernButton(I18n.T("ok"), true); ok.SetBounds(Dpi.S(172), Dpi.S(64), Dpi.S(96), Dpi.S(32));
+                ok.Click += delegate { CommitRename(box.Text.Trim()); d.Close(); };
+                cancel.Click += delegate { d.Close(); };
+                d.Controls.Add(box); d.Controls.Add(ok); d.Controls.Add(cancel);
+                box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { CommitRename(box.Text.Trim()); d.Close(); } };
+                d.ShowDialog();
+            }
+        }
+
+        void CommitRename(string newName)
+        {
+            if (newName.Length == 0 || newName == Cfg.Name) return;
+            string oldDir = AppData.GridDir(Cfg);
+            string newDir = Path.Combine(AppData.DataRoot, AppData.FolderName(newName));
+            try
+            {
+                if (Directory.Exists(oldDir) && !Directory.Exists(newDir)) Directory.Move(oldDir, newDir);
+            }
+            catch (Exception ex) { MsgBox.Show(I18n.T("cannotRename") + ex.Message); return; }
+            Cfg.Name = newName;
+            Cfg.Id = AppData.FolderName(newName);
+            AppData.Save();
+            RefreshTiles();
+            if (AppData.GlassDock) GlassDock.OnGridRenamed(Cfg);   // 页签 key 跟着改，激活项仍停在当前方格
+            Repaint();
+        }
+
+        // ---- 玻璃坞页签的编辑入口（仅非宿驻的普通方格页签会调到） ----
+        public void RenameFromTab() { ShowRename(); }
+        public void EditLabelFromTab() { ShowLabelDialog(); }
+        public void HideFromTab() { HideGridCore(); }
+        public void DissolveFromTab() { Dissolve(); }
+
+        // 页签标签 = 玻璃坞页签上显示的短名（可自定义；留空恢复默认「名称前 2 字」）。只改标签，不动方格名称与文件夹。
+        void ShowLabelDialog()
+        {
+            using (Form d = new Form())
+            {
+                d.Icon = Ui.AppIcon();
+                d.Text = I18n.T("dockLabelTitle");
+                d.FormBorderStyle = FormBorderStyle.FixedDialog;
+                d.StartPosition = FormStartPosition.CenterScreen;
+                d.MaximizeBox = false; d.MinimizeBox = false;
+                d.ShowInTaskbar = false;
+                d.ClientSize = new Size(Dpi.S(340), Dpi.S(156));
+                d.BackColor = Theme.WindowBg;
+                d.ForeColor = Theme.Text;
+                d.Font = new Font("Microsoft YaHei", 9f);
+                TextBox box = new TextBox();
+                box.Text = Cfg.Label ?? "";
+                box.MaxLength = 8;
+                box.BackColor = Theme.FieldBg; box.ForeColor = Theme.Text;
+                box.BorderStyle = BorderStyle.FixedSingle;
+                box.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(308), Dpi.S(28));
+                box.SelectAll();
+                Label hint = new Label();
+                hint.Text = I18n.T("dockLabelHint");
+                hint.ForeColor = Theme.Hint;
+                hint.BackColor = Color.Transparent;
+                hint.AutoEllipsis = true;
+                hint.SetBounds(Dpi.S(16), Dpi.S(50), Dpi.S(308), Dpi.S(22));
+                Button cancel = Ui.ModernButton(I18n.T("cancel"), false); cancel.SetBounds(Dpi.S(16), Dpi.S(104), Dpi.S(96), Dpi.S(32));
+                Button reset = Ui.ModernButton(I18n.T("dockLabelReset"), false); reset.SetBounds(Dpi.S(120), Dpi.S(104), Dpi.S(104), Dpi.S(32));
+                Button ok = Ui.ModernButton(I18n.T("ok"), true); ok.SetBounds(Dpi.S(228), Dpi.S(104), Dpi.S(96), Dpi.S(32));
+                ok.Click += delegate { CommitLabel(box.Text.Trim()); d.Close(); };
+                reset.Click += delegate { CommitLabel(""); d.Close(); };
+                cancel.Click += delegate { d.Close(); };
+                d.Controls.Add(box); d.Controls.Add(hint); d.Controls.Add(ok); d.Controls.Add(reset); d.Controls.Add(cancel);
+                box.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Enter) { CommitLabel(box.Text.Trim()); d.Close(); } };
+                d.ShowDialog();
+            }
+        }
+
+        void CommitLabel(string label)
+        {
+            string s = (label ?? "").Trim();
+            s = s.Replace("|", "").Replace("\r", "").Replace("\n", "");
+            if (s.Length > 8) s = s.Substring(0, 8);
+
+            // 常驻格（文件搜索格 / 文件夹格）标签固定，不允许自定义
+            if (AppData.GlassDock && GlassDock.IsResidentCfg(Cfg))
+            {
+                string fixedShort = Cfg.Kind == "file" ? I18n.T("dockShortDesk") : I18n.T("dockShortFolder");
+                if (s.Length == 0 || s == fixedShort) return;   // 写回固定短名 = 没改
+                MsgBox.Show(I18n.T("dockLabelResident"), I18n.T("dockLabelTitle"));
+                return;
+            }
+            if (s == (Cfg.Label ?? "")) return;
+            Cfg.Label = s;
+            AppData.Save();
+            if (AppData.GlassDock) GlassDock.OnGridLabelChanged(Cfg);
+            else Repaint();
+        }
+
+        void HideGridCore()
+        {
+            Cfg.Enabled = false;
+            AppData.Save();
+            if (TrayApp.Current != null) { TrayApp.Current.CloseGrid(this); TrayApp.Current.RefreshHiddenMenu(); }
+            if (AppData.GlassDock) GlassDock.OnGridRemoved();   // 从坞里摘掉页签并刷新激活项
+        }
+
+        void ToggleCollapse()
+        {
+            Cfg.Collapsed = !Cfg.Collapsed;
+            ApplyCollapsed();
+            AppData.Save();
+            Repaint();
+        }
+
+        void ApplyCollapsed()
+        {
+            // 玻璃坞里尺寸由统一容器接管（自适应高度），不能按经典模式的 cfg 宽高改窗体
+            if (AppData.GlassDock) { Relayout(); return; }
+            if (IsFileGrid && railHidden) { ApplyRail(); return; }   // 文件搜索格默认收起成右缘细条
+            Width = Dpi.S(Cfg.W);
+            if (Cfg.Collapsed) Height = Dpi.S(30);
+            else Height = Dpi.S(Cfg.H);
+            Relayout();
+        }
+
+        void Dissolve()
+        {
+            // 常驻格不允许解散：文件搜索格改为收起到右缘抽屉；文件夹格保持常驻
+            if (IsFileGrid) { ToggleRail(); return; }
+            if (IsFolderGrid) return;
+            if (MsgBox.Show(I18n.F("dissolveConfirm", Cfg.Name), I18n.T("appName"),
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            string dir = AppData.GridDir(Cfg);
+            foreach (string f in Directory.GetFiles(dir))
+            {
+                try { File.Move(f, UniqueFile(Path.Combine(AppData.Desktop, Path.GetFileName(f)))); }
+                catch (Exception ex) { AppData.Log("解散移回失败：" + f + " " + ex.Message); }
+            }
+            foreach (string d in Directory.GetDirectories(dir))
+            {
+                try { Directory.Move(d, UniqueDir(Path.Combine(AppData.Desktop, Path.GetFileName(d)))); }
+                catch (Exception ex) { AppData.Log("解散移回失败：" + d + " " + ex.Message); }
+            }
+            try { Directory.Delete(dir, true); } catch { }
+            AppData.Grids.Remove(Cfg);
+            AppData.Save();
+            Close();
+            if (AppData.GlassDock) GlassDock.OnGridRemoved();   // 解散后刷新玻璃坞页签
+        }
+
+        // 退出时把本格实体文件/文件夹释放回桌面（保留格子配置、顺序名单与背景图，供下次启动收回）
+        public void ReleaseToDesktop()
+        {
+            if (IsFolderGrid) return;   // 文件夹格仅隐藏桌面目录，不持有实体文件
+            if (IsFileGrid) return;     // 文件搜索格只聚合展示，不持有实体文件
+            if (!IsFileGrid) SaveOrder();   // 普通格先落盘成员名单；文件格无顺序名单
+            string dir = AppData.GridDir(Cfg);
+            if (!Directory.Exists(dir)) return;
+            foreach (string f in Directory.GetFiles(dir))
+            {
+                string nm = Path.GetFileName(f);
+                if (nm.Equals("order.txt", StringComparison.OrdinalIgnoreCase)) continue;
+                if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrEmpty(Cfg.BgImage) && nm.Equals(Cfg.BgImage, StringComparison.OrdinalIgnoreCase)) continue;
+                try { File.Move(f, UniqueFile(Path.Combine(AppData.Desktop, nm))); }
+                catch (Exception ex) { AppData.Log("释放到桌面失败：" + f + " " + ex.Message); }
+            }
+            foreach (string d in Directory.GetDirectories(dir))
+            {
+                try { Directory.Move(d, UniqueDir(Path.Combine(AppData.Desktop, Path.GetFileName(d)))); }
+                catch (Exception ex) { AppData.Log("释放目录到桌面失败：" + d + " " + ex.Message); }
+            }
+        }
+
+        // 启动时按持久化顺序名单，把桌面同名条目收回本格
+        public void CollectFromDesktop()
+        {
+            if (IsFileGrid || IsFolderGrid) return;
+            string dir = AppData.GridDir(Cfg);
+            Directory.CreateDirectory(dir);
+            List<string> order = LoadOrder();
+            foreach (string name in order)
+            {
+                if (string.IsNullOrEmpty(name)) continue;
+                string hit = null;
+                foreach (string f in Directory.GetFiles(AppData.Desktop))
+                {
+                    string fn = Path.GetFileName(f);
+                    if (fn.Equals(name, StringComparison.OrdinalIgnoreCase)
+                        || Path.GetFileNameWithoutExtension(fn).Equals(name, StringComparison.OrdinalIgnoreCase))
+                    { hit = f; break; }
+                }
+                if (hit == null)
+                {
+                    foreach (string d in Directory.GetDirectories(AppData.Desktop))
+                    {
+                        if (Path.GetFileName(d).Equals(name, StringComparison.OrdinalIgnoreCase)) { hit = d; break; }
+                    }
+                }
+                if (hit == null) continue;
+                try
+                {
+                    if (File.Exists(hit)) File.Move(hit, UniqueFile(Path.Combine(dir, Path.GetFileName(hit))));
+                    else Directory.Move(hit, UniqueDir(Path.Combine(dir, Path.GetFileName(hit))));
+                }
+                catch (Exception ex) { AppData.Log("收回桌面条目失败：" + hit + " " + ex.Message); }
+            }
+            RefreshTiles();
+        }
+
+        public void UpdateHover(Point screenPt)
+        {
+            bool inside = Bounds.Contains(screenPt);
+            if (inside != hovered) { hovered = inside; Repaint(); }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e) { ReleaseResources(); base.OnFormClosing(e); }
+    }
+
+
+    // ---------------------------------------------------------------- 搜索
+    internal class BarRow : Panel
+    {
+        public void FireClick() { OnClick(EventArgs.Empty); }
+    }
+
+    // ---------------------------------------------------------------- 撤销栈
+    // 记录可逆的“移动”操作（文件/文件夹从一个路径移到另一个路径），供 Ctrl+Z 还原。
+    // 只保存路径字符串，最多 24 条，内存可忽略；复制兜底、Shell 拖出到桌面等不可控操作不记录。
+    static class FileUndo
+    {
+        class Op { public string From, To; public bool IsDir; }
+        static readonly List<Op> stack = new List<Op>();
+        static readonly object sync = new object();
+        const int Max = 24;
+
+        public static void RecordMove(string from, string to, bool isDir)
+        {
+            if (string.IsNullOrEmpty(from) || string.IsNullOrEmpty(to)) return;
+            if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase)) return;
+            lock (sync)
+            {
+                stack.Add(new Op { From = from, To = to, IsDir = isDir });
+                if (stack.Count > Max) stack.RemoveAt(0);
+            }
+        }
+
+        public static bool CanUndo { get { lock (sync) return stack.Count > 0; } }
+
+        public static void Clear() { lock (sync) stack.Clear(); }
+
+        public static bool UndoLast()
+        {
+            Op op = null;
+            lock (sync)
+            {
+                if (stack.Count == 0) return false;
+                op = stack[stack.Count - 1];
+                stack.RemoveAt(stack.Count - 1);
+            }
+            try
+            {
+                if (op.IsDir)
+                {
+                    if (!Directory.Exists(op.To)) return UndoLast();
+                    string parent = Path.GetDirectoryName(op.From);
+                    if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                    string dst = Directory.Exists(op.From) ? LayeredGrid.UniqueDir(op.From) : op.From;
+                    Directory.Move(op.To, dst);
+                }
+                else
+                {
+                    if (!File.Exists(op.To)) return UndoLast();
+                    string parent = Path.GetDirectoryName(op.From);
+                    if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                    string dst = File.Exists(op.From) ? LayeredGrid.UniqueFile(op.From) : op.From;
+                    File.Move(op.To, dst);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppData.Log("撤销失败：" + op.To + " -> " + op.From + " " + ex.Message);
+                return false;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 空格快速预览
+    // 轻量预览窗：图片按比例缩放显示，文本类读取前 200KB，其余显示图标与文件信息。
+    // 不启动外部进程、不常驻，关闭即释放位图。
+    class PreviewForm : Form
+    {
+        List<string> paths = new List<string>();
+        int idx;
+        Panel content;
+        Label nameLab, infoLab, hintLab;
+        Button openBtn;
+        Bitmap curImage;
+        static PreviewForm active;
+
+        static readonly string[] TextExt = new string[] {
+            ".txt",".md",".log",".ini",".cfg",".conf",".json",".xml",".csv",".tsv",".yml",".yaml",".toml",
+            ".cs",".js",".ts",".jsx",".tsx",".html",".htm",".css",".scss",".less",".py",".java",".c",".cpp",".h",".hpp",
+            ".go",".rs",".php",".rb",".sql",".bat",".cmd",".ps1",".sh",".reg",".url",".properties",".srt",".ass"
+        };
+
+        public static void Show(string path) { Show(path, null, 0); }
+
+        public static void Show(string path, List<string> siblings, int index)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path)) return;
+                List<string> list = new List<string>();
+                if (siblings != null && siblings.Count > 0) list.AddRange(siblings);
+                else list.Add(path);
+                int i = list.FindIndex(delegate(string p) { return string.Equals(p, path, StringComparison.OrdinalIgnoreCase); });
+                if (i < 0) { list.Insert(0, path); i = 0; }
+                if (active != null && !active.IsDisposed) { try { active.Close(); } catch { } }
+                PreviewForm f = new PreviewForm(list, i);
+                active = f;
+                f.Show();
+                f.Activate();
+            }
+            catch (Exception ex) { AppData.Log("预览失败：" + ex.Message); }
+        }
+
+        public PreviewForm(List<string> list, int start)
+        {
+            paths = list; idx = start;
+            AutoScaleMode = AutoScaleMode.None;
+            Icon = Ui.AppIcon();
+            Text = I18n.T("previewTitle");
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            ShowInTaskbar = false;
+            TopMost = true;
+            MinimizeBox = false;
+            MaximizeBox = true;
+            ClientSize = new Size(Dpi.S(860), Dpi.S(640));
+            MinimumSize = new Size(Dpi.S(480), Dpi.S(360));
+            BackColor = Theme.WindowBg;
+            Ui.ApplyDialogStyle(this);
+            ForeColor = Theme.Text;
+            Font = new Font("Microsoft YaHei", 9f);
+            KeyPreview = true;
+
+            nameLab = new Label();
+            nameLab.AutoEllipsis = true;
+            nameLab.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
+            nameLab.ForeColor = Theme.Text;
+            nameLab.SetBounds(Dpi.S(14), Dpi.S(10), ClientSize.Width - Dpi.S(150), Dpi.S(24));
+            nameLab.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+            infoLab = new Label();
+            infoLab.AutoEllipsis = true;
+            infoLab.ForeColor = Theme.Hint;
+            infoLab.SetBounds(Dpi.S(14), Dpi.S(34), ClientSize.Width - Dpi.S(150), Dpi.S(20));
+            infoLab.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+            openBtn = Ui.ModernButton(I18n.T("previewOpen"), false);
+            openBtn.SetBounds(ClientSize.Width - Dpi.S(134), Dpi.S(12), Dpi.S(120), Dpi.S(30));
+            openBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            openBtn.Click += delegate { OpenCurrent(); };
+
+            content = new Panel();
+            content.BackColor = Theme.FieldBg;
+            content.SetBounds(Dpi.S(12), Dpi.S(62), ClientSize.Width - Dpi.S(24), ClientSize.Height - Dpi.S(100));
+            content.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+            hintLab = new Label();
+            hintLab.Text = I18n.T("previewHint");
+            hintLab.ForeColor = Theme.Hint;
+            hintLab.TextAlign = ContentAlignment.MiddleCenter;
+            hintLab.SetBounds(Dpi.S(12), ClientSize.Height - Dpi.S(32), ClientSize.Width - Dpi.S(24), Dpi.S(22));
+            hintLab.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+
+            Controls.Add(nameLab); Controls.Add(infoLab); Controls.Add(openBtn);
+            Controls.Add(content); Controls.Add(hintLab);
+
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) { Close(); return; }
+                if (e.KeyCode == Keys.Left && paths.Count > 1) { SwitchItem(-1); e.Handled = true; }
+                else if (e.KeyCode == Keys.Right && paths.Count > 1) { SwitchItem(1); e.Handled = true; }
+            };
+            FormClosed += delegate
+            {
+                DisposeContent();
+                if (active == this) active = null;
+            };
+            LoadItem();
+        }
+
+        void SwitchItem(int d)
+        {
+            if (paths.Count == 0) return;
+            idx = (idx + d + paths.Count) % paths.Count;
+            LoadItem();
+        }
+
+        void OpenCurrent()
+        {
+            if (idx < 0 || idx >= paths.Count) return;
+            try { Process.Start(paths[idx]); } catch (Exception ex) { MsgBox.Show(I18n.T("cannotOpen") + ex.Message); }
+        }
+
+        void DisposeContent()
+        {
+            content.Controls.Clear();
+            if (curImage != null) { try { curImage.Dispose(); } catch { } curImage = null; }
+        }
+
+        void LoadItem()
+        {
+            DisposeContent();
+            if (idx < 0 || idx >= paths.Count) return;
+            string path = paths[idx];
+            string name = Path.GetFileName(path);
+            nameLab.Text = name;
+            Text = I18n.T("previewTitle") + " - " + name;
+
+            if (!File.Exists(path) && !Directory.Exists(path))
+            {
+                infoLab.Text = "";
+                Label miss = new Label();
+                miss.Text = I18n.T("previewNoFile");
+                miss.Dock = DockStyle.Fill;
+                miss.TextAlign = ContentAlignment.MiddleCenter;
+                miss.ForeColor = Theme.Hint;
+                content.Controls.Add(miss);
+                return;
+            }
+
+            if (Directory.Exists(path))
+            {
+                infoLab.Text = "";
+                ShowFallback(path, true);
+                return;
+            }
+
+            FileInfo fi = new FileInfo(path);
+            infoLab.Text = FormatSize(fi.Length) + "  ·  " + fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
+            string ext = fi.Extension.ToLowerInvariant();
+
+            if (IsImageExt(ext))
+            {
+                try
+                {
+                    using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (Image src = Image.FromStream(fs))
+                    {
+                        curImage = new Bitmap(src);
+                    }
+                    PictureBox pb = new PictureBox();
+                    pb.Dock = DockStyle.Fill;
+                    pb.BackColor = Theme.FieldBg;
+                    pb.SizeMode = PictureBoxSizeMode.Zoom;
+                    pb.Image = curImage;
+                    content.Controls.Add(pb);
+                    return;
+                }
+                catch
+                {
+                    // 解码失败（损坏/不支持的格式）退回图标 + 信息
+                }
+            }
+
+            if (IsTextExt(ext) && fi.Length <= 1024 * 1024)
+            {
+                TextBox tb = new TextBox();
+                tb.Multiline = true;
+                tb.ReadOnly = true;
+                tb.ScrollBars = ScrollBars.Both;
+                tb.WordWrap = false;
+                tb.BorderStyle = BorderStyle.None;
+                tb.BackColor = Theme.FieldBg;
+                tb.ForeColor = Theme.Text;
+                tb.Font = new Font("Consolas", 9.5f);
+                tb.Dock = DockStyle.Fill;
+                try
+                {
+                    int take = (int)Math.Min(fi.Length, 200 * 1024);
+                    using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        byte[] buf = new byte[take];
+                        int n = fs.Read(buf, 0, take);
+                        string txt = Encoding.UTF8.GetString(buf, 0, n);
+                        if (txt.Length > 0 && txt[0] == '\uFEFF') txt = txt.Substring(1);
+                        tb.Text = txt.Replace("\r\n", "\n").Replace("\n", "\r\n");
+                        tb.Select(0, 0);
+                    }
+                }
+                catch (Exception ex) { tb.Text = ex.Message; }
+                content.Controls.Add(tb);
+                return;
+            }
+
+            ShowFallback(path, false);
+        }
+
+        void ShowFallback(string path, bool isDir)
+        {
+            Panel wrap = new Panel();
+            wrap.Dock = DockStyle.Fill;
+            wrap.BackColor = Theme.FieldBg;
+            PictureBox pb = new PictureBox();
+            pb.SizeMode = PictureBoxSizeMode.CenterImage;
+            pb.BackColor = Theme.FieldBg;
+            try
+            {
+                Icon ic = Icon.ExtractAssociatedIcon(path);
+                if (ic != null)
+                {
+                    Bitmap bmp = new Bitmap(Dpi.S(72), Dpi.S(72));
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawIcon(ic, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                    }
+                    pb.Image = bmp;
+                    ic.Dispose();
+                }
+            }
+            catch { }
+            pb.SetBounds(Dpi.S(24), Dpi.S(24), Dpi.S(72), Dpi.S(72));
+            Label tip = new Label();
+            tip.AutoSize = false;
+            tip.ForeColor = Theme.Hint;
+            tip.Text = isDir ? (AppData.Lang == "en" ? "Folder" : "文件夹") : (Path.GetExtension(path).ToUpperInvariant() + (AppData.Lang == "en" ? " file (no built-in preview)" : " 文件（暂无内置预览）"));
+            tip.SetBounds(Dpi.S(112), Dpi.S(48), wrap.Width - Dpi.S(130), Dpi.S(24));
+            tip.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            wrap.Controls.Add(pb); wrap.Controls.Add(tip);
+            content.Controls.Add(wrap);
+        }
+
+        static bool IsImageExt(string ext)
+        {
+            return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif" || ext == ".tif" || ext == ".tiff" || ext == ".ico";
+        }
+
+        static bool IsTextExt(string ext)
+        {
+            foreach (string e in TextExt) if (e == ext) return true;
+            return false;
+        }
+
+        static string FormatSize(long n)
+        {
+            if (n < 1024) return n + " B";
+            if (n < 1024 * 1024) return (n / 1024.0).ToString("0.0") + " KB";
+            if (n < 1024L * 1024 * 1024) return (n / 1024.0 / 1024.0).ToString("0.00") + " MB";
+            return (n / 1024.0 / 1024.0 / 1024.0).ToString("0.00") + " GB";
+        }
+    }
+
+    class SearchForm : Form
+    {
+        TextBox box;
+        Label status;
+        Panel statusBar;
+        ListView list;
+        ImageList smallIcons, largeIcons;
+        Dictionary<string, int> iconIdx = new Dictionary<string, int>();
+        List<FileRec> results = new List<FileRec>();
+        int page;
+        int sortCol = 0;
+        bool sortAsc = true;
+        string warnedQuery = "";
+        string category = "all";
+        bool matchPath, matchCase, wholeWord;
+        List<string> history = new List<string>();
+        List<Bookmark> bookmarks = new List<Bookmark>();
+        Control catButton, optButton, bmButton, histButton;
+        class Bookmark { public string Name, Term, Scope, Category; }
+        Button prevBtn, nextBtn;
+        Label pageLabel;
+        TextBox pageBox;
+        int totalPages = 1;
+        bool jumpingPage = false;
+        const int PageSize = 200;
+        const int IconCols = 12;          // 图标视图：横排最多 12 个
+        const int IconRows = 6;           // 图标视图：竖排最多 6 行
+        const int LVM_SETICONSPACING = 0x102D;
+        List<FileRec> index = new List<FileRec>();
+        HashSet<string> indexSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly object indexLock = new object();
+        List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
+        volatile int indexVersion;
+        bool disposed;
+        System.Windows.Forms.Timer deb;
+        Button scopeButton;
+        PictureBox scopeIconPic;
+        Bitmap scopeIconBmp;
+        Control viewToggle;
+        Label closeLabel;
+        Label minLabel, maxLabel;
+        bool maximized;
+        Rectangle restoreBounds;
+        Panel bar;
+        Panel toolBar;
+        Panel scopeMenu;
+        string selectedScope = "shell:Desktop";
+        List<string> scopeOptions = new List<string>();
+        List<Label> menuLabels = new List<Label>();
+        bool searching;
+        int animFrame;
+        System.Windows.Forms.Timer animTimer;
+        Panel mag;
+        Panel boxWrap;
+        Panel caretLine;
+        Label phLabel;
+        Label emptyLab;
+        bool caretOn;
+        System.Windows.Forms.Timer caretTimer;
+        bool resizing;
+        Point dragStart;
+        Point dragCursor, dragWin;
+        bool dragging;
+        Size startSize;
+        Label grip;
+        const int MaxFiles = 2000;
+        const int MaxDepth = 10;
+        static readonly string[] SkipDirs = { "windows", "program files", "program files (x86)", "$recycle.bin", "system volume information", "programdata", "recovery", "perflogs", "recovery", "application data", "appdata", "node_modules" };
+
+        class FileRec
+        {
+            public string Path;
+            public bool IsDir;
+            public string Name;
+            public DateTime Created;
+            public DateTime Modified;
+            public long Size;
+        }
+
+        public SearchForm()
+        {
+            Text = I18n.T("searchTitle");
+            Icon = Ui.AppIcon();
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(Dpi.S(1040), Dpi.S(704));
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.None;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = true;
+            Font = new Font("Microsoft YaHei", 9f);
+            BackColor = Theme.WindowBg;
+            ForeColor = Theme.Text;
+            TopMost = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) { Close(); return; }
+                if (e.KeyCode == Keys.Space && list != null && list.Focused && list.SelectedItems.Count > 0)
+                {
+                    string sp = list.SelectedItems[0].Tag as string;
+                    if (!string.IsNullOrEmpty(sp)) { PreviewForm.Show(sp); e.Handled = true; }
+                }
+            };
+            FormClosed += delegate { if (caretTimer != null) caretTimer.Stop(); };
+
+            // 标题栏：logo + 标题
+            bar = new Panel();
+            bar.SetBounds(0, 0, ClientSize.Width, Dpi.S(40));
+            bar.BackColor = Theme.TopBar;
+            MouseEventHandler dragDown = delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                dragging = true; dragCursor = Cursor.Position; dragWin = Location;
+            };
+            MouseEventHandler dragMove = delegate(object s, MouseEventArgs e)
+            {
+                if (!dragging) return;
+                Point p = Cursor.Position;
+                Location = new Point(dragWin.X + (p.X - dragCursor.X), dragWin.Y + (p.Y - dragCursor.Y));
+            };
+            MouseEventHandler dragUp = delegate(object s, MouseEventArgs e) { dragging = false; };
+            bar.MouseDown += dragDown; bar.MouseMove += dragMove; bar.MouseUp += dragUp;
+            Controls.Add(bar);
+
+            toolBar = new Panel();
+            toolBar.SetBounds(0, Dpi.S(40), ClientSize.Width, Dpi.S(36));
+            toolBar.BackColor = Theme.BarBg;
+            Controls.Add(toolBar);
+
+            PictureBox logo = new PictureBox();
+            logo.Tag = "appLogo";
+            logo.Image = Ui.AppIconBitmap(Dpi.S(20));
+            logo.SizeMode = PictureBoxSizeMode.Zoom;
+            logo.Size = new Size(Dpi.S(20), Dpi.S(20));
+            logo.Location = new Point(Dpi.S(16), Dpi.S(10));
+            logo.MouseDown += dragDown; logo.MouseMove += dragMove; logo.MouseUp += dragUp;
+            bar.Controls.Add(logo);
+
+            Label title = new Label();
+            title.Text = I18n.T("searchTitle");
+            title.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
+            title.ForeColor = Theme.Text;
+            title.BackColor = Color.Transparent;
+            title.TextAlign = ContentAlignment.MiddleLeft;
+            title.Location = new Point(Dpi.S(44), 0);
+            title.Size = new Size(Dpi.S(220), bar.Height);
+            title.MouseDown += dragDown; title.MouseMove += dragMove; title.MouseUp += dragUp;
+            bar.Controls.Add(title);
+
+            closeLabel = new Label();
+            closeLabel.Text = "";
+            closeLabel.TextAlign = ContentAlignment.MiddleCenter;
+            closeLabel.ForeColor = Theme.Hint;
+            closeLabel.BackColor = Theme.TopBar;
+            closeLabel.SetBounds(ClientSize.Width - Dpi.S(40), Dpi.S(6), Dpi.S(28), Dpi.S(28));
+            closeLabel.Cursor = Cursors.Hand;
+            closeLabel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int sz = Dpi.S(10);
+                int x = (closeLabel.Width - sz) / 2, y = (closeLabel.Height - sz) / 2;
+                using (Pen p = new Pen(closeLabel.ForeColor, Dpi.S(1)))
+                {
+                    g.DrawLine(p, x, y, x + sz, y + sz);
+                    g.DrawLine(p, x + sz, y, x, y + sz);
+                }
+            };
+            closeLabel.Click += delegate { Close(); };
+            closeLabel.MouseEnter += delegate { closeLabel.ForeColor = Theme.Text; closeLabel.Invalidate(); };
+            closeLabel.MouseLeave += delegate { closeLabel.ForeColor = Theme.Hint; closeLabel.Invalidate(); };
+            bar.Controls.Add(closeLabel);
+
+            maxLabel = new Label();
+            maxLabel.Text = "";
+            maxLabel.TextAlign = ContentAlignment.MiddleCenter;
+            maxLabel.ForeColor = Theme.Hint;
+            maxLabel.BackColor = Theme.TopBar;
+            maxLabel.SetBounds(ClientSize.Width - Dpi.S(74), Dpi.S(6), Dpi.S(28), Dpi.S(28));
+            maxLabel.Cursor = Cursors.Hand;
+            maxLabel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int sz = Dpi.S(11);
+                int x = (maxLabel.Width - sz) / 2, y = (maxLabel.Height - sz) / 2;
+                using (Pen p = new Pen(maxLabel.ForeColor, Dpi.S(1)))
+                {
+                    if (!maximized)
+                        g.DrawRectangle(p, x, y, sz, sz);
+                    else
+                    {
+                        g.DrawRectangle(p, x, y + Dpi.S(2), sz - Dpi.S(2), sz - Dpi.S(2));
+                        g.DrawRectangle(p, x + Dpi.S(2), y, sz - Dpi.S(2), sz - Dpi.S(2));
+                    }
+                }
+            };
+            maxLabel.Click += delegate { ToggleMaximize(); };
+            maxLabel.MouseEnter += delegate { maxLabel.ForeColor = Theme.Text; maxLabel.Invalidate(); };
+            maxLabel.MouseLeave += delegate { maxLabel.ForeColor = Theme.Hint; maxLabel.Invalidate(); };
+            bar.Controls.Add(maxLabel);
+
+            minLabel = new Label();
+            minLabel.Text = "";
+            minLabel.ForeColor = Theme.Hint;
+            minLabel.BackColor = Theme.TopBar;
+            minLabel.SetBounds(ClientSize.Width - Dpi.S(108), Dpi.S(6), Dpi.S(28), Dpi.S(28));
+            minLabel.Cursor = Cursors.Hand;
+            minLabel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int w = Dpi.S(10), h = Dpi.S(1);
+                int x = (minLabel.Width - w) / 2, y = (minLabel.Height - h) / 2;
+                using (Pen p = new Pen(minLabel.ForeColor, h))
+                    g.DrawLine(p, x, y, x + w, y);
+            };
+            minLabel.Click += delegate { WindowState = FormWindowState.Minimized; };
+            minLabel.MouseEnter += delegate { minLabel.ForeColor = Theme.Text; minLabel.Invalidate(); };
+            minLabel.MouseLeave += delegate { minLabel.ForeColor = Theme.Hint; minLabel.Invalidate(); };
+            bar.Controls.Add(minLabel);
+
+            InitToolbar();
+
+            // 范围选项：此电脑（根节点，选中时提示较慢）→ 桌面/常用目录 → 单个盘符
+            scopeOptions.Add("thisPc");
+            scopeOptions.Add("shell:Desktop");
+            scopeOptions.Add("shell:Downloads");
+            scopeOptions.Add("shell:Documents");
+            scopeOptions.Add("shell:Pictures");
+            scopeOptions.Add("shell:Music");
+            scopeOptions.Add("shell:Videos");
+            try
+            {
+                foreach (DriveInfo dr in DriveInfo.GetDrives())
+                {
+                    if (dr.DriveType == DriveType.Fixed && dr.IsReady)
+                        scopeOptions.Add(dr.Name);
+                }
+            }
+            catch { }
+
+            // 范围按钮（自定义下拉，避免原生下拉在无边框窗里打不开）
+            scopeButton = new Button();
+            scopeButton.FlatStyle = FlatStyle.Flat;
+            scopeButton.FlatAppearance.BorderSize = 1;
+            scopeButton.FlatAppearance.BorderColor = Theme.Hint;
+            scopeButton.BackColor = Theme.FieldBg;
+            scopeButton.ForeColor = Theme.Text;
+            scopeButton.Cursor = Cursors.Hand;
+            scopeButton.Font = new Font("Microsoft YaHei", 9f);
+            scopeButton.TextAlign = ContentAlignment.MiddleLeft;
+            scopeButton.Padding = new Padding(Dpi.S(28), 0, Dpi.S(10), 0);
+            scopeButton.SetBounds(Dpi.S(16), Dpi.S(84), Dpi.S(160), Dpi.S(34));
+            scopeButton.Text = ScopeLabel(selectedScope) + "  ▼";
+            scopeButton.Click += delegate { ToggleScopeMenu(); };
+            Controls.Add(scopeButton);
+            scopeIconPic = new PictureBox();
+            scopeIconPic.BackColor = Color.Transparent;
+            scopeIconPic.SizeMode = PictureBoxSizeMode.Zoom;
+            int scopeIco = Dpi.S(16);
+            scopeIconPic.Size = new Size(scopeIco, scopeIco);
+            scopeIconPic.Location = new Point(Dpi.S(8), (scopeButton.Height - scopeIco) / 2);
+            scopeButton.Controls.Add(scopeIconPic);
+            RefreshScopeIcon();
+            MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (scopeMenu != null && scopeMenu.Visible)
+                {
+                    if (scopeMenu.Bounds.Contains(e.Location) || scopeButton.Bounds.Contains(e.Location)) return;
+                    HideScopeMenu();
+                }
+            };
+
+            // 搜索容器：橙色系边框，聚焦时高亮
+            boxWrap = new Panel();
+            boxWrap.BackColor = SearchFieldBg;
+            boxWrap.SetBounds(Dpi.S(184), Dpi.S(84), ClientSize.Width - Dpi.S(200), Dpi.S(34));
+            boxWrap.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (Pen p = new Pen(Theme.Hint, 1f))
+                {
+                    g.DrawRectangle(p, new Rectangle(0, 0, boxWrap.Width - 1, boxWrap.Height - 1));
+                }
+            };
+            Controls.Add(boxWrap);
+
+            // 左侧图标：黄色加粗放大镜，搜索中手柄旋转动画
+            mag = new Panel();
+            mag.BackColor = Color.Transparent;
+            mag.SetBounds(Dpi.S(4), 0, Dpi.S(26), boxWrap.Height);
+            mag.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                if (searching) DrawSearchMagnifier(g, animFrame);
+                else DrawMagnifier(g);
+            };
+            boxWrap.Controls.Add(mag);
+
+            box = new TextBox();
+            box.Font = new Font("Microsoft YaHei", 10.5f);
+            box.BackColor = SearchFieldBg;
+            box.ForeColor = CaretFx.Orange;
+            box.BorderStyle = BorderStyle.None;
+            box.SetBounds(Dpi.S(32), Dpi.S(8), boxWrap.Width - Dpi.S(38), boxWrap.Height - Dpi.S(16));
+            CaretFx.Set(box);
+            // .NET 2.0 运行时原生不支持 CaretColor，隐藏系统光标后自绘橙色光标线
+            try { Native.HideCaret(box.Handle); } catch { }
+            caretLine = new Panel();
+            caretLine.BackColor = CaretFx.Orange;
+            caretLine.Width = Dpi.S(2);
+            caretLine.Visible = false;
+            box.Controls.Add(caretLine);
+            caretTimer = new System.Windows.Forms.Timer();
+            caretTimer.Interval = 500;
+            caretTimer.Tick += delegate { caretOn = !caretOn; UpdateCaretPos(); };
+            box.TextChanged += delegate { page = 0; deb.Stop(); deb.Start(); UpdateCaretPos(); RefreshPlaceholder(); };
+            box.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Control && e.KeyCode == Keys.K) { box.Text = ""; e.SuppressKeyPress = true; return; }
+                if (e.Control && e.KeyCode == Keys.F) { box.Focus(); e.SuppressKeyPress = true; return; }
+                if (e.Control && e.KeyCode == Keys.Enter) { ShowInExplorer(); e.SuppressKeyPress = true; return; }
+                if (e.Control && e.Shift && (e.KeyCode == Keys.NumPad6 || e.KeyCode == Keys.D6)) { ApplyView(AppData.SearchView == "icon" ? "list" : "icon"); e.SuppressKeyPress = true; return; }
+                if (e.KeyCode == Keys.Enter) { PushHistory(box.Text); OpenSelected(); }
+                if (e.KeyCode == Keys.Down && list.Items.Count > 0) { list.Focus(); list.SelectedIndices.Add(0); }
+            };
+            box.KeyUp += delegate { UpdateCaretPos(); };
+            box.MouseClick += delegate { UpdateCaretPos(); };
+            box.GotFocus += delegate { HideScopeMenu(); boxWrap.Invalidate(); caretOn = true; try { Native.HideCaret(box.Handle); } catch { } caretTimer.Start(); UpdateCaretPos(); RefreshPlaceholder(); };
+            box.LostFocus += delegate { boxWrap.Invalidate(); caretTimer.Stop(); if (caretLine != null) caretLine.Visible = false; RefreshPlaceholder(); };
+            boxWrap.Controls.Add(box);
+
+            phLabel = new Label();
+            phLabel.Text = I18n.T("searchPlaceholder");
+            phLabel.ForeColor = Theme.Placeholder;
+            phLabel.BackColor = Color.Transparent;
+            phLabel.Font = box.Font;
+            phLabel.TextAlign = ContentAlignment.MiddleLeft;
+            phLabel.Cursor = Cursors.IBeam;
+            phLabel.SetBounds(box.Left, box.Top, box.Width, box.Height);
+            phLabel.Click += delegate { box.Focus(); };
+            boxWrap.Controls.Add(phLabel);
+            RefreshPlaceholder();
+
+            list = new ListView();
+            list.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(32), ClientSize.Height - Dpi.S(154));
+            EnableDoubleBuffer(list);
+            Native.EnableListViewDoubleBuffer(list);
+            list.BackColor = Theme.RowBg;
+            list.ForeColor = Theme.Text;
+            list.BorderStyle = BorderStyle.None;
+            list.Font = new Font("Microsoft YaHei", 9.5f);
+            list.View = AppData.SearchView == "icon" ? View.LargeIcon : View.Details;
+            list.FullRowSelect = true;
+            list.HeaderStyle = ColumnHeaderStyle.Clickable;
+            list.MultiSelect = false;
+            list.LabelWrap = true;
+            list.AutoArrange = true;
+            list.ShowItemToolTips = true;
+            list.Columns.Add(I18n.T("colName"), Dpi.S(220));
+            list.Columns.Add(I18n.T("colLoc"), Dpi.S(300));
+            list.Columns.Add(I18n.T("colCreated"), Dpi.S(140));
+            list.Columns.Add(I18n.T("colModified"), Dpi.S(140));
+            list.Columns.Add(I18n.T("colSize"), Dpi.S(90));
+            foreach (ColumnHeader ch in list.Columns) ch.ImageIndex = -1;
+            list.ColumnClick += delegate(object s, ColumnClickEventArgs e)
+            {
+                if (sortCol == e.Column) sortAsc = !sortAsc;
+                else { sortCol = e.Column; sortAsc = true; }
+                RefreshHeaderArrows();
+                ApplyFilter();
+            };
+            list.GotFocus += delegate { HideScopeMenu(); };
+            smallIcons = new ImageList();
+            smallIcons.ImageSize = new Size(Dpi.S(16), Dpi.S(16));
+            smallIcons.ColorDepth = ColorDepth.Depth32Bit;
+            largeIcons = new ImageList();
+            largeIcons.ImageSize = new Size(Dpi.S(40), Dpi.S(40));
+            largeIcons.ColorDepth = ColorDepth.Depth32Bit;
+            list.SmallImageList = smallIcons;
+            list.LargeImageList = largeIcons;
+            // 0/1 当前列升/降序箭头，2 未排序列中性上箭头，文件图标从第 3 位起追加
+            smallIcons.Images.Add(ArrowBmp(true, true));
+            smallIcons.Images.Add(ArrowBmp(false, true));
+            smallIcons.Images.Add(ArrowBmp(true, false));
+            RefreshHeaderArrows();
+            emptyLab = new Label();
+            emptyLab.Text = I18n.T("searchEmpty");
+            emptyLab.ForeColor = Theme.Hint;
+            emptyLab.Font = new Font("Microsoft YaHei", 10f);
+            emptyLab.AutoSize = false;
+            emptyLab.TextAlign = ContentAlignment.MiddleCenter;
+            emptyLab.Visible = false;
+            Controls.Add(emptyLab);
+            list.DoubleClick += delegate { OpenSelected(); };
+            list.MouseUp += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Right) return;
+                ListViewItem hit = list.GetItemAt(e.X, e.Y);
+                if (hit == null) return;
+                list.SelectedItems.Clear();
+                hit.Selected = true;
+                string path = (string)hit.Tag;
+                ContextMenuStrip cm = new ContextMenuStrip();
+                Ui.StyleMenu(cm);
+                cm.Items.Add(I18n.T("open"), null, delegate { OpenSelected(); });
+                cm.Items.Add(I18n.T("preview"), null, delegate { PreviewForm.Show(path); });
+                cm.Items.Add(I18n.T("showInExplorer"), null, delegate
+                {
+                    try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
+                });
+                cm.Items.Add(I18n.T("copyPath"), null, delegate
+                {
+                    try { Clipboard.SetText(path); } catch { }
+                });
+                cm.Show(list, e.Location);
+            };
+            Controls.Add(list);
+
+            // 底部状态栏
+            statusBar = new Panel();
+            statusBar.BackColor = Theme.BarBg;
+            statusBar.SetBounds(0, ClientSize.Height - Dpi.S(28), ClientSize.Width, Dpi.S(28));
+            Controls.Add(statusBar);
+
+            status = new Label();
+            status.ForeColor = Theme.Hint;
+            status.Font = new Font("Microsoft YaHei", 9f);
+            status.BackColor = Color.Transparent;
+            status.TextAlign = ContentAlignment.MiddleLeft;
+            status.SetBounds(Dpi.S(14), 0, ClientSize.Width - Dpi.S(230), Dpi.S(28));
+            statusBar.Controls.Add(status);
+
+            prevBtn = new Button();
+            prevBtn.Text = "<";
+            prevBtn.FlatStyle = FlatStyle.Flat;
+            prevBtn.FlatAppearance.BorderSize = 0;
+            prevBtn.ForeColor = Theme.Hint;
+            prevBtn.BackColor = Color.Transparent;
+            prevBtn.Font = new Font("Microsoft YaHei", 10f);
+            prevBtn.SetBounds(ClientSize.Width - Dpi.S(126), 0, Dpi.S(28), Dpi.S(28));
+            prevBtn.Click += delegate { if (page > 0) { page--; ApplyFilter(); } };
+            statusBar.Controls.Add(prevBtn);
+
+            pageLabel = new Label();
+            pageLabel.ForeColor = Theme.Hint;
+            pageLabel.Font = new Font("Microsoft YaHei", 9f);
+            pageLabel.BackColor = Color.Transparent;
+            pageLabel.TextAlign = ContentAlignment.MiddleCenter;
+            pageLabel.SetBounds(ClientSize.Width - Dpi.S(94), 0, Dpi.S(48), Dpi.S(28));
+            statusBar.Controls.Add(pageLabel);
+
+            nextBtn = new Button();
+            nextBtn.Text = ">";
+            nextBtn.FlatStyle = FlatStyle.Flat;
+            nextBtn.FlatAppearance.BorderSize = 0;
+            nextBtn.ForeColor = Theme.Hint;
+            nextBtn.BackColor = Color.Transparent;
+            nextBtn.Font = new Font("Microsoft YaHei", 10f);
+            nextBtn.SetBounds(ClientSize.Width - Dpi.S(42), 0, Dpi.S(28), Dpi.S(28));
+            nextBtn.Click += delegate { page++; ApplyFilter(); };
+            statusBar.Controls.Add(nextBtn);
+
+            pageBox = new TextBox();
+            pageBox.Font = new Font("Microsoft YaHei", 9f);
+            pageBox.TextAlign = HorizontalAlignment.Center;
+            pageBox.BorderStyle = BorderStyle.FixedSingle;
+            pageBox.MaxLength = 6;
+            pageBox.SetBounds(ClientSize.Width - Dpi.S(180), Dpi.S(5), Dpi.S(44), Dpi.S(18));
+            statusBar.Controls.Add(pageBox);
+            pageBox.KeyDown += delegate(object s, KeyEventArgs k)
+            {
+                if (k.KeyCode == Keys.Enter) { JumpToPage(); k.SuppressKeyPress = true; }
+            };
+            pageBox.Leave += delegate { JumpToPage(); };
+            prevBtn.Visible = nextBtn.Visible = pageLabel.Visible = false;
+            pageBox.Visible = false;
+            // 按钮置顶，避免页码标签在其上层遮挡点击区域
+            prevBtn.BringToFront();
+            nextBtn.BringToFront();
+
+            deb = new System.Windows.Forms.Timer();
+            deb.Interval = 220;
+            deb.Tick += delegate { deb.Stop(); DoSearch(); };
+
+            animTimer = new System.Windows.Forms.Timer();
+            animTimer.Interval = 120;
+            animTimer.Tick += delegate { animFrame++; if (mag != null) mag.Invalidate(); };
+
+            MinimumSize = new Size(Dpi.S(640), Dpi.S(460));
+            grip = new Label();
+            grip.Cursor = Cursors.SizeNWSE;
+            grip.SetBounds(ClientSize.Width - Dpi.S(22), ClientSize.Height - Dpi.S(22), Dpi.S(18), Dpi.S(18));
+            grip.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                resizing = true;
+                dragStart = e.Location;
+                startSize = ClientSize;
+                grip.Capture = true;
+                // 拖动缩放期间挂起重绘，避免每帧擦除/闪烁
+                Native.SendMessage(Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
+                if (list != null && list.IsHandleCreated)
+                    Native.SendMessage(list.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
+            };
+            grip.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (!resizing) return;
+                int nw = Math.Max(MinimumSize.Width, startSize.Width + e.X - dragStart.X);
+                int nh = Math.Max(MinimumSize.Height, startSize.Height + e.Y - dragStart.Y);
+                Size = new Size(nw, nh);
+            };
+            grip.MouseUp += delegate
+            {
+                resizing = false;
+                if (list != null && list.IsHandleCreated)
+                    Native.SendMessage(list.Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
+                Native.SendMessage(Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
+                Invalidate(true);
+            };
+            Controls.Add(grip);
+            ApplyFilter();
+        }
+
+        static void EnableDoubleBuffer(Control c)
+        {
+            try
+            {
+                typeof(Control).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    .SetValue(c, true, null);
+            }
+            catch { }
+        }
+
+        void ApplyView(string view)
+        {
+            list.View = view == "icon" ? View.LargeIcon : View.Details;
+            AppData.SearchView = view;
+            AppData.SaveSettings();
+            RefreshViewButton();
+            ApplyIconSpacing();
+        }
+
+        // 图标视图按 12 列 × 6 行自适应排布：列宽/行高按客户区均摊，保证 12 列不超出宽度、底部不出现横向滑条
+        void ApplyIconSpacing()
+        {
+            if (list == null || list.View != View.LargeIcon || !list.IsHandleCreated) return;
+            int w = list.ClientSize.Width;
+            int h = list.ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
+            int cx = Math.Max(Dpi.S(60), w / IconCols);
+            int cy = Math.Max(Dpi.S(76), h / IconRows);
+            int lparam = (cy << 16) | (cx & 0xFFFF);
+            Native.SendMessage(list.Handle, LVM_SETICONSPACING, IntPtr.Zero, new IntPtr(lparam));
+            // 始终去掉底部横向滑条，纵向超出仍走竖向滚动
+            Native.ShowScrollBar(list.Handle, 0, false);
+        }
+
+        static readonly string[] CatKeys = { "all", "image", "doc", "video", "audio", "archive", "program", "folder" };
+        static readonly string[] CatLabels = { "catAll", "catImage", "catDoc", "catVideo", "catAudio", "catArchive", "catProgram", "catFolder" };
+
+        // 自绘工具栏图标：几何居中，不依赖字体符号字形重心
+        static void DrawBarIcon(Graphics g, string glyph, Rectangle r, Color color)
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            float cx = r.Left + r.Width / 2f, cy = r.Top + r.Height / 2f;
+            float size = Math.Min(r.Width, r.Height) - Dpi.S(8);
+            float half = size / 2f;
+            using (Pen p = new Pen(color, 1.6f))
+            using (SolidBrush br = new SolidBrush(color))
+            {
+                switch (glyph)
+                {
+                    case "■":
+                        g.FillRectangle(br, cx - half, cy - half, size, size);
+                        break;
+                    case "□":
+                        g.DrawRectangle(p, cx - half, cy - half, size, size);
+                        break;
+                    case "○":
+                        g.DrawEllipse(p, cx - half, cy - half, size, size);
+                        break;
+                    case "◆":
+                        g.FillPolygon(br, new[] {
+                            new PointF(cx, cy - half), new PointF(cx + half, cy),
+                            new PointF(cx, cy + half), new PointF(cx - half, cy) });
+                        break;
+                    case "★":
+                        g.FillPolygon(br, StarPoints(cx, cy, half, half * 0.45f));
+                        break;
+                    case "list":
+                        using (Pen tp = new Pen(color, 1.2f))
+                        {
+                            int bg = Dpi.S(4);
+                            for (int li = 0; li < 3; li++)
+                            {
+                                float ly = cy - bg + li * bg;
+                                g.DrawLine(tp, cx - half, ly, cx + half, ly);
+                            }
+                        }
+                        break;
+                    case "grid":
+                        float off = half * 0.5f, gs = half * 0.6f;
+                        g.FillRectangle(br, cx - off - gs / 2, cy - off - gs / 2, gs, gs);
+                        g.FillRectangle(br, cx + off - gs / 2, cy - off - gs / 2, gs, gs);
+                        g.FillRectangle(br, cx - off - gs / 2, cy + off - gs / 2, gs, gs);
+                        g.FillRectangle(br, cx + off - gs / 2, cy + off - gs / 2, gs, gs);
+                        break;
+                }
+            }
+        }
+
+        static PointF[] StarPoints(float cx, float cy, float outer, float inner)
+        {
+            PointF[] pts = new PointF[10];
+            for (int i = 0; i < 10; i++)
+            {
+                float r = (i % 2 == 0) ? outer : inner;
+                double a = -Math.PI / 2 + i * Math.PI / 5;
+                pts[i] = new PointF(cx + r * (float)Math.Cos(a), cy + r * (float)Math.Sin(a));
+            }
+            return pts;
+        }
+
+        Control MakeBarButton(string glyph, string text, int x)
+        {
+            BarRow row = new BarRow();
+            row.BackColor = Theme.Panel;
+            row.Cursor = Cursors.Hand;
+            row.Height = Dpi.S(28);
+            int pad = Dpi.S(6), gap = 0;
+
+            Panel ip = new Panel();
+            int iw = Dpi.S(18);
+            ip.Size = new Size(iw, row.Height);
+            ip.BackColor = Color.Transparent;
+            ip.Tag = glyph;
+            ip.Paint += delegate(object s, PaintEventArgs e) { DrawBarIcon(e.Graphics, (string)ip.Tag, ip.ClientRectangle, CaretFx.Orange); };
+
+            Label tl = new Label();
+            tl.Text = text;
+            tl.Font = new Font("Microsoft YaHei", 9f);
+            tl.ForeColor = CaretFx.Orange;
+            tl.BackColor = Color.Transparent;
+            tl.AutoSize = false;
+            tl.TextAlign = ContentAlignment.MiddleLeft;
+
+            row.Controls.Add(ip);
+            row.Controls.Add(tl);
+            tl.Width = tl.PreferredSize.Width;
+            tl.Height = row.Height;
+            int contentW = ip.Width + gap + tl.Width;
+            row.Width = contentW + 2 * pad;
+            ip.Location = new Point(pad, 0);
+            tl.Location = new Point(ip.Right + gap - Dpi.S(2), 0);
+            row.Tag = tl;
+
+            EventHandler enter = delegate { row.BackColor = Theme.RowBg; ip.BackColor = Theme.RowBg; tl.BackColor = Theme.RowBg; };
+            EventHandler leave = delegate { row.BackColor = Theme.Panel; ip.BackColor = Theme.Panel; tl.BackColor = Theme.Panel; };
+            row.MouseEnter += enter; ip.MouseEnter += enter; tl.MouseEnter += enter;
+            row.MouseLeave += leave; ip.MouseLeave += leave; tl.MouseLeave += leave;
+
+            EventHandler clickFwd = delegate { row.FireClick(); };
+            ip.Click += clickFwd; tl.Click += clickFwd;
+
+            row.SetBounds(x, Dpi.S(5), row.Width, row.Height);
+            toolBar.Controls.Add(row);
+            return row;
+        }
+
+        static void SetBarIcon(Control row, string glyph)
+        {
+            Control ip = row.Controls[0];
+            ip.Tag = glyph;
+            ip.Invalidate();
+        }
+
+        static void BarSetText(Control row, string text)
+        {
+            Panel p = (Panel)row;
+            Control ip = p.Controls[0];
+            Label tl = (Label)p.Controls[1];
+            tl.Text = text;
+            tl.Width = tl.PreferredSize.Width;
+            tl.Height = p.Height;
+            int pad = Dpi.S(6), gap = 0;
+            p.Width = pad + ip.Width + gap + tl.Width + pad;
+            ip.Location = new Point(pad, 0);
+            tl.Location = new Point(ip.Right + gap - Dpi.S(2), 0);
+        }
+
+        Bitmap ArrowBmp(bool up, bool active)
+        {
+            int sz = Dpi.S(14);
+            Bitmap bmp = new Bitmap(sz, sz, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                Color c = active ? CaretFx.Orange : Theme.Hint;
+                using (SolidBrush br = new SolidBrush(c))
+                {
+                    float cx = sz / 2f;
+                    float top = Dpi.S(4), bot = Dpi.S(10), half = Dpi.S(3);
+                    PointF[] pts;
+                    if (up)
+                        pts = new[] { new PointF(cx, top), new PointF(cx - half, bot), new PointF(cx + half, bot) };
+                    else
+                        pts = new[] { new PointF(cx, bot), new PointF(cx - half, top), new PointF(cx + half, top) };
+                    g.FillPolygon(br, pts);
+                }
+            }
+            return bmp;
+        }
+
+        void RefreshHeaderArrows()
+        {
+            if (list == null) return;
+            // 可排序列：名称/创建时间/修改时间/大小；位置列不可排序
+            bool[] sortable = { true, false, true, true, true };
+            for (int i = 0; i < list.Columns.Count; i++)
+            {
+                ColumnHeader ch = list.Columns[i];
+                if (i == sortCol)
+                    ch.ImageIndex = sortAsc ? 0 : 1;
+                else if (i < sortable.Length && sortable[i])
+                    ch.ImageIndex = 2;   // 未排序列默认带出中性上箭头
+                else
+                    ch.ImageIndex = -1;
+            }
+        }
+
+        void InitToolbar()
+        {
+            int gap = Dpi.S(2);         // 按钮间隔 2px
+            int x = Dpi.S(16);
+            catButton = MakeBarButton("□", CatLabel(), x);
+            x += catButton.Width + gap;
+            optButton = MakeBarButton("◆", I18n.T("optTitle"), x);
+            x += optButton.Width + gap;
+            bmButton = MakeBarButton("★", I18n.T("bmTitle"), x);
+            x += bmButton.Width + gap;
+            histButton = MakeBarButton("○", I18n.T("histTitle"), x);
+            x += histButton.Width + gap;
+
+            catButton.Click += delegate { ShowCatMenu(); };
+            optButton.Click += delegate { ShowOptMenu(); };
+            bmButton.Click += delegate { ShowBmMenu(); };
+            histButton.Click += delegate { ShowHistMenu(); };
+
+            // 视图切换与其余按钮一起靠左排列，宽度随文字自适应
+            string vtText = AppData.SearchView == "icon"
+                ? I18n.T("viewList") : I18n.T("viewIcon").TrimStart('■', ' ');
+            viewToggle = MakeBarButton(AppData.SearchView == "icon" ? "list" : "grid", vtText, x);
+            viewToggle.Click += delegate { ApplyView(AppData.SearchView == "icon" ? "list" : "icon"); };
+        }
+
+        string CatLabel()
+        {
+            for (int i = 0; i < CatKeys.Length; i++)
+                if (CatKeys[i] == category) return I18n.T(CatLabels[i]);
+            return I18n.T("catAll");
+        }
+
+        void ShowCatMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip();
+            Ui.StyleMenu(m);
+            for (int i = 0; i < CatKeys.Length; i++)
+            {
+                string key = CatKeys[i];
+                string label = I18n.T(CatLabels[i]);
+                ToolStripMenuItem it = new ToolStripMenuItem((category == key ? "● " : "   ") + label);
+                it.Click += delegate
+                {
+                    category = key;
+                    BarSetText(catButton, CatLabel());
+                    page = 0;
+                    ApplyFilter();
+                };
+                m.Items.Add(it);
+            }
+            m.Show(catButton, 0, catButton.Height);
+        }
+
+        void ShowOptMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip();
+            Ui.StyleMenu(m);
+            ToolStripMenuItem p = new ToolStripMenuItem(I18n.T("optPath")) { Checked = matchPath };
+            p.Click += delegate { matchPath = !matchPath; p.Checked = matchPath; page = 0; ApplyFilter(); };
+            ToolStripMenuItem c = new ToolStripMenuItem(I18n.T("optCase")) { Checked = matchCase };
+            c.Click += delegate { matchCase = !matchCase; c.Checked = matchCase; page = 0; ApplyFilter(); };
+            ToolStripMenuItem w = new ToolStripMenuItem(I18n.T("optWhole")) { Checked = wholeWord };
+            w.Click += delegate { wholeWord = !wholeWord; w.Checked = wholeWord; page = 0; ApplyFilter(); };
+            m.Items.Add(p); m.Items.Add(c); m.Items.Add(w);
+            m.Show(optButton, 0, optButton.Height);
+        }
+
+        void ShowBmMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip();
+            Ui.StyleMenu(m);
+            if (bookmarks.Count == 0)
+            {
+                ToolStripMenuItem none = new ToolStripMenuItem(I18n.T("bmEmpty")) { Enabled = false };
+                m.Items.Add(none);
+            }
+            foreach (Bookmark b in bookmarks)
+            {
+                Bookmark bb = b;
+                ToolStripMenuItem it = new ToolStripMenuItem(bb.Name);
+                it.Click += delegate
+                {
+                    box.Text = bb.Term;
+                    selectedScope = bb.Scope;
+                    category = bb.Category;
+                    scopeButton.Text = ScopeLabel(bb.Scope) + "   ▼";
+                    RefreshScopeIcon();
+                    BarSetText(catButton, CatLabel());
+                    page = 0;
+                    RebuildCache();
+                };
+                m.Items.Add(it);
+            }
+            m.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem save = new ToolStripMenuItem(I18n.T("bmSave"));
+            save.Click += delegate
+            {
+                string name = PromptName(I18n.T("bmPrompt"));
+                if (name == null || name.Trim().Length == 0) return;
+                bookmarks.Add(new Bookmark { Name = name.Trim(), Term = box.Text.Trim(), Scope = selectedScope, Category = category });
+                SaveBookmarks();
+            };
+            m.Items.Add(save);
+            m.Show(bmButton, 0, bmButton.Height);
+        }
+
+        void ShowHistMenu()
+        {
+            ContextMenuStrip m = new ContextMenuStrip();
+            Ui.StyleMenu(m);
+            if (history.Count == 0)
+            {
+                ToolStripMenuItem none = new ToolStripMenuItem(I18n.T("histEmpty")) { Enabled = false };
+                m.Items.Add(none);
+            }
+            foreach (string t in history)
+            {
+                string tt = t;
+                ToolStripMenuItem it = new ToolStripMenuItem(tt);
+                it.Click += delegate { box.Text = tt; page = 0; ApplyFilter(); box.Focus(); };
+                m.Items.Add(it);
+            }
+            m.Show(histButton, 0, histButton.Height);
+        }
+
+        string PromptName(string prompt)
+        {
+            using (Form dlg = new Form())
+            {
+                dlg.Icon = Ui.AppIcon();
+                dlg.Text = I18n.T("searchTitle");
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.MaximizeBox = false; dlg.MinimizeBox = false;
+                dlg.ShowInTaskbar = false;
+                dlg.ClientSize = new Size(Dpi.S(300), Dpi.S(128));
+                dlg.BackColor = Theme.WindowBg;
+                dlg.ForeColor = Theme.Text;
+                dlg.Font = new Font("Microsoft YaHei", 9f);
+                Label lb = new Label() { Text = prompt, Left = Dpi.S(16), Top = Dpi.S(14), Width = Dpi.S(268) };
+                TextBox tb = new TextBox() { Left = Dpi.S(16), Top = Dpi.S(40), Width = Dpi.S(268), BackColor = Theme.FieldBg, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle };
+                Button cancel = Ui.ModernButton(I18n.T("cancel"), false);
+                cancel.SetBounds(Dpi.S(16), Dpi.S(80), Dpi.S(96), Dpi.S(32));
+                Button ok = Ui.ModernButton(I18n.T("ok"), true);
+                ok.SetBounds(Dpi.S(172), Dpi.S(80), Dpi.S(96), Dpi.S(32));
+                cancel.DialogResult = DialogResult.Cancel;
+                ok.DialogResult = DialogResult.OK;
+                dlg.Controls.Add(lb); dlg.Controls.Add(tb); dlg.Controls.Add(ok); dlg.Controls.Add(cancel);
+                dlg.AcceptButton = ok; dlg.CancelButton = cancel;
+                tb.SelectAll();
+                return dlg.ShowDialog(this) == DialogResult.OK ? tb.Text : null;
+            }
+        }
+
+        void RefreshViewButton()
+        {
+            if (viewToggle == null) return;
+            bool icon = AppData.SearchView == "icon";
+            SetBarIcon(viewToggle, icon ? "list" : "grid");
+            string t = icon ? I18n.T("viewList") : I18n.T("viewIcon").TrimStart('■', ' ');
+            BarSetText(viewToggle, t);
+            viewToggle.BackColor = Theme.Panel;
+        }
+
+        void ToggleScopeMenu()
+        {
+            if (scopeMenu != null && scopeMenu.Visible) { HideScopeMenu(); return; }
+            ShowScopeMenu();
+        }
+
+        void HideScopeMenu()
+        {
+            if (scopeMenu != null) scopeMenu.Visible = false;
+        }
+
+        void ShowScopeMenu()
+        {
+            if (scopeMenu != null) { Controls.Remove(scopeMenu); scopeMenu.Dispose(); scopeMenu = null; }
+            menuLabels.Clear();
+            scopeMenu = new Panel();
+            scopeMenu.BackColor = Theme.FieldBg;
+            scopeMenu.BorderStyle = BorderStyle.FixedSingle;
+
+            int rowH = Dpi.S(32);
+            int y = 0;
+            int rowIndex = 0;
+
+            // 预设范围
+            foreach (string opt in scopeOptions)
+            {
+                string o = opt;
+                Panel row = MakeScopeRow(o, ScopeLabel(o), rowIndex == 0, delegate { PickScope(o); }, false);
+                row.SetBounds(0, y, scopeButton.Width, rowH);
+                y += rowH;
+                scopeMenu.Controls.Add(row);
+                rowIndex++;
+            }
+
+            // 选择文件夹：系统原生浏览对话框（和其他 Windows 程序一致）
+            Panel browseRow = MakeActionRow(I18n.T("scopeBrowse"), delegate
+            {
+                using (FolderBrowserDialog d = new FolderBrowserDialog())
+                {
+                    try { if (IsAbsDirScope(selectedScope)) d.SelectedPath = selectedScope; } catch { }
+                    if (d.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(d.SelectedPath))
+                        PickScope(d.SelectedPath);
+                }
+            });
+            browseRow.SetBounds(0, y, scopeButton.Width, rowH); y += rowH;
+            scopeMenu.Controls.Add(browseRow);
+
+            // 粘贴路径
+            Panel pasteRow = MakeActionRow(I18n.T("scopePaste"), delegate { TryPasteScopePath(); });
+            pasteRow.SetBounds(0, y, scopeButton.Width, rowH); y += rowH;
+            scopeMenu.Controls.Add(pasteRow);
+
+            // 分隔线
+            Panel sep = new Panel();
+            sep.BackColor = Theme.Hint;
+            sep.SetBounds(0, y, scopeButton.Width, Dpi.S(1)); y += Dpi.S(1);
+            scopeMenu.Controls.Add(sep);
+
+            // 收藏当前路径（当前为可访问绝对目录时）
+            if (IsAbsDirScope(selectedScope))
+            {
+                Panel favAdd = MakeActionRow(I18n.T("scopeFavAdd"), delegate { AddFavPath(selectedScope); });
+                favAdd.SetBounds(0, y, scopeButton.Width, rowH); y += rowH;
+                scopeMenu.Controls.Add(favAdd);
+            }
+
+            // 收藏路径（固定在菜单最下方）
+            if (AppData.ScopeFavPaths.Count == 0)
+            {
+                Panel empty = MakeActionRow(I18n.T("scopeFavEmpty"), null);
+                empty.SetBounds(0, y, scopeButton.Width, rowH); y += rowH;
+                scopeMenu.Controls.Add(empty);
+            }
+            else
+            {
+                foreach (string fp in AppData.ScopeFavPaths)
+                {
+                    string f = fp;
+                    Panel row = MakeScopeRow(f, ScopeLabel(f), false, delegate { PickScope(f); }, true);
+                    row.SetBounds(0, y, scopeButton.Width, rowH); y += rowH;
+                    string ff = f;
+                    row.MouseClick += delegate(object s, MouseEventArgs e)
+                    {
+                        if (e.Button == MouseButtons.Right) { RemoveFavPath(ff); HideScopeMenu(); ShowScopeMenu(); }
+                    };
+                    scopeMenu.Controls.Add(row);
+                }
+            }
+
+            Controls.Add(scopeMenu);
+            scopeMenu.SetBounds(scopeButton.Left, scopeButton.Bottom + Dpi.S(4), scopeButton.Width, y);
+            scopeMenu.Visible = true;
+            scopeMenu.BringToFront();
+        }
+
+        Panel MakeScopeRow(string opt, string label, bool bold, Action onClick, bool fav)
+        {
+            Panel row = new Panel();
+            row.Cursor = Cursors.Hand;
+            int rowH = Dpi.S(32);
+            int isz = Dpi.S(16);
+            bool top = opt == "thisPc";
+            int iconX = top ? Dpi.S(10) : Dpi.S(30);
+            int labelX = iconX + isz + Dpi.S(2);
+            PictureBox pic = new PictureBox();
+            pic.BackColor = Color.Transparent;
+            pic.SizeMode = PictureBoxSizeMode.Zoom;
+            pic.Size = new Size(isz, isz);
+            pic.Location = new Point(iconX, (rowH - isz) / 2);
+            try
+            {
+                Bitmap bmp = Icons.SmallIcon(ScopeIconPath(opt), true);
+                if (bmp != null) pic.Image = bmp;
+            }
+            catch { }
+            Label mi = new Label();
+            mi.Text = label;
+            mi.Font = new Font("Microsoft YaHei", 9f, bold ? FontStyle.Bold : FontStyle.Regular);
+            mi.ForeColor = Theme.Text;
+            mi.TextAlign = ContentAlignment.MiddleLeft;
+            mi.SetBounds(labelX, 0, row.Width - labelX, rowH);
+            mi.Cursor = Cursors.Hand;
+            EventHandler enter = delegate { row.BackColor = Theme.Panel; mi.BackColor = Theme.Panel; };
+            EventHandler leave = delegate { row.BackColor = Theme.FieldBg; mi.BackColor = Theme.FieldBg; };
+            row.MouseEnter += enter; mi.MouseEnter += enter; pic.MouseEnter += enter;
+            row.MouseLeave += leave; mi.MouseLeave += leave; pic.MouseLeave += leave;
+            EventHandler click = delegate { onClick(); };
+            row.Click += click; mi.Click += click; pic.Click += click;
+            row.Controls.Add(pic);
+            row.Controls.Add(mi);
+            if (!fav) menuLabels.Add(mi);
+            return row;
+        }
+
+        Panel MakeActionRow(string label, Action onClick)
+        {
+            Panel row = new Panel();
+            row.Cursor = onClick == null ? Cursors.Default : Cursors.Hand;
+            int rowH = Dpi.S(30);
+            Label mi = new Label();
+            mi.Text = label;
+            mi.Font = new Font("Microsoft YaHei", 9f);
+            mi.ForeColor = Theme.Text;
+            mi.TextAlign = ContentAlignment.MiddleLeft;
+            mi.Padding = new Padding(Dpi.S(10), 0, 0, 0);
+            mi.SetBounds(0, 0, row.Width, rowH);
+            EventHandler enter = delegate { row.BackColor = Theme.Panel; mi.BackColor = Theme.Panel; };
+            EventHandler leave = delegate { row.BackColor = Theme.FieldBg; mi.BackColor = Theme.FieldBg; };
+            row.MouseEnter += enter; mi.MouseEnter += enter;
+            row.MouseLeave += leave; mi.MouseLeave += leave;
+            if (onClick != null)
+            {
+                EventHandler c = delegate { onClick(); };
+                row.Click += c; mi.Click += c;
+            }
+            row.Controls.Add(mi);
+            return row;
+        }
+
+        static bool IsAbsDirScope(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            if (s.StartsWith("shell:", StringComparison.Ordinal) || s == "thisPc") return false;
+            return Directory.Exists(s);
+        }
+
+        void TryPasteScopePath()
+        {
+            string raw = "";
+            try { raw = Clipboard.GetText(); } catch { }
+            if (raw == null) raw = "";
+            raw = raw.Trim().Trim('"').Trim();
+            string full = "";
+            try { full = Path.GetFullPath(raw); } catch { full = ""; }
+            if (full.Length == 0 || !Directory.Exists(full))
+            {
+                MsgBox.Show(this, I18n.T("scopePasteBad"), I18n.T("searchTitle"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            PickScope(full);
+        }
+
+        void AddFavPath(string p)
+        {
+            string full = p;
+            try { full = Path.GetFullPath(p); } catch { }
+            if (!IsAbsDirScope(full)) return;
+            if (AppData.ScopeFavPaths.Exists(delegate(string x) { return string.Equals(x, full, StringComparison.OrdinalIgnoreCase); }))
+            {
+                MsgBox.Show(this, I18n.T("scopeFavDup"), I18n.T("searchTitle"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            AppData.ScopeFavPaths.Add(full);
+            AppData.SaveSettings();
+            HideScopeMenu();
+            ShowScopeMenu();
+        }
+
+        void RemoveFavPath(string p)
+        {
+            for (int i = AppData.ScopeFavPaths.Count - 1; i >= 0; i--)
+                if (string.Equals(AppData.ScopeFavPaths[i], p, StringComparison.OrdinalIgnoreCase))
+                    AppData.ScopeFavPaths.RemoveAt(i);
+            AppData.SaveSettings();
+        }
+
+        void PickScope(string opt)
+        {
+            if (opt == "thisPc")
+            {
+                MsgBox.Show(this, I18n.T("thisPcReject"), I18n.T("searchTitle"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                HideScopeMenu();
+                try { Activate(); } catch { }
+                box.Focus();
+                return;
+            }
+            page = 0;
+            selectedScope = opt;
+            scopeButton.Text = ScopeLabel(opt) + "   ▼";
+            RefreshScopeIcon();
+            HideScopeMenu();
+            RebuildCache();
+            try { Activate(); } catch { }
+            box.Focus();
+            box.Select();
+        }
+
+        int AddIcon(string path)
+        {
+            if (iconIdx.ContainsKey(path)) return iconIdx[path];
+            int idx = smallIcons.Images.Count;
+            try
+            {
+                Bitmap b = Icons.Get(path, Directory.Exists(path));
+                if (b != null) { smallIcons.Images.Add(b); largeIcons.Images.Add(b); }
+            }
+            catch { }
+            iconIdx[path] = idx;
+            return idx;
+        }
+
+        // 范围内部用规范 id 存储，界面显示走本地化文案；字面路径原样显示
+        static string ShellPath(string id)
+        {
+            string profile = Environment.GetEnvironmentVariable("USERPROFILE");
+            switch (id)
+            {
+                case "shell:Desktop": return AppData.Desktop;
+                case "shell:Downloads": return Path.Combine(profile, "Downloads");
+                case "shell:Documents": return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                case "shell:Pictures": return Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                case "shell:Music": return Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
+                case "shell:Videos": return Path.Combine(profile, "Videos");
+                default: return null;
+            }
+        }
+
+        void RefreshScopeIcon()
+        {
+            if (scopeIconPic == null) return;
+            Bitmap bmp = Icons.SmallIcon(ScopeIconPath(selectedScope), true);
+            if (bmp != null)
+            {
+                if (scopeIconBmp != null) scopeIconBmp.Dispose();
+                scopeIconBmp = bmp;
+                scopeIconPic.Image = bmp;
+            }
+        }
+
+        static string ScopeLabel(string id)        {
+            switch (id)
+            {
+                case "thisPc": return I18n.T("scopeThisPc");
+                case "shell:Desktop": return I18n.T("scopeDesktop");
+                case "shell:Downloads": return I18n.T("scopeDownloads");
+                case "shell:Documents": return I18n.T("scopeDocuments");
+                case "shell:Pictures": return I18n.T("scopePictures");
+                case "shell:Music": return I18n.T("scopeMusic");
+                case "shell:Videos": return I18n.T("scopeVideos");
+                default:
+                    if (id.EndsWith(":\\", StringComparison.Ordinal)) return id.TrimEnd('\\');
+                    if (Directory.Exists(id))
+                    {
+                        string n = Path.GetFileName(id.TrimEnd('\\'));
+                        return n.Length > 0 ? n : id;
+                    }
+                    return id;
+            }
+        }
+
+        // 取系统图标所用的路径/CLSID
+        static string ScopeIconPath(string id)
+        {
+            if (id == "thisPc") return "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+            if (id.StartsWith("shell:", StringComparison.Ordinal)) return ShellPath(id);
+            return id;
+        }
+
+        List<string> ResolveScopeRoots()
+        {
+            List<string> roots = new List<string>();
+            string sel = selectedScope;
+            if (sel == "thisPc")
+            {
+                try
+                {
+                    foreach (DriveInfo dr in DriveInfo.GetDrives())
+                        if (dr.DriveType == DriveType.Fixed && dr.IsReady) roots.Add(dr.Name);
+                }
+                catch { }
+                foreach (string sh in new[] { "shell:Desktop", "shell:Downloads", "shell:Documents", "shell:Pictures", "shell:Music", "shell:Videos" })
+                {
+                    string p = ShellPath(sh);
+                    if (!string.IsNullOrEmpty(p) && Directory.Exists(p) && !roots.Contains(p)) roots.Add(p);
+                }
+            }
+            else if (sel.StartsWith("shell:", StringComparison.Ordinal))
+            {
+                string p = ShellPath(sel);
+                if (!string.IsNullOrEmpty(p) && Directory.Exists(p)) roots.Add(p);
+            }
+            else
+            {
+                string root = sel;
+                if (root.Length == 2 && root[1] == ':') root += "\\";
+                else if (root.EndsWith(":", StringComparison.Ordinal)) root += "\\";
+                roots.Add(root);
+            }
+            // 无论当前范围如何，始终纳入各方格目录：拖进方格的文件也能被搜到
+            foreach (GridCfg g in AppData.Grids)
+            {
+                string gd = AppData.GridDir(g);
+                if (!roots.Contains(gd)) roots.Add(gd);
+            }
+            return roots;
+        }
+
+        void RebuildCache()
+        {
+            StopWatchers();
+            int v = ++indexVersion;
+            lock (indexLock) { index.Clear(); indexSet.Clear(); }
+            // 切换范围先清空旧的文件列表，避免后台索引期间残留上一次结果误导用户
+            if (list != null) list.Items.Clear();
+            page = 0;
+            status.Text = I18n.T("indexBusy");
+            SetSearching(true);
+            List<string> roots = ResolveScopeRoots();
+            // 盘符 / 此电脑属于宽范围：浅层遍历且最多取前 PageSize 条，避免在大盘符上全盘长时间遍历；
+            // 个人目录保留较大上限，保证结果超过一页时可以正常翻页
+            bool broad = selectedScope == "thisPc"
+                || (!selectedScope.StartsWith("shell:", StringComparison.Ordinal) && selectedScope.Length > 1 && selectedScope[1] == ':');
+            int depthLimit = broad ? 3 : MaxDepth;
+            int limit = broad ? PageSize : MaxFiles;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<FileRec> found = new List<FileRec>();
+                foreach (string r in roots) Walk(r, found, 0, depthLimit, limit);
+                if (disposed || v != indexVersion) return;
+                lock (indexLock)
+                {
+                    foreach (FileRec rec in found) { index.Add(rec); indexSet.Add(rec.Path); }
+                }
+                try { BeginInvoke((MethodInvoker)delegate
+                {
+                    if (v != indexVersion || disposed) return;
+                    StartWatchers(roots);
+                    ApplyFilter();
+                    SetSearching(false);
+                }); }
+                catch { }
+            });
+        }
+
+        static bool ShouldSkipDir(string dir)
+        {
+            string name = Path.GetFileName(dir.TrimEnd('\\')).ToLowerInvariant();
+            foreach (string s in SkipDirs) if (name == s) return true;
+            return false;
+        }
+
+        FileRec NewRec(string path, bool isDir)
+        {
+            FileRec r = new FileRec();
+            r.Path = path;
+            r.IsDir = isDir;
+            r.Name = Path.GetFileName(path.TrimEnd('\\'));
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                r.Created = fi.CreationTime;
+                r.Modified = fi.LastWriteTime;
+                r.Size = isDir ? 0 : fi.Length;
+            }
+            catch
+            {
+                r.Created = DateTime.MinValue;
+                r.Modified = DateTime.MinValue;
+                r.Size = 0;
+            }
+            return r;
+        }
+
+        static readonly string[] ExtImage = { "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff", "png" };
+        static readonly string[] ExtDoc = { "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "txt", "rtf", "md", "csv", "wps", "et", "dps" };
+        static readonly string[] ExtVideo = { "mp4", "avi", "mkv", "mov", "wmv", "flv", "webm", "mpeg", "mpg", "m4v" };
+        static readonly string[] ExtAudio = { "mp3", "wav", "flac", "aac", "ogg", "wma", "m4a", "ape" };
+        static readonly string[] ExtArchive = { "zip", "rar", "7z", "tar", "gz", "bz2", "iso", "cab" };
+        static readonly string[] ExtProgram = { "exe", "msi", "dll", "bat", "cmd", "com" };
+
+        static string ExtOf(string path)
+        {
+            string e = Path.GetExtension(path);
+            return e.StartsWith(".") ? e.Substring(1).ToLowerInvariant() : e.ToLowerInvariant();
+        }
+
+        static string CategoryOf(FileRec rec)
+        {
+            if (rec.IsDir) return "folder";
+            string e = ExtOf(rec.Path);
+            if (Array.IndexOf(ExtImage, e) >= 0) return "image";
+            if (Array.IndexOf(ExtDoc, e) >= 0) return "doc";
+            if (Array.IndexOf(ExtVideo, e) >= 0) return "video";
+            if (Array.IndexOf(ExtAudio, e) >= 0) return "audio";
+            if (Array.IndexOf(ExtArchive, e) >= 0) return "archive";
+            if (Array.IndexOf(ExtProgram, e) >= 0) return "program";
+            return "file";
+        }
+
+        static string FormatSize(long n)
+        {
+            if (n <= 0) return "";
+            string[] u = { "B", "KB", "MB", "GB" };
+            double v = n; int i = 0;
+            while (v >= 1024 && i < u.Length - 1) { v /= 1024; i++; }
+            return v.ToString(i == 0 ? "0" : "0.##") + " " + u[i];
+        }
+
+        static string HistoryFile { get { return Path.Combine(AppData.DataRoot, "search_history.txt"); } }
+        static string BookmarkFile { get { return Path.Combine(AppData.DataRoot, "search_bookmarks.ini"); } }
+
+        void LoadHistory()
+        {
+            history.Clear();
+            try
+            {
+                List<string> stored = GgDb.GetList("search_history");
+                if (stored.Count == 0 && File.Exists(HistoryFile))
+                {
+                    // 旧 search_history.txt 首次启动迁入 gege.db
+                    foreach (string l in File.ReadAllLines(HistoryFile, Encoding.UTF8)) { string t = l.Trim(); if (t.Length > 0 && !history.Contains(t)) history.Add(t); }
+                    if (history.Count > 0) SaveHistory();
+                    GgDb.ArchiveLegacy(HistoryFile);
+                    return;
+                }
+                foreach (string l in stored) { string t = l.Trim(); if (t.Length > 0 && !history.Contains(t)) history.Add(t); }
+            }
+            catch { }
+        }
+        void SaveHistory()
+        {
+            try { GgDb.SetList("search_history", history); } catch { }
+        }
+        void PushHistory(string term)
+        {
+            term = (term ?? "").Trim();
+            if (term.Length == 0) return;
+            history.Remove(term);
+            history.Insert(0, term);
+            while (history.Count > 20) history.RemoveAt(history.Count - 1);
+            SaveHistory();
+        }
+        void LoadBookmarks()
+        {
+            bookmarks.Clear();
+            try
+            {
+                List<string> stored = GgDb.GetList("search_bookmarks");
+                if (stored.Count == 0 && File.Exists(BookmarkFile))
+                {
+                    foreach (string l in File.ReadAllLines(BookmarkFile, Encoding.UTF8))
+                    {
+                        string[] p = l.Split('|');
+                        if (p.Length >= 4) bookmarks.Add(new Bookmark { Name = p[0], Term = p[1], Scope = p[2], Category = p[3] });
+                    }
+                    if (bookmarks.Count > 0) SaveBookmarks();
+                    GgDb.ArchiveLegacy(BookmarkFile);
+                    return;
+                }
+                foreach (string l in stored)
+                {
+                    string[] p = l.Split('|');
+                    if (p.Length >= 4) bookmarks.Add(new Bookmark { Name = p[0], Term = p[1], Scope = p[2], Category = p[3] });
+                }
+            }
+            catch { }
+        }
+        void SaveBookmarks()
+        {
+            try
+            {
+                List<string> lines = new List<string>();
+                foreach (Bookmark b in bookmarks) lines.Add(b.Name + "|" + b.Term + "|" + b.Scope + "|" + b.Category);
+                GgDb.SetList("search_bookmarks", lines);
+            }
+            catch { }
+        }
+
+        void Walk(string root, List<FileRec> found, int depth, int maxDepth, int limit)
+        {
+            if (found.Count >= limit || depth > maxDepth || !Directory.Exists(root)) return;
+            try
+            {
+                foreach (string f in Directory.GetFiles(root))
+                {
+                    if (IsHiddenPath(f) || IsShortcut(f)) continue;
+                    found.Add(NewRec(f, false));
+                    if (found.Count >= limit) return;
+                }
+                foreach (string d in Directory.GetDirectories(root))
+                {
+                    // 已收纳到桌面的文件夹被加了隐藏属性，但搜索仍需遍历其内容；仅跳过系统排除目录
+                    if (ShouldSkipDir(d)) continue;
+                    found.Add(NewRec(d, true));
+                    if (found.Count >= limit) return;
+                    Walk(d, found, depth + 1, maxDepth, limit);
+                    if (found.Count >= limit) return;
+                }
+            }
+            catch { }
+        }
+
+        void StopWatchers()
+        {
+            foreach (FileSystemWatcher w in watchers)
+            {
+                try
+                {
+                    w.EnableRaisingEvents = false;
+                    w.Created -= OnWatched;
+                    w.Deleted -= OnWatched;
+                    w.Renamed -= OnRenamed;
+                    w.Changed -= OnWatched;
+                    w.Dispose();
+                }
+                catch { }
+            }
+            watchers.Clear();
+        }
+
+        void StartWatchers(List<string> roots)
+        {
+            StopWatchers();
+            foreach (string root in roots)
+            {
+                if (!Directory.Exists(root)) continue;
+                try
+                {
+                    FileSystemWatcher w = new FileSystemWatcher();
+                    w.Path = root;
+                    w.IncludeSubdirectories = true;
+                    w.NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite;
+                    w.Created += OnWatched;
+                    w.Deleted += OnWatched;
+                    w.Renamed += OnRenamed;
+                    w.Changed += OnWatched;
+                    w.EnableRaisingEvents = true;
+                    watchers.Add(w);
+                }
+                catch { }
+            }
+        }
+
+        void OnWatched(object sender, FileSystemEventArgs e)
+        {
+            if (disposed) return;
+            try
+            {
+                if (e.ChangeType == WatcherChangeTypes.Created)
+                {
+                    bool isDir = Directory.Exists(e.FullPath);
+                    if (ShouldSkipDir(e.FullPath)) return;
+                    if (!isDir && (IsHiddenPath(e.FullPath) || IsShortcut(e.FullPath))) return;
+                    lock (indexLock)
+                    {
+                        if (!indexSet.Contains(e.FullPath))
+                        {
+                            FileRec r = NewRec(e.FullPath, isDir);
+                            index.Add(r);
+                            indexSet.Add(r.Path);
+                        }
+                    }
+                    RefreshAsync();
+                }
+                else if (e.ChangeType == WatcherChangeTypes.Deleted)
+                {
+                    lock (indexLock)
+                    {
+                        if (indexSet.Remove(e.FullPath))
+                            index.RemoveAll(delegate(FileRec r) { return string.Equals(r.Path, e.FullPath, StringComparison.OrdinalIgnoreCase); });
+                    }
+                    RefreshAsync();
+                }
+            }
+            catch { }
+        }
+
+        void OnRenamed(object sender, RenamedEventArgs e)
+        {
+            if (disposed) return;
+            try
+            {
+                lock (indexLock)
+                {
+                    if (indexSet.Remove(e.OldFullPath))
+                        index.RemoveAll(delegate(FileRec r) { return string.Equals(r.Path, e.OldFullPath, StringComparison.OrdinalIgnoreCase); });
+                    bool newDir = Directory.Exists(e.FullPath);
+                    bool hiddenFile = !newDir && IsHiddenPath(e.FullPath);
+                    if (!ShouldSkipDir(e.FullPath) && !hiddenFile && (newDir || !IsShortcut(e.FullPath)))
+                    {
+                        if (!indexSet.Contains(e.FullPath))
+                        {
+                            FileRec r = NewRec(e.FullPath, newDir);
+                            index.Add(r);
+                            indexSet.Add(r.Path);
+                        }
+                    }
+                }
+                RefreshAsync();
+            }
+            catch { }
+        }
+
+        void RefreshAsync()
+        {
+            if (disposed) return;
+            try { BeginInvoke((MethodInvoker)delegate { deb.Stop(); deb.Start(); }); }
+            catch { }
+        }
+
+        void ToggleMaximize()
+        {
+            if (!maximized)
+            {
+                restoreBounds = Bounds;
+                maximized = true;
+                Screen scr = Screen.FromControl(this);
+                Bounds = scr.WorkingArea;
+            }
+            else
+            {
+                maximized = false;
+                Bounds = restoreBounds;
+            }
+            if (maxLabel != null) maxLabel.Invalidate();
+        }
+
+        void SetSearching(bool on)
+        {
+            if (searching == on) return;
+            searching = on;
+            if (animTimer != null) { if (on) animTimer.Start(); else animTimer.Stop(); }
+            if (mag != null) mag.Invalidate();
+        }
+
+        static readonly Color SearchYellow = Color.FromArgb(245, 188, 42);
+        static readonly Color SearchFieldBg = Color.FromArgb(242, 243, 247);
+
+        // 占位提示词：空文本且未聚焦时显示，聚焦即清空
+        void RefreshPlaceholder()
+        {
+            if (phLabel == null || box == null) return;
+            phLabel.Visible = box.Text.Length == 0 && !box.Focused;
+        }
+
+        // 自绘橙色光标：跟随系统光标位置，聚焦时闪烁显示
+        void UpdateCaretPos()
+        {
+            if (box == null || caretLine == null || box.IsDisposed || caretLine.IsDisposed) return;
+            if (!box.Focused) { caretLine.Visible = false; return; }
+            Point p;
+            if (Native.GetCaretPos(out p))
+            {
+                int fh = box.Font.Height;
+                caretLine.Height = fh;
+                int cy = (box.Height - fh) / 2;
+                caretLine.Location = new Point(p.X - caretLine.Width / 2, cy);
+            }
+            caretLine.Visible = caretOn;
+        }
+
+        // 空闲：黄色加粗放大镜，按图标面板尺寸水平垂直居中
+        void DrawMagnifier(Graphics g)
+        {
+            float cx = mag.Width / 2f, cy = mag.Height / 2f;
+            float r = Math.Min(mag.Width, mag.Height) / 4.5f;
+            using (Pen p = new Pen(SearchYellow, 2.6f))
+            {
+                g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
+                g.DrawLine(p, cx + r * 0.7f, cy + r * 0.7f, cx + r + 5f, cy + r + 5f);
+            }
+        }
+
+        // 搜索中：整个放大镜一起呼吸缩放 + 上下浮动，外圈淡环脉动扩散，整体联动而非只动手柄
+        void DrawSearchMagnifier(Graphics g, int frame)
+        {
+            float cx = mag.Width / 2f, cy = mag.Height / 2f;
+            float baseR = Math.Min(mag.Width, mag.Height) / 4.5f;
+            double ph = frame * 0.55;
+            float scale = 1f + (float)Math.Sin(ph) * 0.14f;
+            float bob = (float)Math.Sin(ph) * 1.5f;
+            float r = baseR * scale;
+            float y = cy + bob;
+            // 外层淡环脉动扩散
+            float ringR = r + 3f + (float)((Math.Sin(ph) + 1.0) / 2.0 * 4.0);
+            using (Pen op = new Pen(Color.FromArgb(70, SearchYellow), 1.5f))
+                g.DrawEllipse(op, cx - ringR, y - ringR, ringR * 2, ringR * 2);
+            using (Pen p = new Pen(SearchYellow, 2.6f))
+            {
+                g.DrawEllipse(p, cx - r, y - r, r * 2, r * 2);
+                g.DrawLine(p, cx + r * 0.7f, y + r * 0.7f, cx + r + 5f, y + r + 5f);
+            }
+        }
+
+        void DoSearch() { ApplyFilter(); }
+
+        static readonly char[] WordSep = { ' ', '.', '\\', '/', '_', '-', '(', ')', '[', ']', ',', ';', ':', '#', '@', '+', '~', '!' };
+
+        bool MatchText(string target, string tok)
+        {
+            if (target == null || tok == null) return false;
+            StringComparison cmp = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            if (wholeWord)
+            {
+                foreach (string w in target.Split(WordSep))
+                    if (w.Equals(tok, cmp)) return true;
+                return false;
+            }
+            return target.IndexOf(tok, cmp) >= 0;
+        }
+
+        bool MatchRec(FileRec rec, List<string> include, List<string> exclude)
+        {
+            string target = matchPath ? rec.Path : rec.Name;
+            foreach (string t in include) if (!MatchText(target, t)) return false;
+            foreach (string t in exclude) if (MatchText(target, t)) return false;
+            return true;
+        }
+
+        void ApplyFilter()
+        {
+            string q = box == null ? "" : box.Text.Trim();
+            // suspend 原生重绘，避免在清空/重建 ImageList 与列表项的过程中
+            // comctl32 在 WndProc 里读到半更新状态而崩溃（自测#19）
+            list.BeginUpdate();
+            list.Items.Clear();
+            results.Clear();
+            iconIdx.Clear();
+            // 先在控件仍持有时解绑 ImageList，再清空/重建，最后绑定回去。
+            // 直接在绑定状态下 Clear 会让 comctl32 缓存的 HIMAGELIST 句柄失效，
+            // 重绘时按旧句柄取图触发原生 AccessViolation（自测#19 真机复现）。
+            list.SmallImageList = null;
+            list.LargeImageList = null;
+            smallIcons.Images.Clear();
+            largeIcons.Images.Clear();
+            smallIcons.Images.Add(ArrowBmp(true, true));
+            smallIcons.Images.Add(ArrowBmp(false, true));
+            smallIcons.Images.Add(ArrowBmp(true, false));
+            List<FileRec> snapshot;
+            lock (indexLock) snapshot = new List<FileRec>(index);
+            // 解析查询：空格分隔多词 AND，! 开头为排除词；支持匹配路径/大小写/全字
+            List<string> include = new List<string>(), exclude = new List<string>();
+            string raw = box == null ? "" : box.Text.Trim();
+            foreach (string tok in raw.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (tok.StartsWith("!")) { if (tok.Length > 1) exclude.Add(tok.Substring(1)); }
+                else include.Add(tok);
+            }
+            foreach (FileRec rec in snapshot)
+            {
+                if (category != "all" && CategoryOf(rec) != category) continue;
+                if (!MatchRec(rec, include, exclude)) continue;
+                results.Add(rec);
+            }
+            // 排序：文件夹优先；再按当前点击的列（名称/地址/创建时间/修改时间）正序或倒序
+            int dirSign = sortAsc ? 1 : -1;
+            results.Sort(delegate(FileRec a, FileRec b)
+            {
+                int d = (b.IsDir ? 1 : 0) - (a.IsDir ? 1 : 0);
+                if (d != 0) return d;
+                int n;
+                switch (sortCol)
+                {
+                    case 1:
+                        n = string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
+                        break;
+                    case 2:
+                        n = a.Created.Ticks.CompareTo(b.Created.Ticks);
+                        break;
+                    case 3:
+                        n = a.Modified.Ticks.CompareTo(b.Modified.Ticks);
+                        break;
+                    case 4:
+                        n = a.Size.CompareTo(b.Size);
+                        break;
+                    default:
+                        n = string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                        if (n != 0) break;
+                        n = string.Compare(Path.GetExtension(a.Path), Path.GetExtension(b.Path), StringComparison.OrdinalIgnoreCase);
+                        break;
+                }
+                return n * dirSign;
+            });
+            int total = results.Count;
+            int pages = Math.Max(1, (total + PageSize - 1) / PageSize);
+            if (page >= pages) page = pages - 1;
+            if (page < 0) page = 0;
+            int start = page * PageSize;
+            int end = Math.Min(total, start + PageSize);
+            for (int i = start; i < end; i++)
+            {
+                FileRec rec = results[i];
+                ListViewItem it = new ListViewItem(rec.Name);
+                it.SubItems.Add(rec.Path);
+                it.SubItems.Add(rec.Created == DateTime.MinValue ? "" : rec.Created.ToString("yyyy-MM-dd HH:mm"));
+                it.SubItems.Add(rec.Modified == DateTime.MinValue ? "" : rec.Modified.ToString("yyyy-MM-dd HH:mm"));
+                it.SubItems.Add(FormatSize(rec.Size));
+                it.ImageIndex = AddIcon(rec.Path);
+                it.Tag = rec.Path;
+                list.Items.Add(it);
+            }
+            list.SmallImageList = smallIcons;
+            list.LargeImageList = largeIcons;
+            list.EndUpdate();
+            bool multi = pages > 1;
+            prevBtn.Enabled = page > 0;
+            nextBtn.Enabled = page < pages - 1;
+            prevBtn.ForeColor = prevBtn.Enabled ? Theme.Text : Theme.Hint;
+            nextBtn.ForeColor = nextBtn.Enabled ? Theme.Text : Theme.Hint;
+            totalPages = pages;
+            prevBtn.Visible = nextBtn.Visible = pageLabel.Visible = multi;
+            pageLabel.Text = multi ? (page + 1) + "/" + pages : "";
+            if (pageBox != null)
+            {
+                pageBox.Visible = pages > 2;
+                pageBox.Text = multi ? (page + 1).ToString() : "";
+            }
+            status.Text = I18n.F("itemsCount", total);
+            // 输入关键字且结果超过一页时，弹窗提示使用右下角分页（同一关键字只提示一次）
+            if (q.Length > 0 && total > PageSize)
+            {
+                if (warnedQuery != q)
+                {
+                    warnedQuery = q;
+                    MsgBox.Show(this, I18n.T("overLimitHint"), I18n.T("searchTitle"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+            }
+            else
+            {
+                warnedQuery = "";
+            }
+            if (emptyLab != null)
+            {
+                emptyLab.Bounds = list.Bounds;
+                emptyLab.Visible = list.Items.Count == 0;
+                emptyLab.BringToFront();
+            }
+            if (list.Items.Count > 0) list.SelectedIndices.Add(0);
+            RefreshHeaderArrows();
+            ApplyIconSpacing();
+        }
+
+        void JumpToPage()
+        {
+            if (pageBox == null || jumpingPage) return;
+            int v;
+            if (!int.TryParse(pageBox.Text.Trim(), out v)) { pageBox.Text = ""; return; }
+            if (v < 1) v = 1;
+            if (v > totalPages) v = totalPages;
+            jumpingPage = true;
+            page = v - 1;
+            ApplyFilter();
+            jumpingPage = false;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            SuspendLayout();
+            Region old = Region;
+            using (GraphicsPath gp = Round(new Rectangle(0, 0, Width, Height), Dpi.S(16)))
+                Region = new Region(gp);
+            if (old != null) { old.Dispose(); old = null; }
+            if (list != null)
+            {
+                list.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(32), ClientSize.Height - Dpi.S(154));
+                ApplyIconSpacing();
+            }
+            if (emptyLab != null) emptyLab.Bounds = list.Bounds;
+            if (boxWrap != null)
+                boxWrap.SetBounds(Dpi.S(184), Dpi.S(84), ClientSize.Width - Dpi.S(200), Dpi.S(34));
+            if (box != null)
+                box.SetBounds(Dpi.S(32), Dpi.S(8), boxWrap.Width - Dpi.S(38), boxWrap.Height - Dpi.S(16));
+            if (phLabel != null)
+                phLabel.SetBounds(box.Left, box.Top, box.Width, box.Height);
+            if (statusBar != null)
+                statusBar.SetBounds(0, ClientSize.Height - Dpi.S(28), ClientSize.Width, Dpi.S(28));
+            if (status != null)
+                status.SetBounds(Dpi.S(14), 0, ClientSize.Width - Dpi.S(230), Dpi.S(28));
+            if (prevBtn != null)
+            {
+                prevBtn.SetBounds(ClientSize.Width - Dpi.S(126), 0, Dpi.S(28), Dpi.S(28));
+                pageLabel.SetBounds(ClientSize.Width - Dpi.S(94), 0, Dpi.S(48), Dpi.S(28));
+                nextBtn.SetBounds(ClientSize.Width - Dpi.S(42), 0, Dpi.S(28), Dpi.S(28));
+                if (pageBox != null)
+                    pageBox.SetBounds(ClientSize.Width - Dpi.S(180), Dpi.S(5), Dpi.S(44), Dpi.S(18));
+            }
+            if (grip != null)
+            {
+                grip.SetBounds(ClientSize.Width - Dpi.S(22), ClientSize.Height - Dpi.S(22), Dpi.S(18), Dpi.S(18));
+                grip.BringToFront();
+            }
+            if (bar != null)
+                bar.SetBounds(0, 0, ClientSize.Width, Dpi.S(40));
+            if (toolBar != null)
+                toolBar.SetBounds(0, Dpi.S(40), ClientSize.Width, Dpi.S(36));
+            if (closeLabel != null)
+            {
+                closeLabel.SetBounds(ClientSize.Width - Dpi.S(40), Dpi.S(6), Dpi.S(28), Dpi.S(28));
+                closeLabel.BringToFront();
+            }
+            if (maxLabel != null)
+            {
+                maxLabel.SetBounds(ClientSize.Width - Dpi.S(74), Dpi.S(6), Dpi.S(28), Dpi.S(28));
+                maxLabel.BringToFront();
+            }
+            if (minLabel != null)
+            {
+                minLabel.SetBounds(ClientSize.Width - Dpi.S(108), Dpi.S(6), Dpi.S(28), Dpi.S(28));
+                minLabel.BringToFront();
+            }
+            ResumeLayout(true);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_ERASEBKGND = 0x14;
+            if (m.Msg == WM_ERASEBKGND) { m.Result = (IntPtr)1; return; }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath gp = Round(new Rectangle(0, 0, Width - 1, Height - 1), Dpi.S(16)))
+            using (Pen pen = new Pen(Color.FromArgb(90, Theme.Hint.R, Theme.Hint.G, Theme.Hint.B), Math.Max(1f, Dpi.S(1))))
+                e.Graphics.DrawPath(pen, gp);
+        }
+
+        public static GraphicsPath Round(Rectangle r, int rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = Math.Max(2, rad * 2);
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        static bool IsShortcut(string p)
+        {
+            string e = Path.GetExtension(p).ToLower();
+            return e == ".lnk" || e == ".url";
+        }
+
+        static IEnumerable<string> SafeFiles(string root)
+        {
+            List<string> list = new List<string>();
+            try
+            {
+                foreach (string f in Directory.GetFiles(root))
+                    if (!IsHiddenPath(f)) list.Add(f);
+                foreach (string d in Directory.GetDirectories(root))
+                {
+                    if (IsHiddenPath(d)) continue;
+                    try { foreach (string f in Directory.GetFiles(d)) if (!IsHiddenPath(f)) list.Add(f); } catch { }
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        static bool IsHiddenPath(string p)
+        {
+            try { return (File.GetAttributes(p) & FileAttributes.Hidden) != 0; } catch { return false; }
+        }
+
+        string Shorten(string p)
+        {
+            if (p.StartsWith(AppData.DataRoot, StringComparison.OrdinalIgnoreCase)) return I18n.T("scopeGrids") + ": " + p.Substring(AppData.DataRoot.Length).TrimStart('\\');
+            if (p.StartsWith(AppData.Desktop, StringComparison.OrdinalIgnoreCase)) return I18n.T("scopeDesktop") + p.Substring(AppData.Desktop.Length);
+            return p;
+        }
+
+        void OpenSelected()
+        {
+            if (list.SelectedItems.Count == 0) return;
+            string path = (string)list.SelectedItems[0].Tag;
+            try { Process.Start(path); } catch (Exception ex) { MsgBox.Show(I18n.T("cannotOpen") + ex.Message); }
+        }
+
+        void ShowInExplorer()
+        {
+            if (list.SelectedItems.Count == 0) return;
+            string path = (string)list.SelectedItems[0].Tag;
+            try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
+        }
+
+        public void Reload()
+        {
+            Theme.Apply();
+            BackColor = Theme.WindowBg;
+            list.BackColor = Theme.RowBg;
+            list.ForeColor = Theme.Text;
+            box.BackColor = SearchFieldBg;
+            box.ForeColor = CaretFx.Orange;
+            if (boxWrap != null) { boxWrap.BackColor = SearchFieldBg; boxWrap.Invalidate(); }
+            if (phLabel != null) { phLabel.ForeColor = Theme.Placeholder; RefreshPlaceholder(); }
+            status.ForeColor = Theme.Hint;
+            if (bar != null) bar.BackColor = Theme.TopBar;
+            if (toolBar != null) toolBar.BackColor = Theme.BarBg;
+            if (closeLabel != null) closeLabel.BackColor = Theme.TopBar;
+            if (maxLabel != null) maxLabel.BackColor = Theme.TopBar;
+            if (minLabel != null) minLabel.BackColor = Theme.TopBar;
+            if (scopeButton != null)
+            {
+                scopeButton.BackColor = Theme.FieldBg;
+                scopeButton.ForeColor = Theme.Text;
+                scopeButton.FlatAppearance.BorderColor = Theme.Hint;
+                scopeButton.Text = ScopeLabel(selectedScope) + "   ▼";
+            }
+            if (scopeMenu != null)
+            {
+                scopeMenu.BackColor = Theme.FieldBg;
+                int mi = 0;
+                foreach (Label lab in menuLabels)
+                {
+                    lab.ForeColor = Theme.Text;
+                    if (mi < scopeOptions.Count) lab.Text = ScopeLabel(scopeOptions[mi]);
+                    mi++;
+                }
+            }
+            foreach (Control c in Controls)
+            {
+                if (c is Panel)
+                {
+                    c.BackColor = Theme.BarBg;
+                    foreach (Control child in c.Controls)
+                        if (child is Label) child.ForeColor = Theme.Text;
+                }
+            }
+            RefreshViewButton();
+            if (list.Columns.Count >= 5)
+            {
+                list.Columns[0].Text = I18n.T("colName");
+                list.Columns[1].Text = I18n.T("colLoc");
+                list.Columns[2].Text = I18n.T("colCreated");
+                list.Columns[3].Text = I18n.T("colModified");
+                list.Columns[4].Text = I18n.T("colSize");
+            }
+            DoSearch();
+            Invalidate(true);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            disposed = true;
+            indexVersion++;
+            StopWatchers();
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int cx = wa.X + (wa.Width - Width) / 2;
+            int cy = wa.Y + (wa.Height - Height) / 2;
+            Location = new Point(Math.Max(wa.X, cx), Math.Max(wa.Y, cy));
+            LoadHistory();
+            LoadBookmarks();
+            RebuildCache();
+            RefreshPlaceholder();
+        }
+    }
+
+    // ---------------------------------------------------------------- 托盘
+    // ---------------------------------------------------------------- 格格宝盒（快捷入口 + 个人书签）
+    // 把常用在线工具/开发者站点集中成一个轻量入口：所有链接用系统默认浏览器打开，不内嵌浏览器、
+    // 不抓取第三方内容；支持用户自建书签（存在 data\gege.db 的 box_bookmarks 表）。
+    static class BoxData
+    {
+        public static List<string[]> All = new List<string[]>();
+        static bool loaded;
+
+        static readonly string[,] Builtin = new string[,] {
+            { "在线工具", "EJson · JSON 格式化", "https://www.ejson.com/" },
+            { "在线工具", "BeJson · JSON 校验/转换", "https://www.bejson.com/" },
+            { "在线工具", "正则表达式测试", "https://regex101.com/" },
+            { "在线工具", "Unix 时间戳转换", "https://tool.chinaz.com/tools/unixtime.aspx" },
+            { "在线工具", "文本对比 Diff", "https://www.diffchecker.com/" },
+            { "在线工具", "字符编码/进制/颜色工具", "https://tool.oschina.net/" },
+            { "在线工具", "Cron 表达式生成", "https://crontab.guru/" },
+            { "在线工具", "curl 转代码", "https://curlconverter.com/" },
+            { "在线工具", "草料二维码", "https://cli.im/" },
+            { "开发资源", "GitHub", "https://github.com/" },
+            { "开发资源", "BootCDN 免费 CDN", "https://www.bootcdn.cn/" },
+            { "开发资源", "Stack Overflow", "https://stackoverflow.com/" },
+            { "开发资源", "LeetCode 力扣", "https://leetcode.cn/" },
+            { "开发资源", "掘金", "https://juejin.cn/" },
+            { "开发资源", "博客园", "https://www.cnblogs.com/" },
+            { "开发资源", "V2EX", "https://www.v2ex.com/" },
+            { "开发资源", "OSCHINA 开源中国", "https://www.oschina.net/" },
+            { "开发资源", "InfoQ", "https://www.infoq.cn/" },
+            { "传输网盘", "LocalSend 局域网互传", "https://localsend.org/" },
+            { "传输网盘", "PairDrop 网页互传", "https://pairdrop.net/" },
+            { "传输网盘", "文叔叔", "https://www.wenshushu.cn/" },
+            { "传输网盘", "百度网盘", "https://pan.baidu.com/" },
+            { "传输网盘", "123 云盘", "https://www.123pan.com/" },
+            { "图片素材", "Pexels", "https://www.pexels.com/" },
+            { "图片素材", "Pixabay", "https://pixabay.com/" },
+            { "图片素材", "Unsplash", "https://unsplash.com/" },
+            { "图片素材", "阿里巴巴矢量图标库", "https://www.iconfont.cn/" },
+            { "图片素材", "TinyPNG 图片压缩", "https://tinypng.com/" },
+            { "AI 工具", "DeepSeek", "https://www.deepseek.com/" },
+            { "AI 工具", "Kimi", "https://kimi.moonshot.cn/" },
+            { "AI 工具", "豆包", "https://www.doubao.com/" },
+            { "AI 工具", "通义千问", "https://tongyi.aliyun.com/" },
+            { "AI 工具", "智谱清言", "https://chatglm.cn/" },
+            { "音乐", "网易云音乐", "https://music.163.com/" },
+            { "音乐", "QQ 音乐", "https://y.qq.com/" },
+            { "音乐", "酷狗音乐", "https://www.kugou.com/" },
+            { "音乐", "酷我音乐", "https://www.kuwo.cn/" },
+            { "音乐", "Spotify", "https://open.spotify.com/" },
+            { "音乐", "YouTube Music", "https://music.youtube.com/" },
+            { "地图", "高德地图", "https://www.amap.com/" },
+            { "地图", "百度地图", "https://map.baidu.com/" },
+            { "地图", "腾讯地图", "https://map.qq.com/" },
+            { "地图", "OpenStreetMap", "https://www.openstreetmap.org/" },
+            { "新闻资讯", "今日头条", "https://www.toutiao.com/" },
+            { "新闻资讯", "澎湃新闻", "https://www.thepaper.cn/" },
+            { "新闻资讯", "新华网", "https://www.news.cn/" },
+            { "新闻资讯", "人民网", "http://www.people.com.cn/" },
+            { "新闻资讯", "中国新闻网", "https://www.chinanews.com.cn/" },
+            { "艺术", "故宫博物院", "https://www.dpm.org.cn/" },
+            { "艺术", "中国国家博物馆", "https://www.chnmuseum.cn/" },
+            { "艺术", "Google Arts & Culture", "https://artsandculture.google.com/" },
+            { "艺术", "站酷", "https://www.zcool.com.cn/" },
+            { "艺术", "豆瓣", "https://www.douban.com/" },
+            { "体育", "新浪体育", "https://sports.sina.com.cn/" },
+            { "体育", "腾讯体育", "https://sports.qq.com/" },
+            { "体育", "虎扑", "https://www.hupu.com/" },
+            { "体育", "奥林匹克官网", "https://olympics.com/" },
+            { "育儿", "宝宝树", "https://www.babytree.com/" },
+            { "育儿", "妈妈网", "https://www.mama.cn/" },
+            { "育儿", "育儿网", "https://www.ci123.com/" },
+            { "育儿", "UNICEF 中国", "https://www.unicef.cn/" },
+            { "邮箱", "QQ 邮箱", "https://mail.qq.com/" },
+            { "邮箱", "163 邮箱", "https://mail.163.com/" },
+            { "邮箱", "126 邮箱", "https://mail.126.com/" },
+            { "邮箱", "Gmail", "https://mail.google.com/" },
+            { "邮箱", "Outlook / Hotmail", "https://outlook.live.com/" },
+            { "邮箱", "新浪邮箱", "https://mail.sina.com.cn/" },
+            { "邮箱", "阿里云邮箱", "https://qiye.aliyun.com/" },
+            { "邮箱", "移动云盘邮箱", "https://mail.139.com/" },
+        };
+
+        public static void Ensure()
+        {
+            if (loaded) return;
+            loaded = true;
+            All.Clear();
+            for (int i = 0; i < Builtin.GetLength(0); i++)
+                All.Add(new string[] { Builtin[i, 0], Builtin[i, 1], Builtin[i, 2] });
+            try
+            {
+                List<string> stored = GgDb.GetList("box_bookmarks");
+                if (stored.Count == 0)
+                {
+                    string f = Path.Combine(AppData.DataRoot, "box.ini");
+                    if (File.Exists(f))
+                    {
+                        foreach (string raw in File.ReadAllLines(f, Encoding.UTF8))
+                        {
+                            string[] a = raw.Split('|');
+                            if (a.Length >= 3 && !string.IsNullOrEmpty(a[2])) All.Add(new string[] { "我的书签", a[0], a[2] });
+                        }
+                        SaveMine();
+                        GgDb.ArchiveLegacy(f);
+                    }
+                }
+                else
+                {
+                    foreach (string raw in stored)
+                    {
+                        string[] a = raw.Split('|');
+                        if (a.Length >= 2 && !string.IsNullOrEmpty(a[1])) All.Add(new string[] { "我的书签", a[0], a[1] });
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static void SaveMine()
+        {
+            try
+            {
+                List<string> lines = new List<string>();
+                foreach (string[] r in All)
+                    if (r[0] == "我的书签") lines.Add(r[1].Replace('|', ' ') + "|" + r[2].Replace('|', ' '));
+                GgDb.SetList("box_bookmarks", lines);
+            }
+            catch { }
+        }
+    }
+
+    // 空间体检：按大小 + MD5 找出内容完全相同的文件，勾选后移到回收站
+    class SpaceCheckForm : Form
+    {
+        TextBox dirBox;
+        Label stat;
+        ListView list;
+        GlassButton btnScan;
+        Button btnDel;
+        volatile bool scanning;
+        List<List<string>> groups = new List<List<string>>();
+
+        public SpaceCheckForm()
+        {
+            // 面板内已有标题，标题栏不再重复（只留 logo）
+            Text = "";
+            Icon = Ui.AppIcon();
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MinimizeBox = true; MaximizeBox = true; ShowInTaskbar = true;
+            ClientSize = new Size(Dpi.S(820), Dpi.S(540));
+            MinimumSize = new Size(Dpi.S(640), Dpi.S(420));
+            BackColor = Theme.WindowBg; ForeColor = Theme.Text;
+            Ui.ApplyDialogStyle(this);
+            Font = new Font("Microsoft YaHei", 9f);
+
+            Label title = new Label();
+            title.Text = I18n.T("spaceCheckTitle");
+            title.Font = new Font("Microsoft YaHei", 11.5f, FontStyle.Bold);
+            title.ForeColor = Theme.Text; title.AutoSize = true;
+            title.Location = new Point(Dpi.S(16), Dpi.S(12));
+            Controls.Add(title);
+
+            Label desc = new Label();
+            desc.Text = I18n.T("spaceCheckDesc");
+            desc.ForeColor = Theme.Hint; desc.AutoSize = true;
+            desc.Location = new Point(Dpi.S(16), Dpi.S(40));
+            Controls.Add(desc);
+
+            Label dl = new Label();
+            dl.Text = I18n.T("spaceCheckDir");
+            dl.ForeColor = Theme.Text; dl.AutoSize = true;
+            dl.Location = new Point(Dpi.S(16), Dpi.S(72));
+            Controls.Add(dl);
+
+            dirBox = new TextBox();
+            dirBox.BorderStyle = BorderStyle.FixedSingle;
+            dirBox.BackColor = Theme.FieldBg; dirBox.ForeColor = Theme.Text;
+            dirBox.SetBounds(Dpi.S(100), Dpi.S(68), Dpi.S(500), Dpi.S(26));
+            dirBox.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            dirBox.Text = AppData.Desktop;
+            Controls.Add(dirBox);
+
+            GlassButton pick = new GlassButton(I18n.T("spaceCheckPick"), false);
+            pick.Palette = WidgetTheme.Get(AppData.WidgetSkin);
+            pick.TextColor = WidgetTheme.Get(AppData.WidgetSkin).ListText;
+            pick.Pill = true;
+            pick.Font = new Font("Microsoft YaHei", 8.8f);
+            pick.SetBounds(Dpi.S(608), Dpi.S(65), Dpi.S(104), Dpi.S(32));
+            pick.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            pick.Click += delegate
+            {
+                using (FolderBrowserDialog d = new FolderBrowserDialog())
+                {
+                    try { if (dirBox.Text.Trim().Length > 0) d.SelectedPath = dirBox.Text.Trim(); } catch { }
+                    if (d.ShowDialog(this) == DialogResult.OK) dirBox.Text = d.SelectedPath;
+                }
+            };
+            Controls.Add(pick);
+
+            btnScan = new GlassButton(I18n.T("spaceCheckScan"), true);
+            btnScan.Palette = WidgetTheme.Get(AppData.WidgetSkin);
+            btnScan.PrimaryColor = WidgetTheme.Get(AppData.WidgetSkin).Highlight;
+            btnScan.Pill = true;
+            btnScan.Font = new Font("Microsoft YaHei", 8.8f);
+            btnScan.SetBounds(Dpi.S(722), Dpi.S(65), Dpi.S(84), Dpi.S(32));
+            btnScan.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnScan.Click += delegate { if (scanning) { scanning = false; } else { StartScan(); } };
+            Controls.Add(btnScan);
+
+            list = new ListView();
+            list.View = View.Details;
+            list.CheckBoxes = true;
+            list.FullRowSelect = true;
+            list.BorderStyle = BorderStyle.FixedSingle;
+            list.BackColor = Theme.FieldBg; list.ForeColor = Theme.Text;
+            list.SetBounds(Dpi.S(16), Dpi.S(108), Dpi.S(788), Dpi.S(360));
+            list.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            list.Columns.Add(I18n.T("spaceCheckCol"), Dpi.S(600));
+            list.Columns.Add(I18n.T("spaceCheckCol2"), Dpi.S(140));
+            list.DoubleClick += delegate { OpenSelected(); };
+            Controls.Add(list);
+
+            btnDel = Ui.ModernButton(I18n.T("spaceCheckDelAll"), false);
+            btnDel.SetBounds(Dpi.S(16), Dpi.S(484), Dpi.S(170), Dpi.S(34));
+            btnDel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnDel.Click += delegate { DeleteChecked(); };
+            Controls.Add(btnDel);
+
+            stat = new Label();
+            stat.ForeColor = Theme.Hint;
+            stat.AutoSize = false;
+            stat.TextAlign = ContentAlignment.MiddleRight;
+            stat.SetBounds(Dpi.S(200), Dpi.S(488), Dpi.S(604), Dpi.S(26));
+            stat.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            Controls.Add(stat);
+            Shown += delegate { StartScan(); };
+        }
+
+        void StartScan()
+        {
+            string dir = dirBox.Text.Trim();
+            if (dir.Length == 0 || !Directory.Exists(dir)) { stat.Text = I18n.T("spaceCheckNone"); return; }
+            scanning = true;
+            btnScan.Text = I18n.T("spaceCheckStop");
+            list.Items.Clear();
+            groups.Clear();
+            stat.Text = I18n.F("spaceCheckBusy", 0, 0);
+            Thread th = new Thread(delegate() { Scan(dir); });
+            th.IsBackground = true; th.Start();
+        }
+
+        void Scan(string dir)
+        {
+            Dictionary<long, List<string>> bySize = new Dictionary<long, List<string>>();
+            int total = 0;
+            try
+            {
+                Stack<string> st = new Stack<string>();
+                st.Push(dir);
+                while (st.Count > 0 && scanning)
+                {
+                    string cur = st.Pop();
+                    string[] files = null, dirs = null;
+                    try { files = Directory.GetFiles(cur); } catch { }
+                    try { dirs = Directory.GetDirectories(cur); } catch { }
+                    if (dirs != null)
+                        foreach (string d in dirs)
+                        {
+                            try { if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0) continue; } catch { continue; }
+                            st.Push(d);
+                        }
+                    if (files == null) continue;
+                    foreach (string f in files)
+                    {
+                        if (!scanning) break;
+                        long len = 0;
+                        try { len = new FileInfo(f).Length; } catch { continue; }
+                        total++;
+                        if (len < 1024) continue;
+                        List<string> l;
+                        if (!bySize.TryGetValue(len, out l)) { l = new List<string>(); bySize[len] = l; }
+                        l.Add(f);
+                        if (total % 200 == 0) UpdateStat(total, groups.Count);
+                    }
+                }
+                // 只对同尺寸出现多次的候选按内容 MD5 分组
+                List<List<string>> found = new List<List<string>>();
+                foreach (KeyValuePair<long, List<string>> kv in bySize)
+                {
+                    if (kv.Value.Count < 2) continue;
+                    Dictionary<string, List<string>> byHash = new Dictionary<string, List<string>>();
+                    foreach (string f in kv.Value)
+                    {
+                        if (!scanning) break;
+                        string h = Md5(f);
+                        if (h == null) continue;
+                        List<string> l;
+                        if (!byHash.TryGetValue(h, out l)) { l = new List<string>(); byHash[h] = l; }
+                        l.Add(f);
+                    }
+                    foreach (KeyValuePair<string, List<string>> hk in byHash)
+                        if (hk.Value.Count > 1) found.Add(hk.Value);
+                }
+                found.Sort(delegate(List<string> a, List<string> b)
+                {
+                    long sa = 0, sb = 0;
+                    try { sa = new FileInfo(a[0]).Length * (a.Count - 1); } catch { }
+                    try { sb = new FileInfo(b[0]).Length * (b.Count - 1); } catch { }
+                    return sb.CompareTo(sa);
+                });
+                groups = found;
+                if (!IsDisposed && IsHandleCreated) BeginInvoke((MethodInvoker)delegate { FillResults(total); });
+            }
+            catch { }
+        }
+
+        static string Md5(string file)
+        {
+            try
+            {
+                using (System.Security.Cryptography.MD5 md5 = System.Security.Cryptography.MD5.Create())
+                using (FileStream fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    byte[] h = md5.ComputeHash(fs);
+                    StringBuilder sb = new StringBuilder();
+                    foreach (byte b in h) sb.Append(b.ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch { return null; }
+        }
+
+        void UpdateStat(int total, int found)
+        {
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke((MethodInvoker)delegate { if (scanning) stat.Text = I18n.F("spaceCheckBusy", total, found); });
+            }
+            catch { }
+        }
+
+        void FillResults(int total)
+        {
+            scanning = false;
+            btnScan.Text = I18n.T("spaceCheckScan");
+            list.BeginUpdate();
+            list.Items.Clear();
+            long reclaim = 0;
+            int gi = 0;
+            foreach (List<string> g in groups)
+            {
+                gi++;
+                long len = 0;
+                try { len = new FileInfo(g[0]).Length; } catch { }
+                ListViewItem gItem = new ListViewItem(I18n.F("spaceCheckGroupFmt", gi, g.Count));
+                gItem.SubItems.Add(FormatSize(len * (g.Count - 1)));
+                gItem.Tag = null;
+                gItem.ForeColor = Theme.Text;
+                list.Items.Add(gItem);
+                for (int i = 0; i < g.Count; i++)
+                {
+                    ListViewItem it = new ListViewItem("    " + g[i]);
+                    it.SubItems.Add(FormatSize(len));
+                    it.Tag = g[i];
+                    it.Checked = i > 0;   // 默认保留第一份，其余勾选待清理
+                    list.Items.Add(it);
+                }
+                reclaim += len * (g.Count - 1);
+            }
+            list.EndUpdate();
+            if (groups.Count == 0) stat.Text = I18n.T("spaceCheckNone");
+            else stat.Text = I18n.F("spaceCheckDone", total, groups.Count, FormatSize(reclaim));
+        }
+
+        static string FormatSize(long n)
+        {
+            if (n < 1024) return n + " B";
+            if (n < 1024L * 1024) return (n / 1024.0).ToString("F1") + " KB";
+            if (n < 1024L * 1024 * 1024) return (n / 1024.0 / 1024.0).ToString("F1") + " MB";
+            return (n / 1024.0 / 1024.0 / 1024.0).ToString("F2") + " GB";
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct SHFILEOPSTRUCT
+        {
+            public IntPtr hwnd;
+            public uint wFunc;
+            public string pFrom;
+            public string pTo;
+            public ushort fFlags;
+            public bool fAnyOperationsAborted;
+            public IntPtr hNameMappings;
+            public string lpszProgressTitle;
+        }
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        static extern int SHFileOperation(ref SHFILEOPSTRUCT FileOp);
+
+        // 走 Shell 回收站，误删还能还原
+        static bool RecycleFile(string path)
+        {
+            try
+            {
+                SHFILEOPSTRUCT fs = new SHFILEOPSTRUCT();
+                fs.wFunc = 3;            // FO_DELETE
+                fs.pFrom = path + "\0\0";
+                fs.fFlags = 0x40 | 0x10; // FOF_ALLOWUNDO | FOF_NOCONFIRMATION
+                return SHFileOperation(ref fs) == 0;
+            }
+            catch { return false; }
+        }
+
+        void OpenSelected()
+        {
+            if (list.SelectedItems.Count == 0) return;
+            string p = list.SelectedItems[0].Tag as string;
+            if (string.IsNullOrEmpty(p)) return;
+            try { Process.Start("explorer.exe", "/select,\"" + p + "\""); } catch { }
+        }
+
+        void DeleteChecked()
+        {
+            List<string> dels = new List<string>();
+            foreach (ListViewItem it in list.Items)
+            {
+                if (it.Tag is string && it.Checked) dels.Add((string)it.Tag);
+            }
+            if (dels.Count == 0) return;
+            string confirm = AppData.Lang == "en"
+                ? "Move " + dels.Count + " file(s) to the recycle bin?"
+                : "将 " + dels.Count + " 个文件移到回收站？";
+            if (MsgBox.Show(this, confirm, I18n.T("spaceCheckTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            int ok = 0;
+            foreach (string f in dels)
+            {
+                if (RecycleFile(f)) ok++;
+            }
+            stat.Text = (AppData.Lang == "en" ? "Moved " + ok + " file(s) to recycle bin." : "已移入回收站 " + ok + " 个文件。");
+            StartScan();
+        }
+    }
+
+    // 格格宝盒「本地工具箱」：内嵌单文件离线 HTML，首次使用时释放到 data/box_tools.html 并用默认浏览器打开
+    static class BoxTools
+    {
+        public const string ResourceName = "box_tools.html";
+
+        public static string EnsureHtml()
+        {
+            string path = Path.Combine(AppData.DataRoot, ResourceName);
+            try
+            {
+                Directory.CreateDirectory(AppData.DataRoot);
+                byte[] bytes = null;
+                try
+                {
+                    using (Stream s = typeof(BoxTools).Assembly.GetManifestResourceStream(ResourceName))
+                    {
+                        if (s != null)
+                        {
+                            using (MemoryStream ms = new MemoryStream())
+                            {
+                                byte[] buf = new byte[65536]; int n;
+                                while ((n = s.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                                bytes = ms.ToArray();
+                            }
+                        }
+                    }
+                }
+                catch { }
+                if (bytes != null && bytes.Length > 0)
+                {
+                    bool write = true;
+                    if (File.Exists(path))
+                    {
+                        try
+                        {
+                            byte[] old = File.ReadAllBytes(path);
+                            if (old.Length == bytes.Length)
+                            {
+                                write = false;
+                                for (int i = 0; i < old.Length; i++) if (old[i] != bytes[i]) { write = true; break; }
+                            }
+                        }
+                        catch { }
+                    }
+                    if (write) File.WriteAllBytes(path, bytes);
+                }
+                else if (!File.Exists(path))
+                {
+                    // 探针等未内嵌资源的构建：写一份占位页，保证入口不报错
+                    File.WriteAllText(path, "<!DOCTYPE html><meta charset='utf-8'><title>GeGe Tools</title><p>Tools resource is not embedded in this build.</p>", Encoding.UTF8);
+                }
+            }
+            catch { }
+            return path;
+        }
+
+        public static void Open()
+        {
+            try
+            {
+                string p = EnsureHtml();
+                if (File.Exists(p)) Process.Start(p);
+            }
+            catch { }
+        }
+    }
+
+    // 宝盒卡片元数据：给每个内置站点配「图标字符 + 品牌色 + 一句话描述」。
+    // 全部离线静态数据，不抓取 favicon、不联网；用户自建书签按名称首字 + 稳定色板兜底。
+    static class BoxMeta
+    {
+        static readonly Dictionary<string, string> Glyphs = new Dictionary<string, string>();
+        static readonly Dictionary<string, Color> Colors = new Dictionary<string, Color>();
+        static readonly Dictionary<string, string[]> Descs = new Dictionary<string, string[]>();
+        static readonly Dictionary<string, string> Shorts = new Dictionary<string, string>();
+        static readonly Color[] Palette = {
+            Color.FromArgb(0x2F,0x80,0xC1), Color.FromArgb(0x27,0xA5,0x8B), Color.FromArgb(0xE0,0x7A,0x5F),
+            Color.FromArgb(0x7C,0x6F,0xC0), Color.FromArgb(0xD9,0x9A,0x3A), Color.FromArgb(0x4A,0x90,0xD9),
+            Color.FromArgb(0xC0,0x5F,0x7A), Color.FromArgb(0x5B,0x8C,0x5A)
+        };
+
+        static void Add(string name, string glyph, Color c, string zh, string en)
+        {
+            Add(name, glyph, c, zh, en, null);
+        }
+
+        static void Add(string name, string glyph, Color c, string zh, string en, string shortName)
+        {
+            Glyphs[name] = glyph; Colors[name] = c; Descs[name] = new string[] { zh, en };
+            if (!string.IsNullOrEmpty(shortName)) Shorts[name] = shortName;
+        }
+
+        static BoxMeta()
+        {
+            Add("EJson · JSON 格式化", "E", Color.FromArgb(0x18,0xA0,0x8A), "JSON 格式化", "JSON formatter", "EJson");
+            Add("BeJson · JSON 校验/转换", "B", Color.FromArgb(0x34,0x7E,0xD8), "JSON 校验转换", "JSON converter", "BeJson");
+            Add("正则表达式测试", ".*", Color.FromArgb(0xD6,0x4B,0x4B), "在线正则调试", "Regex tester", "正则测试");
+            Add("Unix 时间戳转换", "时", Color.FromArgb(0x4A,0x86,0xC8), "时间戳日期互转", "Timestamp / date", "时间戳转换");
+            Add("文本对比 Diff", "D", Color.FromArgb(0x4C,0x6E,0xB5), "文本差异比对", "Compare text", "文本对比");
+            Add("字符编码/进制/颜色工具", "码", Color.FromArgb(0x3F,0x9B,0x86), "编码与进制转换", "Encoding tools", "编码进制工具");
+            Add("Cron 表达式生成", "C", Color.FromArgb(0x6C,0x63,0xB5), "表达式生成解析", "Cron builder", "Cron 生成");
+            Add("curl 转代码", "c", Color.FromArgb(0x3B,0x7C,0xA6), "命令转多语言代码", "curl to code");
+            Add("草料二维码", "草", Color.FromArgb(0x2E,0xA8,0x6E), "二维码生成美化", "QR generator");
+            Add("GitHub", "G", Color.FromArgb(0x24,0x29,0x2E), "代码托管平台", "Code hosting");
+            Add("BootCDN 免费 CDN", "B", Color.FromArgb(0x2C,0xA0,0x75), "免费前端 CDN", "Frontend CDN", "BootCDN");
+            Add("Stack Overflow", "S", Color.FromArgb(0xF0,0x80,0x24), "程序员问答", "Developer Q&A");
+            Add("LeetCode 力扣", "L", Color.FromArgb(0xE3,0xA9,0x2B), "算法面试练习", "Coding practice", "LeetCode");
+            Add("掘金", "掘", Color.FromArgb(0x1E,0x80,0xEF), "技术文章社区", "Tech articles");
+            Add("博客园", "博", Color.FromArgb(0x33,0x96,0x63), "技术博客社区", "Dev blogging");
+            Add("V2EX", "V", Color.FromArgb(0x33,0x47,0x7A), "创意工作者社区", "Creator community");
+            Add("OSCHINA 开源中国", "O", Color.FromArgb(0x2E,0xA0,0x64), "开源技术社区", "Open source", "OSCHINA");
+            Add("InfoQ", "Q", Color.FromArgb(0xC9,0x40,0x40), "技术媒体资讯", "Tech media");
+            Add("LocalSend 局域网互传", "L", Color.FromArgb(0x36,0x8B,0xD6), "局域网互传", "LAN sharing", "LocalSend");
+            Add("PairDrop 网页互传", "P", Color.FromArgb(0x4A,0x8F,0xD8), "网页隔空互传", "Web sharing", "PairDrop");
+            Add("文叔叔", "文", Color.FromArgb(0xF2,0x8C,0x3C), "大文件传输", "Send big files");
+            Add("百度网盘", "百", Color.FromArgb(0x2F,0x7E,0xE5), "云存储与分享", "Cloud storage");
+            Add("123 云盘", "123", Color.FromArgb(0x3A,0x8E,0xDE), "高速云盘", "Fast cloud");
+            Add("Pexels", "P", Color.FromArgb(0x2B,0xA9,0x72), "免费图片视频", "Free photos");
+            Add("Pixabay", "P", Color.FromArgb(0x4E,0xA0,0x5C), "免费素材图库", "Free images");
+            Add("Unsplash", "U", Color.FromArgb(0x2B,0x2B,0x2B), "高质量摄影图", "Quality photos");
+            Add("阿里巴巴矢量图标库", "阿", Color.FromArgb(0xF0,0x7A,0x28), "SVG 图标素材", "SVG icons", "阿里图标库");
+            Add("TinyPNG 图片压缩", "T", Color.FromArgb(0xE0,0x5A,0x5A), "图片智能压缩", "Image compress", "TinyPNG");
+            Add("DeepSeek", "D", Color.FromArgb(0x4D,0x6B,0xFE), "大模型对话", "AI chat");
+            Add("Kimi", "K", Color.FromArgb(0x1F,0x24,0x33), "长文本 AI 助手", "Long-context AI");
+            Add("豆包", "豆", Color.FromArgb(0x3B,0x82,0xF6), "字节 AI 助手", "AI assistant");
+            Add("通义千问", "通", Color.FromArgb(0x7B,0x5C,0xE6), "阿里云大模型", "Alibaba LLM");
+            Add("智谱清言", "智", Color.FromArgb(0x38,0x74,0xE0), "智谱 AI 对话", "Zhipu AI chat");
+            Add("网易云音乐", "网", Color.FromArgb(0xC8,0x3B,0x3B), "云音乐与歌单", "Music streaming", "网易云");
+            Add("QQ 音乐", "Q", Color.FromArgb(0x1E,0xB5,0x5A), "曲库与推荐", "Music library", "QQ音乐");
+            Add("酷狗音乐", "K", Color.FromArgb(0x2F,0x86,0xE0), "音乐与 MV", "Music & MV", "酷狗");
+            Add("酷我音乐", "酷", Color.FromArgb(0xF2,0x8C,0x3C), "在线音乐电台", "Music & radio", "酷我");
+            Add("Spotify", "S", Color.FromArgb(0x1D,0xB9,0x54), "全球音乐流媒体", "Global streaming");
+            Add("YouTube Music", "Y", Color.FromArgb(0xE0,0x3A,0x3A), "音乐与现场版", "Music & live", "YT Music");
+            Add("高德地图", "高", Color.FromArgb(0x2F,0x86,0xE0), "地图导航与路况", "Maps & traffic", "高德");
+            Add("百度地图", "百", Color.FromArgb(0x2F,0x7E,0xE5), "地图与出行", "Maps & routes", "百度地图");
+            Add("腾讯地图", "腾", Color.FromArgb(0x3B,0x82,0xF6), "地图与公交", "Maps & transit", "腾讯地图");
+            Add("OpenStreetMap", "OSM", Color.FromArgb(0x6B,0x8E,0x23), "开源地图", "Open map");
+            Add("今日头条", "头", Color.FromArgb(0xE0,0x3A,0x3A), "资讯聚合", "News feed", "头条");
+            Add("澎湃新闻", "澎", Color.FromArgb(0xD9,0x53,0x4F), "时政与深度报道", "News & reports", "澎湃");
+            Add("新华网", "新", Color.FromArgb(0xC9,0x30,0x2C), "国家通讯社网站", "News agency", "新华网");
+            Add("人民网", "人", Color.FromArgb(0xB2,0x22,0x22), "权威新闻报道", "News portal", "人民网");
+            Add("中国新闻网", "中", Color.FromArgb(0x1E,0x88,0xA8), "综合新闻资讯", "China news", "中新网");
+            Add("故宫博物院", "宫", Color.FromArgb(0x9C,0x4A,0x3C), "馆藏与展览", "Palace museum", "故宫");
+            Add("中国国家博物馆", "博", Color.FromArgb(0xA0,0x52,0x2D), "展览与藏品", "National museum", "国博");
+            Add("Google Arts & Culture", "A", Color.FromArgb(0x42,0x85,0xF4), "全球艺术藏品", "Art collections", "Arts");
+            Add("站酷", "Z", Color.FromArgb(0xE6,0xB4,0x22), "设计作品社区", "Design community");
+            Add("豆瓣", "豆", Color.FromArgb(0x2E,0x8B,0x57), "书影音标记与评论", "Books, films & music", "豆瓣");
+            Add("新浪体育", "体", Color.FromArgb(0xD4,0xA0,0x17), "体育新闻与赛事", "Sports news", "新浪体育");
+            Add("腾讯体育", "育", Color.FromArgb(0x2E,0x86,0xC1), "赛事直播与资讯", "Sports & live", "腾讯体育");
+            Add("虎扑", "虎", Color.FromArgb(0xC0,0x39,0x2B), "体育社区", "Sports community");
+            Add("奥林匹克官网", "奥", Color.FromArgb(0x1F,0x4E,0x79), "奥运赛事与历史", "Olympics", "奥运");
+            Add("宝宝树", "宝", Color.FromArgb(0xF2,0x8C,0x3C), "孕育与育儿知识", "Parenting", "宝宝树");
+            Add("妈妈网", "妈", Color.FromArgb(0xE8,0x6A,0x8A), "母婴与家庭社区", "Family & baby", "妈妈网");
+            Add("育儿网", "育", Color.FromArgb(0x5B,0xA8,0x5A), "育儿知识与工具", "Parenting tools", "育儿网");
+            Add("UNICEF 中国", "U", Color.FromArgb(0x1C,0xAB,0xE2), "儿童权益与健康", "Child rights", "UNICEF");
+        }
+
+        static Color HashColor(string key)
+        {
+            int h = 0;
+            foreach (char ch in key) h = (h * 31 + ch) & 0x7FFFFFFF;
+            return Palette[h % Palette.Length];
+        }
+
+        static string FirstGlyph(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "•";
+            string t = name.Trim();
+            char c = t[0];
+            if (c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') return c.ToString().ToUpperInvariant();
+            // 中文取首字；「·」等前缀取其后首字
+            for (int i = 0; i < t.Length; i++)
+                if (t[i] > 0x2E80) return t[i].ToString();
+            return "•";
+        }
+
+        public static void Icon(string name, string url, out string glyph, out Color color)
+        {
+            if (name != null && Glyphs.TryGetValue(name, out glyph)) { color = Colors[name]; return; }
+            glyph = FirstGlyph(name);
+            color = HashColor((name ?? "") + "|" + (url ?? ""));
+        }
+
+        // 卡片上的短名：内置站的完整名称太长会省略，短名保证一行可读；搜索仍按完整名称匹配
+        public static string Short(string name)
+        {
+            string v;
+            if (name != null && Shorts.TryGetValue(name, out v)) return v;
+            return name ?? "";
+        }
+
+        public static string Desc(string name, string url)
+        {
+            string[] d;
+            if (name != null && Descs.TryGetValue(name, out d))
+                return AppData.Lang == "en" ? d[1] : d[0];
+            // 用户书签 / 未收录站点：显示域名，不显示完整链接
+            try
+            {
+                Uri u = new Uri(url);
+                string host = u.Host;
+                if (host.StartsWith("www.")) host = host.Substring(4);
+                return host;
+            }
+            catch { return AppData.Lang == "en" ? "Open in browser" : "在浏览器中打开"; }
+        }
+    }
+
+    // 宝盒站点卡片：彩色圆角图标 + 粗体名称 + 灰色描述 + 外链箭头；单击即打开。
+    // 用自绘 Control 而非 ListView 行，才能做到「程序员宝盒」那种卡片网格。
+    class BoxCard : Control
+    {
+        public string[] Row;
+        public string Glyph = "";
+        public string Desc = "";
+        public Color IconColor = Color.Gray;
+        public bool Selected;
+        public EventHandler CardClick;
+        bool hover;
+
+        public BoxCard(string[] row)
+        {
+            Row = row;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Cursor = Cursors.Hand;
+            string gl; Color c;
+            BoxMeta.Icon(row[1], row[2], out gl, out c);
+            Glyph = gl; IconColor = c;
+            Desc = BoxMeta.Desc(row[1], row[2]);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnClick(EventArgs e) { if (CardClick != null) CardClick(this, e); base.OnClick(e); }
+
+        static Color Mix(Color a, Color b, float k)
+        {
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * k), (int)(a.G + (b.G - a.G) * k), (int)(a.B + (b.B - a.B) * k));
+        }
+
+        public static GraphicsPath Round(Rectangle r, int rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = Math.Max(2, Math.Min(rad, Math.Min(r.Width, r.Height) / 2)) * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath p = Round(r, Dpi.S(9)))
+            {
+                Color bg = Theme.FieldBg;
+                if (hover || Selected) bg = Mix(bg, Theme.AccentLight, Selected ? 0.85f : 0.5f);
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, p);
+                using (Pen pen = new Pen(Selected ? Theme.Accent : (hover ? Mix(Theme.Border, Theme.Accent, 0.5f) : Theme.Border), Selected ? 1.6f : 1f))
+                    g.DrawPath(pen, p);
+            }
+
+            int isz = Dpi.S(34);
+            Rectangle ir = new Rectangle(Dpi.S(11), (Height - isz) / 2, isz, isz);
+            using (GraphicsPath ip = Round(ir, Dpi.S(9)))
+            using (SolidBrush ib = new SolidBrush(IconColor)) g.FillPath(ib, ip);
+            using (Font gf = new Font("Microsoft YaHei", Glyph.Length > 1 ? (Glyph.Length > 2 ? 9f : 10.5f) : 13f, FontStyle.Bold))
+            using (SolidBrush gb = new SolidBrush(Color.White))
+            {
+                StringFormat sf = new StringFormat();
+                sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                g.DrawString(Glyph, gf, gb, ir, sf);
+            }
+
+            int tx = ir.Right + Dpi.S(10);
+            int tw = Math.Max(Dpi.S(30), Width - tx - Dpi.S(17));
+            TextFormatFlags tf = TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine;
+            using (Font nf = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold))
+                TextRenderer.DrawText(g, BoxMeta.Short(Row[1]), nf, new Rectangle(tx, Dpi.S(9), tw, Dpi.S(18)), Theme.Text, tf);
+            using (Font df = new Font("Microsoft YaHei", 8.5f))
+                TextRenderer.DrawText(g, Desc, df, new Rectangle(tx, Dpi.S(30), tw, Dpi.S(17)), Theme.Hint, tf);
+
+            // 右上角外链小箭头，呼应卡片可跳转
+            int ax = Width - Dpi.S(17), ay = Dpi.S(10), al = Dpi.S(6);
+            using (Pen ap = new Pen(Theme.Hint, 1.3f))
+            {
+                g.DrawLine(ap, ax, ay + al, ax + al, ay);
+                g.DrawLine(ap, ax + al, ay, ax + al - Dpi.S(3), ay);
+                g.DrawLine(ap, ax + al, ay, ax + al, ay + Dpi.S(3));
+            }
+        }
+    }
+
+    class BoxForm : Form
+    {
+        ListBox cats;
+        FlowLayoutPanel cards;
+        TextBox search;
+        List<string[]> shown = new List<string[]>();
+        string[] selected;
+
+        // 界面截图 / 自动化探针用：抑制真正启动浏览器，只记录最后打开的网址
+        public static bool SuppressOpen = false;
+        public static string LastOpened = "";
+
+        // 分类同时是 box_bookmarks / box.ini 的数据键，界面显示名按当前语言映射
+        static readonly string[] CatKeys = { "在线工具", "开发资源", "传输网盘", "图片素材", "AI 工具", "音乐", "地图", "新闻资讯", "艺术", "体育", "育儿", "邮箱", "我的书签" };
+
+        static string CatLabel(string key)
+        {
+            switch (key)
+            {
+                case "在线工具": return I18n.T("boxCatTools");
+                case "开发资源": return I18n.T("boxCatDev");
+                case "传输网盘": return I18n.T("boxCatTransfer");
+                case "图片素材": return I18n.T("boxCatImage");
+                case "AI 工具": return I18n.T("boxCatAI");
+                case "音乐": return I18n.T("boxCatMusic");
+                case "地图": return I18n.T("boxCatMap");
+                case "新闻资讯": return I18n.T("boxCatNews");
+                case "艺术": return I18n.T("boxCatArt");
+                case "体育": return I18n.T("boxCatSport");
+                case "育儿": return I18n.T("boxCatParent");
+                case "邮箱": return I18n.T("boxCatMail");
+                default: return I18n.T("boxCatMine");
+            }
+        }
+
+        public BoxForm()
+        {
+            BoxData.Ensure();
+            // 顶部栏已有 logo + 标题，标题栏不再重复
+            Text = "";
+            Icon = Ui.AppIcon();
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MinimizeBox = true; MaximizeBox = true;
+            ShowInTaskbar = true;
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size(Dpi.S(940), Dpi.S(520));
+            MinimumSize = new Size(Dpi.S(700), Dpi.S(440));
+            Font = new Font("Microsoft YaHei", 9.5f);
+            BackColor = Theme.WindowBg; ForeColor = Theme.Text;
+            Ui.ApplyDialogStyle(this);
+            Shown += delegate { ActiveControl = cats; };   // 保留搜索框占位提示，不自动聚焦
+
+            Panel top = new Panel();
+            top.Dock = DockStyle.Top; top.Height = Dpi.S(54); top.BackColor = Theme.BarBg;
+            PictureBox logo = new PictureBox();
+            logo.Tag = "appLogo";
+            logo.Image = Ui.AppIconBitmap(Dpi.S(22));
+            logo.SizeMode = PictureBoxSizeMode.Zoom;
+            logo.SetBounds(Dpi.S(14), Dpi.S(15), Dpi.S(24), Dpi.S(24));
+            top.Controls.Add(logo);
+            Label title = new Label();
+            title.Text = I18n.T("pageBox");
+            title.Font = new Font("Microsoft YaHei", 11.5f, FontStyle.Bold);
+            title.ForeColor = Theme.Text;
+            title.SetBounds(Dpi.S(44), Dpi.S(14), Dpi.S(130), Dpi.S(26));
+            top.Controls.Add(title);
+            Panel searchHost = new Panel();
+            searchHost.SetBounds(Dpi.S(180), Dpi.S(12), Dpi.S(260), Dpi.S(30));
+            searchHost.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            searchHost.BackColor = Theme.Light ? Color.FromArgb(246, 247, 250) : Color.FromArgb(40, 44, 54);
+            searchHost.Paint += delegate(object s0, PaintEventArgs e0)
+            {
+                Graphics sg = e0.Graphics;
+                sg.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle sr = new Rectangle(0, 0, searchHost.Width - 1, searchHost.Height - 1);
+                using (GraphicsPath sp = BoxCard.Round(sr, Dpi.S(15)))
+                {
+                    using (Pen pen = new Pen(Theme.Light ? Color.FromArgb(210, 216, 224) : Color.FromArgb(64, 70, 82))) sg.DrawPath(pen, sp);
+                }
+            };
+            top.Controls.Add(searchHost);
+
+            search = new TextBox();
+            search.BorderStyle = BorderStyle.None;
+            search.BackColor = searchHost.BackColor;
+            search.ForeColor = Theme.Hint;
+            search.Text = I18n.T("boxSearch");
+            search.SetBounds(Dpi.S(12), Dpi.S(6), Dpi.S(236), Dpi.S(20));
+            search.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            search.GotFocus += delegate { if (search.ForeColor == Theme.Hint) { search.Text = ""; search.ForeColor = Theme.Text; } };
+            search.LostFocus += delegate { if (search.Text.Trim().Length == 0) { search.ForeColor = Theme.Hint; search.Text = I18n.T("boxSearch"); } };
+            search.TextChanged += delegate { RefreshList(); };
+            searchHost.Controls.Add(search);
+
+            EventHandler boxSearchLayout = delegate
+            {
+                int sw = Math.Max(Dpi.S(160), top.ClientSize.Width - searchHost.Left - Dpi.S(16));
+                if (searchHost.Width != sw) searchHost.Width = sw;
+                search.Width = Math.Max(Dpi.S(80), searchHost.Width - Dpi.S(24));
+                try
+                {
+                    using (GraphicsPath sp = BoxCard.Round(new Rectangle(0, 0, searchHost.Width, searchHost.Height), Dpi.S(15)))
+                        searchHost.Region = new Region(sp);
+                }
+                catch { }
+            };
+            top.Resize += boxSearchLayout;
+            top.HandleCreated += boxSearchLayout;
+            Controls.Add(top);
+
+            cats = new ListBox();
+            cats.Dock = DockStyle.Left;
+            cats.Width = Dpi.S(150);
+            cats.BorderStyle = BorderStyle.None;
+            cats.BackColor = Theme.FieldBg; cats.ForeColor = Theme.Text;
+            cats.Font = new Font("Microsoft YaHei", 10f);
+            cats.ItemHeight = Dpi.S(34);
+            cats.DrawMode = DrawMode.OwnerDrawFixed;
+            cats.DrawItem += delegate(object s0, DrawItemEventArgs e)
+            {
+                if (e.Index < 0) return;
+                Graphics cg = e.Graphics;
+                cg.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle cr = e.Bounds;
+                using (SolidBrush bb = new SolidBrush(Theme.FieldBg)) cg.FillRectangle(bb, cr);
+                bool on = (e.State & DrawItemState.Selected) != 0;
+                if (on)
+                {
+                    Rectangle pill = new Rectangle(cr.X + Dpi.S(6), cr.Y + Dpi.S(3), cr.Width - Dpi.S(12), cr.Height - Dpi.S(6));
+                    using (GraphicsPath pp = BoxCard.Round(pill, Dpi.S(7)))
+                    using (SolidBrush pb = new SolidBrush(Theme.AccentLight)) cg.FillPath(pb, pp);
+                    using (SolidBrush bar = new SolidBrush(Theme.Accent))
+                        cg.FillRectangle(bar, new Rectangle(cr.X + Dpi.S(6), cr.Y + Dpi.S(9), Dpi.S(3), cr.Height - Dpi.S(18)));
+                }
+                string ct = cats.Items[e.Index].ToString();
+                using (Font cf = new Font("Microsoft YaHei", 10f, on ? FontStyle.Bold : FontStyle.Regular))
+                    TextRenderer.DrawText(cg, ct, cf, new Rectangle(cr.X + Dpi.S(18), cr.Y, cr.Width - Dpi.S(20), cr.Height),
+                        on ? Theme.Accent : Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            };
+            object[] catItems = new object[CatKeys.Length + 1];
+            catItems[0] = I18n.T("boxAll");
+            for (int ci = 0; ci < CatKeys.Length; ci++) catItems[ci + 1] = CatLabel(CatKeys[ci]);
+            cats.Items.AddRange(catItems);
+            cats.SelectedIndex = 0;
+            cats.SelectedIndexChanged += delegate { RefreshList(); };
+            Controls.Add(cats);
+
+            Panel bottom = new Panel();
+            bottom.Dock = DockStyle.Bottom; bottom.Height = Dpi.S(50); bottom.BackColor = Theme.BarBg;
+            Button site = Ui.ModernButton(I18n.T("boxOpenSite"), true);
+            site.Click += delegate { OpenUrl("https://www.baoboxs.com/"); };
+            bottom.Controls.Add(site);
+            Button add = Ui.ModernButton(I18n.T("boxAdd"), false);
+            add.Click += delegate { AddBookmark(); };
+            bottom.Controls.Add(add);
+            Button tools = Ui.ModernButton(I18n.T("boxTools"), true);
+            tools.Click += delegate { BoxTools.Open(); };
+            bottom.Controls.Add(tools);
+            Button del = Ui.ModernButton(I18n.T("boxDel"), false);
+            del.Click += delegate { DeleteBookmark(); };
+            bottom.Controls.Add(del);
+            Label tip = new Label();
+            tip.Text = I18n.T("boxTip");
+            tip.ForeColor = Theme.Hint;
+            tip.AutoSize = false;
+            tip.TextAlign = ContentAlignment.MiddleRight;
+            bottom.Controls.Add(tip);
+            // 底栏按钮按文案实测宽度依次排布，剩余宽度给提示语：英文按钮文案更长，固定坐标会互相覆盖
+            EventHandler boxBottomLayout = delegate
+            {
+                int bx = Dpi.S(12), gap = Dpi.S(8);
+                Button[] bs = { site, add, tools, del };
+                foreach (Button bb in bs)
+                {
+                    int bw = Math.Max(Dpi.S(100), TextRenderer.MeasureText(bb.Text, bb.Font, new Size(0, 0), TextFormatFlags.NoPadding).Width + Dpi.S(32));
+                    bb.SetBounds(bx, Dpi.S(9), bw, Dpi.S(32));
+                    bx += bw + gap;
+                }
+                int tipX = bx + gap;
+                tip.SetBounds(tipX, Dpi.S(4), Math.Max(Dpi.S(80), bottom.ClientSize.Width - tipX - Dpi.S(12)), Dpi.S(40));
+            };
+            bottom.Resize += boxBottomLayout;
+            bottom.HandleCreated += boxBottomLayout;
+            Controls.Add(bottom);
+
+            // 卡片网格：一行多枚「图标 + 名称 + 描述」，点击即打开；分组标题对应左侧分类
+            cards = new FlowLayoutPanel();
+            cards.Dock = DockStyle.Fill;
+            cards.FlowDirection = FlowDirection.LeftToRight;
+            cards.WrapContents = true;
+            cards.AutoScroll = true;
+            cards.BackColor = Theme.WindowBg;
+            cards.Padding = new Padding(Dpi.S(16), Dpi.S(10), Dpi.S(16), Dpi.S(16));
+            cards.Resize += delegate { ResizeHeaders(); };
+            Controls.Add(cards);
+            cards.BringToFront();
+
+            KeyPreview = true;
+            KeyDown += delegate(object s0, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter && selected != null && ActiveControl != search)
+                { OpenUrl(selected[2]); e.Handled = true; }
+            };
+            RefreshList();
+        }
+
+        void ResizeHeaders()
+        {
+            int w = Math.Max(Dpi.S(120), cards.ClientSize.Width - cards.Padding.Horizontal - Dpi.S(8));
+            foreach (Control c in cards.Controls)
+                if (c.Tag is string && (string)c.Tag == "boxHeader" && c.Width != w) c.Width = w;
+        }
+
+        void AddHeader(string text, int count)
+        {
+            Label h = new Label();
+            h.Tag = "boxHeader";
+            h.AutoSize = false;
+            h.Text = text + "  ·  " + count;
+            h.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            h.ForeColor = Theme.Text;
+            h.BackColor = Color.Transparent;
+            h.Height = Dpi.S(30);
+            h.Width = Math.Max(Dpi.S(120), cards.ClientSize.Width - cards.Padding.Horizontal - Dpi.S(8));
+            h.Margin = new Padding(0, Dpi.S(4), 0, Dpi.S(4));
+            h.Paint += delegate(object s0, PaintEventArgs e)
+            {
+                using (SolidBrush b = new SolidBrush(Theme.Accent))
+                    e.Graphics.FillRectangle(b, new Rectangle(Dpi.S(2), Dpi.S(7), Dpi.S(3), h.Height - Dpi.S(14)));
+            };
+            cards.Controls.Add(h);
+            cards.SetFlowBreak(h, true);
+        }
+
+        void AddCard(string[] row)
+        {
+            string[] r = row;
+            BoxCard c = new BoxCard(r);
+            c.Size = new Size(Dpi.S(178), Dpi.S(62));
+            c.Margin = new Padding(0, 0, Dpi.S(9), Dpi.S(9));
+            c.CardClick += delegate(object s0, EventArgs e) { SelectCard(c); OpenUrl(r[2]); };
+            cards.Controls.Add(c);
+        }
+
+        void SelectCard(BoxCard c)
+        {
+            selected = c.Row;
+            foreach (Control x in cards.Controls)
+            {
+                BoxCard b = x as BoxCard;
+                if (b == null) continue;
+                bool on = b == c;
+                if (b.Selected != on) { b.Selected = on; b.Invalidate(); }
+            }
+        }
+
+        void RefreshList()
+        {
+            string cat = (cats.SelectedIndex > 0 && cats.SelectedIndex <= CatKeys.Length) ? CatKeys[cats.SelectedIndex - 1] : null;
+            string q = search.ForeColor == Theme.Hint ? "" : search.Text.Trim().ToLowerInvariant();
+            shown.Clear();
+            List<string[]> rows = new List<string[]>();
+            foreach (string[] r in BoxData.All)
+            {
+                if (cat != null && r[0] != cat) continue;
+                if (q.Length > 0 && (r[1] + " " + r[2]).ToLowerInvariant().IndexOf(q) < 0) continue;
+                rows.Add(r);
+                shown.Add(r);
+            }
+            selected = null;
+            cards.SuspendLayout();
+            foreach (Control c in cards.Controls) c.Dispose();
+            cards.Controls.Clear();
+            foreach (string key in CatKeys)
+            {
+                if (cat != null && cat != key) continue;
+                List<string[]> grp = rows.FindAll(delegate(string[] r) { return r[0] == key; });
+                if (grp.Count == 0) continue;
+                AddHeader(CatLabel(key), grp.Count);
+                foreach (string[] r in grp) AddCard(r);
+            }
+            cards.ResumeLayout(true);
+            ResizeHeaders();
+        }
+
+        void OpenUrl(string url)
+        {
+            LastOpened = url;
+            if (SuppressOpen) return;
+            try { Process.Start(url); } catch (Exception ex) { MsgBox.Show(this, ex.Message, I18n.T("pageBox")); }
+        }
+
+        void AddBookmark()
+        {
+            using (Form d = new Form())
+            {
+                d.Text = I18n.T("boxAdd"); d.Icon = Ui.AppIcon(); d.StartPosition = FormStartPosition.CenterParent;
+                d.FormBorderStyle = FormBorderStyle.FixedDialog; d.MaximizeBox = false; d.MinimizeBox = false; d.ShowInTaskbar = false;
+                d.AutoScaleMode = AutoScaleMode.None;
+                d.ClientSize = new Size(Dpi.S(420), Dpi.S(210));
+                d.BackColor = Theme.WindowBg; d.ForeColor = Theme.Text; d.Font = new Font("Microsoft YaHei", 9.5f);
+                Ui.ApplyDialogStyle(d);
+                Label l1 = new Label(); l1.Text = I18n.T("boxColName"); l1.SetBounds(Dpi.S(16), Dpi.S(14), Dpi.S(380), Dpi.S(20)); d.Controls.Add(l1);
+                TextBox n = new TextBox(); n.BorderStyle = BorderStyle.FixedSingle; n.BackColor = Theme.FieldBg; n.ForeColor = Theme.Text;
+                n.SetBounds(Dpi.S(16), Dpi.S(36), Dpi.S(388), Dpi.S(28)); d.Controls.Add(n);
+                Label l2 = new Label(); l2.Text = I18n.T("boxUrlLabel"); l2.SetBounds(Dpi.S(16), Dpi.S(74), Dpi.S(380), Dpi.S(20)); d.Controls.Add(l2);
+                TextBox u = new TextBox(); u.BorderStyle = BorderStyle.FixedSingle; u.BackColor = Theme.FieldBg; u.ForeColor = Theme.Text;
+                u.SetBounds(Dpi.S(16), Dpi.S(96), Dpi.S(388), Dpi.S(28)); d.Controls.Add(u);
+                Button ok = Ui.ModernButton(I18n.T("ok"), true); ok.SetBounds(Dpi.S(228), Dpi.S(154), Dpi.S(86), Dpi.S(34));
+                ok.Click += delegate { d.DialogResult = DialogResult.OK; d.Close(); };
+                d.Controls.Add(ok);
+                Button cancel = Ui.ModernButton(I18n.T("cancel"), false); cancel.SetBounds(Dpi.S(322), Dpi.S(154), Dpi.S(86), Dpi.S(34));
+                cancel.Click += delegate { d.Close(); }; d.Controls.Add(cancel);
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                string name = n.Text.Trim(), url = u.Text.Trim();
+                if (name.Length == 0 || !(url.StartsWith("http://") || url.StartsWith("https://")))
+                {
+                    MsgBox.Show(this, I18n.T("boxAddBad"), I18n.T("pageBox"));
+                    return;
+                }
+                BoxData.All.Add(new string[] { "我的书签", name, url });
+                BoxData.SaveMine();
+                cats.SelectedIndex = cats.Items.Count - 1;
+                RefreshList();
+            }
+        }
+
+        void DeleteBookmark()
+        {
+            if (selected == null || selected[0] != "我的书签") return;
+            BoxData.All.Remove(selected);
+            BoxData.SaveMine();
+            RefreshList();
+        }
+    }
+
+    // 靠右布局计算（独立出来便于验证）：从上往下堆叠，超出高度向左开新列
+    static class GridRightPlanner
+    {
+        // 全程在「逻辑像素」域内排布：GridCfg 的 X/Y/W/H 都是逻辑像素，
+        // LayeredGrid 在设置 Bounds 时统一 Dpi.S 成物理像素。切勿在此混用两套单位。
+        // 原实现把物理的 wa/margin/gap 与逻辑的 g.W/g.H 直接相加，换行判断失效，
+        // 所有格子被堆到同一列 → 表现为「挤到一起 / 互相重叠」。
+        public static void Plan(List<GridCfg> gs, Rectangle wa, int margin, int gap)
+        {
+            if (gs == null || gs.Count == 0) return;
+            // 调用方按物理像素传入，先统一换算到逻辑域
+            Rectangle w = new Rectangle(Dpi.U(wa.X), Dpi.U(wa.Y), Dpi.U(wa.Width), Dpi.U(wa.Height));
+            int m = Math.Max(8, Dpi.U(margin));
+            int gp = Math.Max(6, Dpi.U(gap));
+            gs.Sort(delegate(GridCfg a, GridCfg b)
+            {
+                if (a.Order != b.Order) return a.Order.CompareTo(b.Order);   // 已保存的稳定顺序优先，重复排布结果幂等
+                if (a.Y != b.Y) return a.Y.CompareTo(b.Y);
+                return a.X.CompareTo(b.X);
+            });
+            int colW = 0;
+            foreach (GridCfg g in gs) colW = Math.Max(colW, g.W);
+            if (colW < 120) colW = 120;
+            int top = w.Top + m;
+            int bottom = w.Bottom - m;
+            int x = w.Right - m - colW;   // 最右一列
+            int y = top;
+            foreach (GridCfg g in gs)
+            {
+                // 收起的格子实际只有标题条高度（物理30px），排布时按真实高度占位
+                int gh = g.Collapsed ? Dpi.U(Dpi.S(30)) : g.H;
+                if (gh > bottom - top) gh = Math.Max(17, bottom - top); // 单格超高则收缩
+                if (y > top && y + gh > bottom)
+                {
+                    x -= colW + gp;       // 向左开新列
+                    y = top;
+                }
+                if (x < w.Left + m) x = w.Left + m;
+                g.X = x + colW - g.W;     // 列内右对齐（窄格贴列右缘）
+                g.Y = y;
+                y += gh + gp;             // 下一格与上一格留出间距，杜绝重叠
+            }
+        }
+    }
+
+    class TrayApp : ApplicationContext
+    {
+        public static TrayApp Current;
+        public IEnumerable<LayeredGrid> AllForms { get { return forms.Values; } }
+        // 按配置找方格窗体（玻璃坞页签切页/算高度/页签编辑都要用）
+        public LayeredGrid FormOf(GridCfg g)
+        {
+            if (g == null) return null;
+            LayeredGrid f;
+            return forms.TryGetValue(g, out f) ? f : null;
+        }
+        public void RefreshAll() { foreach (LayeredGrid f in forms.Values) if (f != null && !f.IsDisposed) f.RefreshView(); }
+
+        // P0-4 关闭单个方格窗口（隐藏）；配置里 Enabled 已置 false
+        public void CloseGrid(LayeredGrid f)
+        {
+            if (f == null) return;
+            try
+            {
+                if (forms.ContainsKey(f.Cfg)) forms.Remove(f.Cfg);
+                if (!f.IsDisposed) f.Close();
+                DesktopIconAlign.Schedule();
+            }
+            catch { }
+        }
+
+        // 托盘菜单里的「显示隐藏方格」子菜单内容刷新（重建菜单时调用即可，无需常驻）
+        public void RefreshHiddenMenu() { BuildTray(); }
+
+        // P0-4 恢复一个已隐藏方格
+        void RestoreGrid(GridCfg g)
+        {
+            if (g == null || forms.ContainsKey(g)) return;
+            try
+            {
+                LayeredGrid f = new LayeredGrid(g);
+                forms[g] = f; f.Show();
+                if (host != IntPtr.Zero)
+                    Native.SetWindowPos(f.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+                if (AppData.GlassDock) { try { GlassDock.Apply(); } catch { } }   // 恢复的方格进坞后只显示当前页签
+                BuildTray();
+                DesktopIconAlign.Schedule();
+            }
+            catch { }
+        }
+
+        // P2-10 布局预设：把方格按屏幕网格整齐/紧凑重排（一次性操作，无轮询）
+        void ApplyLayoutPreset(bool compact)
+        {
+            try
+            {
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                int margin = Dpi.S(24), gap = compact ? Dpi.S(8) : Dpi.S(20);
+                int cw = Dpi.S(compact ? 300 : 320), chh = Dpi.S(compact ? 220 : 240);
+                int cols = Math.Max(1, (wa.Width - margin * 2 + gap) / (cw + gap));
+                List<GridCfg> gs = new List<GridCfg>();
+                foreach (GridCfg g in AppData.Grids) if (g.Enabled) gs.Add(g);
+                gs.Sort(delegate(GridCfg a, GridCfg b) { return a.Order.CompareTo(b.Order); });
+                for (int i = 0; i < gs.Count; i++)
+                {
+                    GridCfg g = gs[i];
+                    g.X = margin + (i % cols) * (cw + gap);
+                    g.Y = margin + (i / cols) * (chh + gap);
+                    g.W = cw; g.H = chh; g.Order = i;
+                    if (g.Y + chh > wa.Bottom) { g.Y = Math.Max(wa.Top, wa.Bottom - chh - margin); }
+                    LayeredGrid f;
+                    if (forms.TryGetValue(g, out f) && f != null && !f.IsDisposed)
+                    {
+                        f.StartPosition = FormStartPosition.Manual;
+                        f.Bounds = new Rectangle(g.X, g.Y, g.W, g.H);
+                    }
+                }
+                AppData.GridOrderSaved = true;
+                AppData.Save();
+                AppData.SaveSettings();
+                DesktopIconAlign.Schedule(500);
+            }
+            catch { }
+        }
+
+        // 靠屏幕右侧排布：按稳定顺序从上往下堆叠，超出高度就向左开新列。
+        // fromVisual=true（用户显式点「靠右排列 / 布局整理」）时按当前视觉位置重建顺序并持久化；
+        // 自动重排（启动稳定、自适应高度）传 false，沿用已保存 Order，保证多次调用布局不变、不抖动。
+        public void ArrangeRight() { ArrangeRight(false); }
+
+        public void ArrangeRight(bool fromVisual)
+        {
+            try
+            {
+                List<GridCfg> gs = new List<GridCfg>();
+                foreach (GridCfg g in AppData.Grids) if (g.Enabled) gs.Add(g);
+                if (gs.Count == 0) return;
+                bool needOrder = fromVisual;
+                if (!fromVisual)
+                {
+                    // 旧配置没有可靠 Order（全 0 或重复）：按当前视觉位置补一次，之后保持幂等
+                    HashSet<int> seen = new HashSet<int>();
+                    foreach (GridCfg g in gs) if (!seen.Add(g.Order)) { needOrder = true; break; }
+                }
+                if (needOrder)
+                {
+                    gs.Sort(delegate(GridCfg a, GridCfg b)
+                    {
+                        if (a.Y != b.Y) return a.Y.CompareTo(b.Y);
+                        return a.X.CompareTo(b.X);
+                    });
+                    for (int i = 0; i < gs.Count; i++) gs[i].Order = i;
+                }
+                gs.Sort(delegate(GridCfg a, GridCfg b)
+                {
+                    if (a.Order != b.Order) return a.Order.CompareTo(b.Order);
+                    if (a.Y != b.Y) return a.Y.CompareTo(b.Y);
+                    return a.X.CompareTo(b.X);
+                });
+
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                int margin = Dpi.S(20), gap = Dpi.S(12);
+                // 统一尺寸模式：靠右排列前把普通格与文件夹格规整为同一大小（文件搜索格为抽屉，不参与）
+                if (AppData.GridUniformSize)
+                    foreach (GridCfg g in gs)
+                        if (g.Kind != "file") { g.W = AppData.GridUniformW; g.H = AppData.GridUniformH; }
+                GridRightPlanner.Plan(gs, wa, margin, gap);
+                string after = "";
+                foreach (GridCfg g in gs) after += g.Name + "(" + g.X + "," + g.Y + "," + g.W + "x" + (g.Collapsed ? 30 : g.H) + ") ";
+                AppData.Log("靠右排布: " + after);
+
+                bool docked = AppData.GlassDock;   // 坞内只记录逻辑坐标，窗体位置归玻璃坞统一管
+                foreach (GridCfg g in gs)
+                {
+                    // Plan 全程在逻辑域计算，写回的 g.X/g.Y 已是逻辑像素，直接存回配置；
+                    // 设置窗口 Bounds 时才统一 Dpi.S 成物理像素（宽高也必须缩放，原来漏了）。
+                    int px = Dpi.S(g.X), py = Dpi.S(g.Y);
+                    int ph = g.Collapsed ? Dpi.S(30) : Dpi.S(g.H); // 收起格只留标题条高度
+                    LayeredGrid f;
+                    if (!docked && forms.TryGetValue(g, out f) && f != null && !f.IsDisposed)
+                    {
+                        f.StartPosition = FormStartPosition.Manual;
+                        f.Bounds = new Rectangle(px, py, Dpi.S(g.W), ph);
+                    }
+                }
+                AppData.GridOrderSaved = true;
+                AppData.Save();
+                if (docked) GlassDock.Apply();
+                DesktopIconAlign.Schedule(500);
+            }
+            catch { }
+        }
+
+        void ExportLayout()
+        {
+            try
+            {
+                using (SaveFileDialog d = new SaveFileDialog())
+                {
+                    d.Title = I18n.T("layoutExport");
+                    d.Filter = "GeGeWu layout (*.ini)|*.ini";
+                    d.FileName = "格格坞布局_" + DateTime.Now.ToString("yyyyMMdd") + ".ini";
+                    if (d.ShowDialog() != DialogResult.OK) return;
+                    AppData.Save();
+                    string src = Path.Combine(AppData.DataRoot, "grids.ini");
+                    if (File.Exists(src)) File.Copy(src, d.FileName, true);
+                    if (tray != null) tray.ShowBalloonTip(1400, I18n.T("appName"), I18n.T("layoutExportOk"), ToolTipIcon.Info);
+                }
+            }
+            catch (Exception ex) { AppData.Log("导出布局失败：" + ex.Message); }
+        }
+
+        void ImportLayout()
+        {
+            try
+            {
+                using (OpenFileDialog d = new OpenFileDialog())
+                {
+                    d.Title = I18n.T("layoutImport");
+                    d.Filter = "GeGeWu layout (*.ini)|*.ini|All files (*.*)|*.*";
+                    if (d.ShowDialog() != DialogResult.OK) return;
+                    string[] lines = File.ReadAllLines(d.FileName, Encoding.UTF8);
+                    int valid = 0;
+                    foreach (string raw in lines)
+                    {
+                        string ln = raw.Trim();
+                        if (ln.Length == 0 || ln.StartsWith("#")) continue;
+                        string[] p = ln.Split('|');
+                        if (p.Length >= 5) valid++;
+                    }
+                    if (valid == 0)
+                    {
+                        MsgBox.Show(I18n.T("layoutImportBad"), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    string cfg = Path.Combine(AppData.DataRoot, "grids.ini");
+                    try { if (File.Exists(cfg)) File.Copy(cfg, cfg + ".bak_" + DateTime.Now.ToString("yyyyMMddHHmmss"), true); } catch { }
+                    AppData.Save();
+                    File.Copy(d.FileName, cfg, true);
+                    // 关闭现有方格并按导入的配置重建
+                    foreach (LayeredGrid f in new List<LayeredGrid>(forms.Values))
+                    {
+                        try { if (f != null && !f.IsDisposed) f.Close(); } catch { }
+                    }
+                    forms.Clear();
+                    AppData.Load();
+                    BuildGrids();
+                    BuildTray();
+                    if (AppData.GlassDock) { try { GlassDock.Apply(); } catch { } }
+                    if (tray != null) tray.ShowBalloonTip(1600, I18n.T("appName"), I18n.T("layoutImportOk"), ToolTipIcon.Info);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppData.Log("导入布局失败：" + ex.Message);
+                MsgBox.Show(I18n.T("layoutImportBad") + "\n" + ex.Message, I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        // P1-8 自愈：配置里有、但窗体已从字典丢失或句柄失效的方格，重新建一个
+        void SelfHealGrids()
+        {
+            try
+            {
+                foreach (GridCfg g in AppData.Grids)
+                {
+                    if (g.Enabled == false) continue;                 // P0-4 禁用的方格不重建
+                    LayeredGrid f;
+                    bool alive = forms.TryGetValue(g, out f) && f != null && !f.IsDisposed && Native.IsWindow(f.Handle);
+                    if (alive) continue;
+                    if (f != null) { try { forms.Remove(g); } catch { } }
+                    LayeredGrid nf = new LayeredGrid(g);
+                    forms[g] = nf;
+                    nf.Show();
+                    if (host != IntPtr.Zero)
+                        Native.SetWindowPos(nf.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+                    AppData.Log("自愈重建方格 " + g.Name);
+                }
+            }
+            catch { }
+        }
+        NotifyIcon tray;
+        ToolStripMenuItem miShow, miFileRail, miTidy, miUndo, miSound, miFlash, miOnlineNotify, miLock, csRoot, miCsToggle, dmRoot, miDmProgress, miBox, miMusic, miEvents, miWeather, miIsland, miIslandPalette;
+        bool fullscreenNow;
+        System.Windows.Forms.Timer fullWatch;
+        ShelfForm shelfForm;
+        ClipHistoryForm clipForm;
+        volatile bool displayChanged;
+        Dictionary<GridCfg, LayeredGrid> forms = new Dictionary<GridCfg, LayeredGrid>();
+        GuideForm guide;
+        SettingsForm settingsForm;
+        SearchForm searchForm;
+        WallpaperWidget wallWidget;
+        BoxForm boxForm;
+        ReminderForm eventsForm;
+        HotkeyWindow hk;
+        IntPtr host;
+        EventWaitHandle newGridEvent;
+        volatile bool newGridQueued;
+        EventWaitHandle settingsEvent;
+        volatile bool settingsQueued;
+        EventWaitHandle csSendEvent;
+        volatile bool csSendQueued;
+        DateTime csSendAt = DateTime.MinValue;
+        DateTime cliCheckedAt = DateTime.MinValue;
+        ToolStripMenuItem miDmDoneNotify, miDmDoneOpen, miDmDoneSha, miDmDonePower, miDmDoneSend, miDmDoneKeepAwake;
+        public bool SearchQueued;
+        public bool CsQueued;
+        public string CsSendPath = "";
+
+        public TrayApp(EventWaitHandle newEv, EventWaitHandle settingsEv, EventWaitHandle csSendEv, bool wantNew, bool wantSettings)
+        {
+            Current = this;
+            AppData.Init();
+            AppData.Load();
+            AppData.LoadSettings();
+            AppData.TouchLogin();
+            try { CsWeather.Prefetch(); } catch { }
+            AppData.ApplyCliPortOverrides();
+            AppData.SaveSettings();   // 首次生成 settings.ini，顺便把 theme=auto 写进去，方便用户自己改
+            Theme.Apply();
+            FQ.ApplySkin();
+            AppData.EnsureDefaults();
+            AppData.EnsureFolderGrid();
+            AppData.EnsureFileGrid();
+            AppData.MigrateGridSlim();   // 去背景图/边框/标题色：一次性迁移旧配置
+            SetDesktopShortcut(AppData.DesktopShortcut);   // 按设置对齐桌面快捷方式
+            AppData.CollectDesktopFolders();
+            RegisterShellMenu();
+            CsShellMenu.Unregister();   // 清理上次异常退出残留的右键菜单；面板打开时再由 ChuanShu.Open() 注册
+            newGridEvent = newEv;
+            newGridQueued = wantNew;
+            settingsEvent = settingsEv;
+            settingsQueued = wantSettings;
+            if (newGridEvent != null)
+                ThreadPool.RegisterWaitForSingleObject(newGridEvent, delegate { newGridQueued = true; }, null, Timeout.Infinite, false);
+            if (settingsEvent != null)
+                ThreadPool.RegisterWaitForSingleObject(settingsEvent, delegate { settingsQueued = true; }, null, Timeout.Infinite, false);
+            csSendEvent = csSendEv;
+            if (csSendEvent != null)
+                ThreadPool.RegisterWaitForSingleObject(csSendEvent, delegate { csSendQueued = true; csSendAt = DateTime.Now; }, null, Timeout.Infinite, false);
+            if (Mem.ParentMode == "none") host = IntPtr.Zero;
+            else if (Mem.ParentMode == "progman") host = Native.FindWindow("Progman", null);
+            else host = Native.IconHost();
+            AppData.Log("启动，壁纸层句柄=" + host);
+
+            AppData.ClampToScreens();
+            BuildTray();
+            BuildGrids();
+            if (AppData.GridRightAligned && !AppData.GlassDock) ArrangeRight();
+            // 方格 Load/自适应高度可能晚于首次排布（COM 取快捷方式图标会泵消息），
+            // 启动后等装载稳定再重排一次，避免「按旧高度排完又被撑高压叠」
+            arrangeSettle = new System.Windows.Forms.Timer();
+            arrangeSettle.Interval = 1200;
+            arrangeSettle.Tick += delegate
+            {
+                arrangeSettle.Stop();
+                try { if (AppData.GridRightAligned && !AppData.Hidden && !AppData.GlassDock) { ArrangeRight(); ArrangeWallWidget(); } } catch { }
+            };
+            arrangeSettle.Start();
+            try { SystemEvents.DisplaySettingsChanged += delegate { displayChanged = true; }; } catch { }
+            BuildWallWidget();
+            // 灵动岛 / 壁纸挂件：按配置显示；隐藏全部、全屏自动隐藏统一由 UpdateHubVisibility 处理
+            try { StartFullWatch(); UpdateHubVisibility(); } catch (Exception ex) { AppData.Log("顶部枢纽启动失败：" + ex.Message); }
+            try { ReminderEngine.Start(); } catch (Exception ex) { AppData.Log("提醒引擎启动失败：" + ex.Message); }
+            try
+            {
+                if (AppData.GlassDock) GlassDock.Apply();
+                ScreenTimeData.EnsureTimer();   // 只为玻璃坞底部状态行「今日前台使用 X」计时
+            }
+            catch (Exception ex) { AppData.Log("玻璃坞启动失败：" + ex.Message); }
+            // 首装：右栏自动显示待办 / 天气 / 音乐组件（仅一次），各可关闭、托盘可再唤回
+            if (!AppData.FirstRunWidgets)
+            {
+                AppData.FirstRunWidgets = true;
+                AppData.SaveSettings();
+                System.Windows.Forms.Timer wInit = new System.Windows.Forms.Timer();
+                wInit.Interval = 1500;
+                wInit.Tick += delegate
+                {
+                    wInit.Stop(); try { wInit.Dispose(); } catch { }
+                    try { if (AppData.EventsEnabled) OpenEvents(); } catch { }
+                    try { if (AppData.WeatherEnabled) OpenWeather(); } catch { }
+                    try { if (AppData.MusicEnabled) OpenMusic(); } catch { }
+                };
+                wInit.Start();
+            }
+            try { Notes.Load(); Notes.Restore(); } catch (Exception ex) { AppData.Log("便签初始化失败：" + ex.Message); }
+            ChuanShu.EnsureStarted();
+            DmData.Init();
+            DmEngine.Init();
+            // 退出时释放回桌面的格子，启动后按顺序名单自动收回
+            foreach (LayeredGrid f in forms.Values)
+                if (f != null && !f.IsDisposed) f.CollectFromDesktop();
+            RegisterHotkeys();
+
+            // 无论正常退出、会话注销还是进程被结束，都兜底把图标/文件夹释放回桌面
+            Application.ApplicationExit += delegate { ReleaseAll(); CsShellMenu.Unregister(); };
+            AppDomain.CurrentDomain.ProcessExit += delegate { ReleaseAll(); CsShellMenu.Unregister(); };
+            try { SystemEvents.SessionEnding += delegate { ReleaseAll(); CsShellMenu.Unregister(); }; } catch { }
+
+            // 首次启动：延迟弹出使用指引，可跳过；之后可从托盘菜单再次打开
+            if (!AppData.GuideSeen)
+            {
+                AppData.GuideSeen = true;
+                AppData.SaveSettings();
+                System.Windows.Forms.Timer tg = new System.Windows.Forms.Timer();
+                tg.Interval = 600;
+                tg.Tick += delegate { tg.Stop(); tg.Dispose(); ShowGuide(); };
+                tg.Start();
+            }
+
+
+            // 跨实例通知：后台事件触发后，由 UI 线程定时取出并执行（新建方格 / 打开设置）
+            System.Windows.Forms.Timer tq = new System.Windows.Forms.Timer();
+            tq.Interval = 300;
+            tq.Tick += delegate
+            {
+                if (newGridQueued) { newGridQueued = false; NewGrid(); }
+                if (settingsQueued) { settingsQueued = false; OpenSettings(); }
+                if (SearchQueued) { SearchQueued = false; Search(); }
+                if (CsQueued) { CsQueued = false; ChuanShu.Open(); }
+                if (!string.IsNullOrEmpty(CsSendPath)) { string p = CsSendPath; CsSendPath = ""; try { CsShellMenu.QueuePath(p); } catch { } csSendQueued = true; csSendAt = DateTime.Now; }
+                // 多选文件时 shell 会启动多个短命进程，静默 350ms 后一次性取走，只弹一个好友选择框
+                if (csSendQueued && (DateTime.Now - csSendAt).TotalMilliseconds >= 350)
+                {
+                    csSendQueued = false;
+                    string[] ps = CsShellMenu.Drain();
+                    if (ps.Length > 0) { try { ChuanShu.SendFromShell(ps); } catch { } }
+                }
+                if ((DateTime.Now - cliCheckedAt).TotalMilliseconds >= 400)
+                {
+                    cliCheckedAt = DateTime.Now;
+                    DrainCliQueue();
+                }
+                if (displayChanged)
+                {
+                    displayChanged = false;
+                    try { if (AppData.ClampToScreens()) FixGridBounds(); } catch { }
+                    DesktopIconAlign.Schedule(900);
+                }
+                RefreshTrayUnread();
+            };
+            tq.Start();
+
+            System.Windows.Forms.Timer t0 = new System.Windows.Forms.Timer();
+            t0.Interval = 4000;
+            t0.Tick += delegate { t0.Stop(); t0.Dispose(); Mem.Trim(); };
+            t0.Start();
+
+            // 剪贴板历史：本机文本剪贴板变动后自动记一条（只在内存/本地 gege.db，不联网）
+            System.Windows.Forms.Timer tc = new System.Windows.Forms.Timer();
+            tc.Interval = 900;
+            tc.Tick += delegate
+            {
+                ClipHistory.Poll();
+                if (clipForm != null && !clipForm.IsDisposed && clipForm.Visible) clipForm.RefreshIfVisible();
+            };
+            tc.Start();
+
+            // 每分钟把不用的内存还给系统，任务管理器里看着更轻
+            System.Windows.Forms.Timer t1 = new System.Windows.Forms.Timer();
+            t1.Interval = 60000;
+            t1.Tick += delegate
+            {
+                Mem.Trim();
+                // P1-8 窗口自愈：复用本 60s 定时器，仅当窗口句柄被系统回收时重建（不新增定时器/不轮询高频）
+                if (AppData.SelfHeal) SelfHealGrids();
+                // P3-13 条件联动：小时条件每分钟评估一次（仅当有 hour 规则时才会动作，Event-driven）
+                if (!string.IsNullOrEmpty(AppData.Rules) && AppData.Rules.IndexOf("hour", StringComparison.OrdinalIgnoreCase) >= 0)
+                    RulesEngine.Fire("hour", DateTime.Now.Hour);
+            };
+            t1.Start();
+
+            // 虚拟视图（文件夹格 / 文件搜索格）每 3 秒重新读一次桌面与格子内容
+            System.Windows.Forms.Timer tv = new System.Windows.Forms.Timer();
+            tv.Interval = 3000;
+            tv.Tick += delegate
+            {
+                foreach (LayeredGrid f in forms.Values)
+                    if (f != null && !f.IsDisposed && (f.IsFileGrid || f.IsFolderGrid)) f.RefreshTiles();
+            };
+            tv.Start();
+        }
+
+        void RegisterHotkeys()
+        {
+            hk = new HotkeyWindow(this);
+            hk.CreateHandle(new CreateParams());
+            // P2-11 自定义热键：从配置解析 "Ctrl+Alt+N"，解析失败回退默认值，全程无轮询
+            uint m1; Keys k1; ParseHotkey(AppData.HotkeyNew, "Ctrl+Alt+N", out m1, out k1);
+            uint m2; Keys k2; ParseHotkey(AppData.HotkeySearch, "Ctrl+Alt+S", out m2, out k2);
+            uint m3; Keys k3; ParseHotkey("Ctrl+Alt+Z", "Ctrl+Alt+Z", out m3, out k3);
+            uint m4; Keys k4; ParseHotkey("Ctrl+Alt+A", "Ctrl+Alt+A", out m4, out k4);
+            uint m5; Keys k5; ParseHotkey(AppData.CsHotkeyToggle, "Ctrl+Alt+I", out m5, out k5);
+            Native.RegisterHotKey(hk.Handle, 1, m1, (uint)k1);
+            Native.RegisterHotKey(hk.Handle, 2, m2, (uint)k2);
+            Native.RegisterHotKey(hk.Handle, 3, m3, (uint)k3);
+            Native.RegisterHotKey(hk.Handle, 4, m4, (uint)k4);
+            Native.RegisterHotKey(hk.Handle, 5, m5, (uint)k5);   // E：传书主窗显隐
+        }
+
+        // 解析 "Ctrl+Alt+Shift+N" 为 Win32 修饰位 + 主键；无效则返回 fallback
+        static void ParseHotkey(string spec, string fallback, out uint mods, out Keys key)
+        {
+            mods = 0; key = Keys.None;
+            if (string.IsNullOrEmpty(spec)) spec = fallback;
+            string[] parts = spec.Split('+');
+            string keyName = parts[parts.Length - 1].Trim();
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                string p = parts[i].Trim().ToLowerInvariant();
+                if (p == "ctrl" || p == "control") mods |= 0x0002;
+                else if (p == "alt") mods |= 0x0001;
+                else if (p == "shift") mods |= 0x0004;
+                else if (p == "win") mods |= 0x0008;
+            }
+            try { key = (Keys)Enum.Parse(typeof(Keys), keyName, true); } catch { key = Keys.N; }
+            if (key == Keys.None) key = Keys.N;
+        }
+
+        class HotkeyWindow : NativeWindow
+        {
+            TrayApp app;
+            public HotkeyWindow(TrayApp a) { app = a; }
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == 0x0312)
+                {
+                    int id = m.WParam.ToInt32();
+                    if (id == 1) app.NewGrid();
+                    else if (id == 2) app.Search();
+                    else if (id == 3) app.UndoLast();
+                    else if (id == 4) app.TakeScreenshot();
+                    else if (id == 5) { try { ChuanShu.ToggleMain(); } catch { } }
+                    return;
+                }
+            base.WndProc(ref m);
+            }
+        }
+
+        Icon MakeIcon()
+        {
+            return Ui.AppIcon();
+        }
+
+        // 「用徽章作 logo」开关 / 更换佩戴徽章后：托盘、已打开弹窗、面板、右键菜单图标一并替换
+        public void ApplyLogo()
+        {
+            try
+            {
+                if (tray != null)
+                {
+                    Icon old = tray.Icon;
+                    lastTrayUnread = -1;
+                    tray.Icon = MakeIcon();
+                    if (old != null) old.Dispose();
+                }
+            }
+            catch { }
+            try { SyncAppIco(); } catch { }
+            try { Ui.RefreshLogos(); } catch { }
+            try { RegisterShellMenu(); } catch { }
+        }
+
+        void SyncAppIco()
+        {
+            string ico = Path.Combine(AppData.Root, "app.ico");
+            string brand = Path.Combine(AppData.Root, "app_brand.ico");
+            if (AppData.LogoBadge)
+            {
+                try { if (!File.Exists(brand) && File.Exists(ico)) File.Copy(ico, brand, true); } catch { }
+                try { using (Icon ic = Ui.AppIcon()) using (FileStream fs = File.Create(ico)) ic.Save(fs); } catch { }
+            }
+            else if (File.Exists(brand))
+            {
+                try { File.Copy(brand, ico, true); } catch { }
+            }
+        }
+
+        // 佩戴变更：保存 → 刷新图标 → 重建设置页 / 传书资料页
+        public void ApplyBadgeChange()
+        {
+            try { AppData.SaveSettings(); } catch { }
+            ApplyLogo();
+            try { if (settingsForm != null && !settingsForm.IsDisposed) settingsForm.RefreshLang(); } catch { }
+            try { ChuanShu.RefreshProfile(); } catch { }
+            RefreshAll();
+        }
+
+        // 托盘未读角标：在应用图标右下角画红色数字气泡（自测#18）
+        Icon MakeBadgeIcon(int count)
+        {
+            try
+            {
+                using (Bitmap bmp = new Bitmap(32, 32))
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    g.DrawIcon(MakeIcon(), new Rectangle(0, 0, 32, 32));
+                    string text = count > 99 ? "99+" : count.ToString();
+                    Rectangle badge = new Rectangle(15, 16, 17, 16);
+                    using (GraphicsPath gp = BubblePanel.RoundRect(badge, 7))
+                    {
+                        using (SolidBrush br = new SolidBrush(Color.FromArgb(238, 231, 62, 55)))
+                            g.FillPath(br, gp);
+                        using (Pen pen = new Pen(Color.White, 1.5f))
+                            g.DrawPath(pen, gp);
+                    }
+                    using (Font f = new Font("Microsoft YaHei", text.Length > 2 ? 8f : 10f, FontStyle.Bold))
+                    using (StringFormat sf = new StringFormat())
+                    {
+                        sf.Alignment = StringAlignment.Center;
+                        sf.LineAlignment = StringAlignment.Center;
+                        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                        g.DrawString(text, f, Brushes.White, badge, sf);
+                    }
+                    IntPtr h = bmp.GetHicon();
+                    try { using (Icon tmp = Icon.FromHandle(h)) return (Icon)tmp.Clone(); }
+                    finally { Icons.DestroyIcon(h); }
+                }
+            }
+            catch { return MakeIcon(); }
+        }
+
+        // 未读状态缓存：只在数值变化时重绘图标，避免定时器里反复重建 GDI 句柄
+        int lastTrayUnread = -1;
+        // 托盘下载进度：仅在托盘菜单打开时读取（事件驱动，无常驻轮询）
+        void RefreshTrayDmProgress()
+        {
+            if (miDmProgress == null) return;
+            try
+            {
+                string s = DmEngine.TraySummary();
+                miDmProgress.Text = string.IsNullOrEmpty(s) ? I18n.T("dmNoTask") : s;
+                miDmProgress.Enabled = !string.IsNullOrEmpty(s);
+            }
+            catch { miDmProgress.Text = I18n.T("dmNoTask"); miDmProgress.Enabled = false; }
+        }
+
+        void RefreshTrayUnread()
+        {
+            if (tray == null) return;
+            int n = ChuanShu.TotalUnread();
+            if (n == lastTrayUnread) return;
+            int prev = lastTrayUnread;
+            lastTrayUnread = n;
+            // P3-13 条件联动：仅在未读数变化时评估（事件驱动，无轮询开销）
+            if (n > prev && n > 0) RulesEngine.Fire("unread", n);
+            try
+            {
+                Icon old = tray.Icon;
+                tray.Icon = n > 0 ? MakeBadgeIcon(n) : MakeIcon();
+                if (old != null) old.Dispose();
+                tray.Text = n > 0 ? I18n.T("appName") + I18n.F("trayUnread", n > 99 ? "99+" : n.ToString()) : I18n.T("appName");
+            }
+            catch { }
+        }
+
+        // 透明度滑条：默认 95%，越大越透；拖动即时预览，松手记住
+        void ShowTransparency()
+        {
+            using (Form d = new Form())
+            {
+                d.Text = I18n.T("transparencyTitle");
+                d.FormBorderStyle = FormBorderStyle.FixedDialog;
+                d.StartPosition = FormStartPosition.CenterScreen;
+                d.MaximizeBox = false;
+                d.MinimizeBox = false;
+                d.ShowInTaskbar = true;
+                d.ClientSize = new Size(Dpi.S(370), Dpi.S(160));
+                d.BackColor = Theme.WindowBg;
+                d.ForeColor = Theme.Text;
+                d.Font = new Font("Microsoft YaHei", 9f);
+
+                Label lab = new Label();
+                lab.Text = I18n.F("transparencyLabel", AppData.Transparency);
+                lab.SetBounds(Dpi.S(20), Dpi.S(16), Dpi.S(330), Dpi.S(24));
+
+                TrackBar tb = new TrackBar();
+                tb.Minimum = 0;
+                tb.Maximum = 100;
+                tb.TickFrequency = 10;
+                tb.SmallChange = 1;
+                tb.LargeChange = 5;
+                tb.Value = AppData.Transparency;
+                tb.SetBounds(Dpi.S(14), Dpi.S(44), Dpi.S(342), Dpi.S(46));
+
+                Label hint = new Label();
+                hint.Text = I18n.T("transparencyHint");
+                hint.ForeColor = Theme.Hint;
+                hint.SetBounds(Dpi.S(20), Dpi.S(96), Dpi.S(330), Dpi.S(20));
+
+                Button ok = new Button();
+                ok.Text = I18n.T("done");
+                ok.SetBounds(Dpi.S(262), Dpi.S(120), Dpi.S(88), Dpi.S(28));
+                ok.BackColor = Theme.BarBg;
+                ok.ForeColor = Theme.Text;
+                ok.FlatStyle = FlatStyle.Flat;
+                ok.FlatAppearance.BorderColor = Theme.Hint;
+
+                tb.ValueChanged += delegate
+                {
+                    AppData.Transparency = tb.Value;
+                    lab.Text = I18n.F("transparencyLabel", tb.Value);
+                    AppData.SaveSettings();
+                    foreach (LayeredGrid f in forms.Values)
+                        if (f != null && !f.IsDisposed) f.RefreshView();
+                };
+                ok.Click += delegate { d.Close(); };
+
+                d.Controls.Add(lab);
+                d.Controls.Add(tb);
+                d.Controls.Add(hint);
+                d.Controls.Add(ok);
+                d.ShowDialog();
+            }
+        }
+
+        public void SetTheme(string v)
+        {
+            AppData.ThemeName = v;
+            AppData.SaveSettings();
+            Theme.Apply();
+            foreach (LayeredGrid f in forms.Values) if (f != null && !f.IsDisposed) f.RefreshView();
+            if (searchForm != null && !searchForm.IsDisposed) searchForm.Reload();
+        }
+
+        public void SetLang(string v)
+        {
+            AppData.Lang = v;
+            AppData.SaveSettings();
+            BuildTray();   // 重建托盘菜单以刷新文案
+            foreach (LayeredGrid f in forms.Values) if (f != null && !f.IsDisposed) f.RefreshView();
+            if (searchForm != null && !searchForm.IsDisposed) searchForm.Reload();
+            if (settingsForm != null && !settingsForm.IsDisposed) settingsForm.RefreshLang();
+            ChuanShu.RefreshLang();
+            if (DmForm.IsOpen()) { DmForm.CloseAll(); DmForm.Open(); }
+        }
+
+        // 偏好面板切换「启用格格传书」后立即刷新托盘入口可见性
+        public void RefreshCsEntry()
+        {
+            if (csRoot != null) csRoot.Visible = AppData.CsEnabled;
+        }
+
+        // 偏好面板切换「启用格格极磁」后立即刷新托盘入口可见性
+        public void RefreshDmEntry()
+        {
+            if (dmRoot != null) dmRoot.Visible = AppData.DmEnabled;
+        }
+
+        // 偏好面板切换「启用格格宝盒」后立即刷新托盘入口可见性；关闭时一并收起已打开的宝盒
+        public void RefreshBoxEntry()
+        {
+            if (miBox != null) { miBox.Available = AppData.BoxEnabled; miBox.Visible = AppData.BoxEnabled; }
+            if (!AppData.BoxEnabled && boxForm != null && !boxForm.IsDisposed) boxForm.Close();
+        }
+
+        // 音乐播放器：关闭后托盘入口隐藏并停止播放
+        public void RefreshMusicEntry()
+        {
+            if (miMusic != null) { miMusic.Available = AppData.MusicEnabled; miMusic.Visible = AppData.MusicEnabled; }
+            Music.CloseIfDisabled();
+            try { ChuanShu.RefreshWidgets(); } catch { }
+        }
+
+        public void OpenMusic()
+        {
+            if (!AppData.MusicEnabled) return;
+            Music.Open();
+        }
+
+        public void RefreshWeatherEntry()
+        {
+            if (miWeather != null) { miWeather.Available = AppData.WeatherEnabled; miWeather.Visible = AppData.WeatherEnabled; }
+            Weather.CloseIfDisabled();
+        }
+
+        public void OpenWeather()
+        {
+            if (!AppData.WeatherEnabled) return;
+            Weather.Open();
+        }
+
+        // 待办提醒：关闭后停止定时检查并收起窗口
+        public void RefreshEventEntry()
+        {
+            if (miEvents != null) { miEvents.Available = AppData.EventsEnabled; miEvents.Visible = AppData.EventsEnabled; }
+            if (AppData.EventsEnabled) Reminders.Start();
+            else
+            {
+                Reminders.Stop();
+                if (eventsForm != null && !eventsForm.IsDisposed) eventsForm.Close();
+            }
+            try { ChuanShu.RefreshWidgets(); } catch { }
+        }
+
+        public void OpenEvents()
+        {
+            if (!AppData.EventsEnabled) return;
+            if (eventsForm == null || eventsForm.IsDisposed) eventsForm = new ReminderForm();
+            eventsForm.Show();
+            if (eventsForm.WindowState == FormWindowState.Minimized) eventsForm.WindowState = FormWindowState.Normal;
+            eventsForm.BringToFront();
+            eventsForm.Activate();
+        }
+
+        // 极磁状态气泡（下载完成等），不受「收到消息桌面通知」开关影响
+        public void ShowDmBalloon(string text)
+        {
+            try
+            {
+                if (tray == null || string.IsNullOrEmpty(text)) return;
+                tray.ShowBalloonTip(2500, I18n.T("pageDownload"), text, ToolTipIcon.Info);
+            }
+            catch { }
+        }
+
+        void RefreshDmDoneMenu()
+        {
+            if (miDmDoneNotify != null) miDmDoneNotify.Checked = DmData.DoneNotify;
+            if (miDmDoneOpen != null) miDmDoneOpen.Checked = DmData.DoneOpen;
+            if (miDmDoneSha != null) miDmDoneSha.Checked = DmData.DoneSha256;
+            if (miDmDonePower != null) miDmDonePower.Checked = DmData.DonePowerOff;
+            if (miDmDoneKeepAwake != null) miDmDoneKeepAwake.Checked = DmData.AvoidSleep;
+            RefreshAutoSendText();
+        }
+
+        void RefreshAutoSendText()
+        {
+            if (miDmDoneSend == null) return;
+            string uid = DmData.AutoSendCsUid ?? "";
+            if (uid.Length == 0) { miDmDoneSend.Text = I18n.T("dmDoneAutoSend"); return; }
+            string nm = uid;
+            try
+            {
+                CsPeer p;
+                if (CsStore.Peers.TryGetValue(uid, out p) && p != null && !string.IsNullOrEmpty(p.Name)) nm = p.Name;
+            }
+            catch { }
+            miDmDoneSend.Text = I18n.F("dmDoneAutoSendOnFmt", nm);
+        }
+
+        void PickAutoSendFriend()
+        {
+            if (!AppData.CsEnabled) return;
+            try { ChuanShu.EnsureStarted(); } catch { }
+            using (CsGroupPicker dlg = new CsGroupPicker(DmData.AutoSendCsUid, true))
+            {
+                if (dlg.ShowDialog() != DialogResult.OK) return;
+                if (dlg.Selected.Count == 0) return;
+                DmData.AutoSendCsUid = dlg.Selected[0];
+                DmData.Save();
+                RefreshAutoSendText();
+            }
+        }
+
+        void AddDmFromClipboard()
+        {
+            string text = "";
+            try { text = Clipboard.GetText(); } catch { }
+            text = (text ?? "").Trim();
+            bool ok = text.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase)
+                || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || text.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase)
+                || (text.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase) && File.Exists(text));
+            if (!ok) { ShowDmBalloon(I18n.T("dmClipNone")); return; }
+            if (!AppData.DmEnabled) return;
+            DmTask t = DmEngine.EnqueueExternal(text, "", I18n.T("dmFromClipboard"));
+            if (t != null) ShowDmBalloon(I18n.F("dmQueuedFmt", t.FileName));
+        }
+
+        public void ToggleShelf()
+        {
+            if (shelfForm == null || shelfForm.IsDisposed)
+            {
+                shelfForm = new ShelfForm();
+                shelfForm.FormClosed += delegate { shelfForm = null; };
+                shelfForm.Show();
+            }
+            else if (shelfForm.Visible) shelfForm.Hide();
+            else { shelfForm.Show(); shelfForm.Activate(); }
+        }
+
+        public void ShowClipHistory()
+        {
+            ClipHistory.Poll();
+            if (clipForm == null || clipForm.IsDisposed)
+            {
+                clipForm = new ClipHistoryForm();
+                clipForm.FormClosed += delegate { clipForm = null; };
+                clipForm.Show();
+            }
+            else { clipForm.RefreshList(); clipForm.Show(); clipForm.Activate(); }
+        }
+
+        public void TakeScreenshot()
+        {
+            try { using (ShotForm f = new ShotForm()) f.ShowDialog(); }
+            catch (Exception ex) { AppData.Log("截图失败：" + ex.Message); }
+        }
+
+        public void FixOffscreenGrids()
+        {
+            bool moved = AppData.ClampToScreens();
+            FixGridBounds();
+            ShowToast(I18n.T("appName"), moved ? I18n.T("fixScreensDone") : I18n.T("fixScreensNone"));
+        }
+
+        public void FixGridBounds()
+        {
+            foreach (LayeredGrid f in new List<LayeredGrid>(forms.Values))
+            {
+                if (f == null || f.IsDisposed) continue;
+                try
+                {
+                    f.Bounds = new Rectangle(Dpi.S(f.Cfg.X), Dpi.S(f.Cfg.Y), Dpi.S(f.Cfg.W), Dpi.S(f.Cfg.H));
+                    f.Repaint();
+                }
+                catch { }
+            }
+        }
+
+        public void ShowToast(string title, string text)
+        {
+            try { if (tray != null) tray.ShowBalloonTip(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000, title, text, ToolTipIcon.Info); } catch { }
+        }
+
+        // 按 uid / 昵称 / 备注（支持昵称包含匹配）找好友 uid
+        public static string ResolvePeer(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return "";
+            key = key.Trim();
+            lock (CsStore.Peers)
+            {
+                if (CsStore.Peers.ContainsKey(key)) return key;
+                foreach (CsPeer p in CsStore.Peers.Values)
+                {
+                    if (string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase)) return p.Uid;
+                    if (string.Equals(p.Remark, key, StringComparison.OrdinalIgnoreCase)) return p.Uid;
+                }
+                foreach (CsPeer p in CsStore.Peers.Values)
+                {
+                    if (!string.IsNullOrEmpty(p.Name) && p.Name.IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0) return p.Uid;
+                    if (!string.IsNullOrEmpty(p.Remark) && p.Remark.IndexOf(key, StringComparison.OrdinalIgnoreCase) >= 0) return p.Uid;
+                }
+            }
+            return "";
+        }
+
+        // 命令行/第二实例投递的请求：data/cli.txt 每行 DL|<url> / SEND|<uid>|<path> / SENDN|<好友名>|<path>
+        public void DrainCliQueue()
+        {
+            try
+            {
+                string root = AppData.DataRoot;
+                if (string.IsNullOrEmpty(root)) return;
+                string f = Path.Combine(root, "cli.txt");
+                if (!File.Exists(f)) return;
+                string[] lines;
+                try { lines = File.ReadAllLines(f, Encoding.UTF8); } catch { return; }
+                try { File.Delete(f); } catch { }
+                foreach (string raw in lines)
+                {
+                    string line = (raw ?? "").Trim();
+                    if (line.Length == 0) continue;
+                    if (line.StartsWith("DL|"))
+                    {
+                        string url = line.Substring(3).Trim();
+                        if (url.Length == 0 || !AppData.DmEnabled) continue;
+                        DmTask t = DmEngine.EnqueueExternal(url, "", I18n.T("dmFromClipboard"));
+                        if (t != null) ShowDmBalloon(I18n.F("dmQueuedFmt", t.FileName));
+                    }
+                    else if (line.StartsWith("SEND|") || line.StartsWith("SENDN|"))
+                    {
+                        bool byName = line.StartsWith("SENDN|");
+                        string[] a = line.Split(new char[] { '|' }, 3);
+                        if (a.Length != 3 || a[1].Length == 0) continue;
+                        if (!File.Exists(a[2]) && !Directory.Exists(a[2])) continue;
+                        try
+                        {
+                            if (!AppData.CsEnabled) continue;
+                            ChuanShu.EnsureStarted();
+                            string targetUid = byName ? ResolvePeer(a[1]) : a[1];
+                            if (targetUid.Length > 0) CsService.SendFile(targetUid, a[2]);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // 桌面气泡提示：停留时间取「信息提示停留时间」配置
+        public void ShowCsBalloon(string title, string text)
+        {
+            try
+            {
+                if (tray == null || !AppData.CsNotify) return;
+                tray.ShowBalloonTip(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000,
+                    title, text, ToolTipIcon.Info);
+            }
+            catch { }
+        }
+
+        // 用户上线提醒：由独立开关 CsOnlineNotify 控制，不受「收到消息桌面通知」限制。
+        // 托盘折叠/主窗收起时也能看到好友上线，由 CsService 在状态从离线转在线时调用。
+        public void ShowOnlineBalloon(string name)
+        {
+            try
+            {
+                if (tray == null || !AppData.CsOnlineNotify || string.IsNullOrEmpty(name)) return;
+                tray.ShowBalloonTip(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000,
+                    I18n.T("pageChuanshu"), I18n.F("csOnlineFmt", name), ToolTipIcon.Info);
+            }
+            catch { }
+        }
+
+        void BuildWallWidget()
+        {
+            if (wallWidget != null && !wallWidget.IsDisposed) return;
+            if (!AppData.ShowWallWidget) return;
+            try
+            {
+                // 只创建不直接显示：可见性统一交给 UpdateHubVisibility（开关 + 隐藏全部 + 全屏）
+                wallWidget = new WallpaperWidget();
+                wallWidget.Bounds = wallWidget.Desired;
+            }
+            catch (Exception ex) { AppData.Log("挂件创建失败: " + ex); }
+        }
+
+        public void SetWallWidget(bool show)
+        {
+            AppData.ShowWallWidget = show;
+            AppData.SaveSettings();
+            if (show) BuildWallWidget();
+            else if (wallWidget != null && !wallWidget.IsDisposed)
+            {
+                wallWidget.Close();
+                wallWidget = null;
+            }
+            UpdateHubVisibility();
+        }
+
+        // 全屏检测：统一覆盖灵动岛与壁纸挂件（此前只有灵动岛自己做）
+        void StartFullWatch()
+        {
+            if (fullWatch != null) return;
+            fullWatch = new System.Windows.Forms.Timer();
+            fullWatch.Interval = 1000;
+            fullWatch.Tick += delegate
+            {
+                bool now = DetectFullscreen();
+                if (now == fullscreenNow) return;
+                fullscreenNow = now;
+                UpdateHubVisibility();
+            };
+            fullWatch.Start();
+        }
+
+        static bool DetectFullscreen()
+        {
+            try
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                if (fg == IntPtr.Zero) return false;
+                Native.RECT r;
+                if (!Native.GetWindowRect(fg, out r)) return false;
+                Screen sc = Screen.FromHandle(fg);
+                Rectangle b = new Rectangle(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+                // 覆盖整个显示器（含任务栏区）视为全屏 / 游戏
+                return b.Width >= sc.Bounds.Width && b.Height >= sc.Bounds.Height;
+            }
+            catch { return false; }
+        }
+
+        // 统一两枢纽（灵动岛 / 壁纸挂件）可见性：各自开关 + 隐藏全部 + 全屏自动隐藏
+        public void UpdateHubVisibility()
+        {
+            try
+            {
+                bool show = !AppData.Hidden && !fullscreenNow;
+                Island.SetVisible(show && AppData.IslandEnabled);
+                if (wallWidget == null || wallWidget.IsDisposed) return;
+                if (show && AppData.ShowWallWidget)
+                {
+                    if (!wallWidget.Visible) wallWidget.Show();
+                    ArrangeWallWidget();
+                }
+                else if (wallWidget.Visible) wallWidget.Hide();
+            }
+            catch { }
+        }
+
+        public void RefreshIslandState()
+        {
+            if (miIsland != null) miIsland.Checked = AppData.IslandEnabled;
+            UpdateHubVisibility();
+        }
+
+        public void RefreshIslandPaletteMenu()
+        {
+            if (miIslandPalette == null) return;
+            for (int i = 0; i < miIslandPalette.DropDownItems.Count; i++)
+            {
+                ToolStripMenuItem it = miIslandPalette.DropDownItems[i] as ToolStripMenuItem;
+                if (it != null) it.Checked = (string)it.Tag == AppData.IslandPalette;
+            }
+        }
+
+        // 挂件避让：把顶部条（挂件高度范围）的禁放区间合并后，在空隙里选离当前位置最近的合法位
+        // 禁放区间 = 灵动岛展开安全区 + 与顶部条垂直相交的可见方格
+        public void ArrangeWallWidget()
+        {
+            if (wallWidget == null || wallWidget.IsDisposed || wallWidget.Dragging) return;
+            int sw = Frost.ScreenWidth();
+            // 用构造时算好的设计尺寸（Desired），不读 WinForms 的 Width/Height（首 Show 期间会临时失真）
+            Rectangle des = wallWidget.Desired;
+            int w = des.Width, h = des.Height;
+            if (sw <= w) return;
+            int cur = Math.Max(0, Math.Min(sw - w, wallWidget.Left));
+
+            List<int[]> bans = new List<int[]>();
+            // 灵动岛展开安全区：展开宽 468 逻辑，两侧各留 24 逻辑余量
+            int zoneL = Math.Max(0, (sw - Dpi.S(468)) / 2 - Dpi.S(24));
+            int zoneR = Math.Min(sw, zoneL + Dpi.S(468) + Dpi.S(48));
+            if (zoneR > zoneL) bans.Add(new int[] { zoneL, zoneR });
+            foreach (LayeredGrid f in forms.Values)
+            {
+                if (f == null || f.IsDisposed || !f.Visible) continue;
+                Rectangle fb = f.Bounds;
+                if (fb.Bottom <= 0 || fb.Top >= h) continue;   // 垂直方向不碰顶部条就不影响
+                int pad = Dpi.S(8);
+                bans.Add(new int[] { Math.Max(0, fb.Left - pad), Math.Min(sw, fb.Right + pad) });
+            }
+            bans.Sort(delegate(int[] a, int[] b) { return a[0].CompareTo(b[0]); });
+
+            int best = -1, bestDist = int.MaxValue;
+            int pos = 0;
+            for (int i = 0; i <= bans.Count; i++)
+            {
+                int segEnd = (i < bans.Count) ? Math.Min(sw, bans[i][0]) : sw;
+                if (segEnd - pos >= w)
+                {
+                    int x = Math.Max(pos, Math.Min(segEnd - w, cur));
+                    int dist = Math.Abs(x - cur);
+                    if (dist < bestDist) { bestDist = dist; best = x; }
+                }
+                if (i < bans.Count) pos = Math.Max(pos, Math.Min(sw, bans[i][1]));
+                if (pos >= sw) break;
+            }
+            if (best < 0) return;   // 屏幕顶部完全没有能放下的空隙：保持原位
+            if (best != cur)
+            {
+                AppData.Log("挂件避让 " + cur + " -> " + best + " (sw=" + sw + " w=" + w + " h=" + h + " zone=" + zoneL + "-" + zoneR + " bans=" + bans.Count + ")");
+                wallWidget.SetX(best);
+            }
+        }
+
+        // 偏好设置「复位到右上角」：清掉记住的位置，回到默认右上（再按避让规则落到不压方格处）
+        public void ResetWallWidgetPos()
+        {
+            AppData.WidgetX = -1;
+            AppData.WidgetY = -1;
+            AppData.SaveSettings();
+            if (wallWidget == null || wallWidget.IsDisposed) return;
+            int sw = Frost.ScreenWidth();
+            wallWidget.SetX(sw - wallWidget.Width - Dpi.S(16));
+            ArrangeWallWidget();
+        }
+
+        public void RefreshWidgetIcon()
+        {
+            if (wallWidget != null && !wallWidget.IsDisposed) wallWidget.RefreshIcon();
+        }
+
+        public void OpenBox()
+        {
+            if (!AppData.BoxEnabled) return;
+            if (boxForm == null || boxForm.IsDisposed) boxForm = new BoxForm();
+            boxForm.Show(); boxForm.Activate();
+        }
+
+        public void OpenSettings() { OpenSettings(null, null); }
+        public void OpenSettings(string page) { OpenSettings(page, null); }
+        public void OpenSettings(string page, LayeredGrid grid)
+        {
+            if (settingsForm != null && !settingsForm.IsDisposed)
+            {
+                settingsForm.SetTarget(grid);
+                settingsForm.Text = I18n.T("settings");
+                if (page != null) settingsForm.OpenPage(page);
+                settingsForm.Activate();
+                settingsForm.BringToFront();
+                return;
+            }
+            settingsForm = new SettingsForm();
+            settingsForm.FormClosed += delegate { settingsForm = null; };
+            settingsForm.SetTarget(grid);
+            if (page != null) settingsForm.OpenPage(page);
+            settingsForm.Show();
+        }
+
+        bool AllLocked()
+        {
+            if (AppData.Grids.Count == 0) return false;
+            foreach (GridCfg g in AppData.Grids) if (!g.Locked) return false;
+            return true;
+        }
+
+        static Bitmap StatusDot(string key)
+        {
+            Bitmap bmp = new Bitmap(16, 16);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                CsUi.DrawStatusIcon(g, key, 3, 3, 10);
+            }
+            return bmp;
+        }
+
+        // 以好友面板是否打开为准：服务常驻运行，不能拿 IsRunning() 判断，否则面板没开也显示“退出”
+        string CsToggleText() { return ChuanShu.IsPanelOpen() ? I18n.T("exit") : I18n.T("open"); }
+
+        void BuildTray()
+        {
+            // 先释放旧托盘图标与菜单，避免重复切换语言/主题后托盘出现多个图标
+            if (tray != null)
+            {
+                tray.Visible = false;
+                if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
+                tray.Dispose();
+                tray = null;
+            }
+            ContextMenuStrip m = new ContextMenuStrip();
+            Ui.StyleMenu(m);
+
+            // 格格传书只保留一个顶级入口，其余全部收进二级菜单，保持托盘整洁。
+            // 偏好面板未启用传书（AppData.CsEnabled=false）时，整个入口隐藏。
+            csRoot = new ToolStripMenuItem(I18n.T("pageChuanshu"), Ui.MenuIcon("chat"));
+            csRoot.Visible = AppData.CsEnabled;
+
+            // 状态项与下方重复的表头已去掉；“在线”与面板叫法统一，Q我吧不再单列。
+            string[] sKeys = { "online", "away", "busy", "dnd", "invisible", "offline" };
+            ToolStripMenuItem[] sItems = new ToolStripMenuItem[sKeys.Length];
+            for (int si = 0; si < sKeys.Length; si++)
+            {
+                string k = sKeys[si];
+                ToolStripMenuItem it = new ToolStripMenuItem(CsUi.StatusText(k), StatusDot(k));
+                it.Checked = AppData.CsStatus == k;
+                it.Click += delegate { ChuanShu.SetStatus(k); };
+                sItems[si] = it;
+                csRoot.DropDownItems.Add(it);
+            }
+            csRoot.DropDownItems.Add(new ToolStripSeparator());
+
+            // 打开/退出合并为一个开关：好友面板没打开时显示“打开”，打开后显示“退出”。
+            miCsToggle = new ToolStripMenuItem(CsToggleText(), Ui.MenuIcon("chat"), delegate
+            {
+                if (ChuanShu.IsPanelOpen()) ChuanShu.ExitCs();
+                else ChuanShu.Open();
+                miCsToggle.Text = CsToggleText();
+            });
+            csRoot.DropDownItems.Add(miCsToggle);
+            ToolStripMenuItem tools = new ToolStripMenuItem(I18n.T("csTools"), Ui.MenuIcon("mini"));
+            tools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csScreenshot"), Ui.MenuIcon("mini"), delegate { ChuanShu.QuickCapture(); }));
+            tools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csFlashFile"), Ui.MenuIcon("chat"), delegate { ChuanShu.QuickFlash(); }));
+            tools.DropDownItems.Add(new ToolStripMenuItem(I18n.T("csWebInbox"), Ui.MenuIcon("mini"), delegate { ChuanShu.OpenWebInbox(); }));
+            csRoot.DropDownItems.Add(tools);
+            csRoot.DropDownItems.Add(new ToolStripSeparator());
+
+            miSound = new ToolStripMenuItem(AppData.CsSound ? I18n.T("csSoundOff") : I18n.T("csSoundOn"), Ui.MenuIcon(AppData.CsSound ? "sound" : "mute"));
+            miSound.Checked = !AppData.CsSound;
+            miSound.Click += delegate
+            {
+                AppData.CsSound = !AppData.CsSound;
+                AppData.SaveSettings();
+                miSound.Checked = !AppData.CsSound;
+                miSound.Text = AppData.CsSound ? I18n.T("csSoundOff") : I18n.T("csSoundOn");
+                miSound.Image = Ui.MenuIcon(AppData.CsSound ? "sound" : "mute");
+            };
+            csRoot.DropDownItems.Add(miSound);
+
+            miFlash = new ToolStripMenuItem(I18n.T("csFlashOff"), Ui.MenuIcon("eye"));
+            miFlash.Checked = !AppData.CsAvatarFlash;
+            miFlash.Click += delegate
+            {
+                AppData.CsAvatarFlash = !AppData.CsAvatarFlash;
+                AppData.SaveSettings();
+                miFlash.Checked = !AppData.CsAvatarFlash;
+            };
+            csRoot.DropDownItems.Add(miFlash);
+
+            // 用户上线提醒：好友由离线转在线时弹托盘气泡，勾选状态持久化到 settings.ini
+            miOnlineNotify = new ToolStripMenuItem(I18n.T("csOnlineNotify"), Ui.MenuIcon("sound"));
+            miOnlineNotify.Checked = AppData.CsOnlineNotify;
+            miOnlineNotify.Click += delegate
+            {
+                AppData.CsOnlineNotify = !AppData.CsOnlineNotify;
+                AppData.SaveSettings();
+                miOnlineNotify.Checked = AppData.CsOnlineNotify;
+                miOnlineNotify.Image = Ui.MenuIcon(AppData.CsOnlineNotify ? "sound" : "mute");
+            };
+            miOnlineNotify.Image = Ui.MenuIcon(AppData.CsOnlineNotify ? "sound" : "mute");
+            csRoot.DropDownItems.Add(miOnlineNotify);
+            m.Items.Add(csRoot);
+
+            // 桌面方格相关操作放在二级菜单；“锁定所有方格”也收进这里，一级只留高频公共入口。
+            ToolStripMenuItem desk = new ToolStripMenuItem(I18n.T("pageAppearance"), Ui.MenuIcon("grid"));
+            ToolStripMenuItem miNew = new ToolStripMenuItem(I18n.T("newGrid"), Ui.MenuIcon("grid"));
+            miNew.Click += delegate { NewGrid(); };
+            desk.DropDownItems.Add(miNew);
+            miFileRail = new ToolStripMenuItem(FileRailText(), Ui.MenuIcon("rail"));
+            miFileRail.ShowShortcutKeys = true;
+            miFileRail.Click += delegate { ToggleFileRail(); };
+            desk.DropDownItems.Add(miFileRail);
+            miShow = new ToolStripMenuItem(I18n.T("hideAll"), Ui.MenuIcon("eye"));
+            miShow.ShowShortcutKeys = true;
+            miShow.Click += delegate { ToggleShow(); };
+            desk.DropDownItems.Add(miShow);
+            miTidy = new ToolStripMenuItem(I18n.T("tidyDesktop"), Ui.MenuIcon("tidy"));
+            miTidy.Click += delegate { TidyDesktop(); };
+            miTidy.Visible = forms.Count == 0;
+            desk.DropDownItems.Add(miTidy);
+            miUndo = new ToolStripMenuItem(I18n.T("undoLast"), Ui.MenuIcon("undo"));
+            miUndo.ShortcutKeyDisplayString = "Ctrl+Alt+Z";
+            miUndo.Click += delegate { UndoLast(); };
+            desk.DropDownItems.Add(miUndo);
+            desk.DropDownItems.Add(new ToolStripSeparator());
+
+            miLock = new ToolStripMenuItem(I18n.T("lockAllGrids"), Ui.MenuIcon("lock"));
+            miLock.Checked = AllLocked();
+            miLock.Click += delegate
+            {
+                bool on = !AllLocked();
+                foreach (GridCfg g in AppData.Grids) g.Locked = on;
+                AppData.Save();
+                RefreshAll();
+                miLock.Checked = on;
+            };
+            desk.DropDownItems.Add(miLock);
+
+            // P0-4 恢复已隐藏方格：仅列出 Enabled=false 的方格，点击即重新显示
+            ToolStripMenuItem hiddenRoot = new ToolStripMenuItem(AppData.Lang == "en" ? "Show hidden grids" : "显示隐藏方格");
+            bool anyHidden = false;
+            foreach (GridCfg g in AppData.Grids)
+            {
+                if (g.Enabled) continue;
+                anyHidden = true;
+                GridCfg gc = g;
+                hiddenRoot.DropDownItems.Add(new ToolStripMenuItem(g.Name, null, delegate
+                {
+                    gc.Enabled = true; AppData.Save(); RestoreGrid(gc);
+                }));
+            }
+            hiddenRoot.Enabled = anyHidden;
+            desk.DropDownItems.Add(hiddenRoot);
+
+            // P2-10 布局预设：整齐 / 紧凑排列
+            ToolStripMenuItem layout = new ToolStripMenuItem(I18n.T("layoutPreset"));
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutTidy"), null, delegate { ApplyLayoutPreset(false); }));
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutCompact"), null, delegate { ApplyLayoutPreset(true); }));
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutRight"), null, delegate { ArrangeRight(true); }));
+            ToolStripMenuItem auto = new ToolStripMenuItem(I18n.T("layoutRightAuto"));
+            auto.Checked = AppData.GridRightAligned;
+            auto.Click += delegate
+            {
+                AppData.GridRightAligned = !AppData.GridRightAligned;
+                auto.Checked = AppData.GridRightAligned;
+                AppData.SaveSettings();
+                if (AppData.GridRightAligned) ArrangeRight(true);
+            };
+            layout.DropDownItems.Add(auto);
+            ToolStripMenuItem deskAlign = new ToolStripMenuItem(I18n.T("deskIconAlign"));
+            deskAlign.Checked = AppData.DeskIconAutoAlign;
+            deskAlign.Click += delegate
+            {
+                AppData.DeskIconAutoAlign = !AppData.DeskIconAutoAlign;
+                deskAlign.Checked = AppData.DeskIconAutoAlign;
+                AppData.SaveSettings();
+                if (AppData.DeskIconAutoAlign) DesktopIconAlign.Schedule(300);
+            };
+            layout.DropDownItems.Add(deskAlign);
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("deskIconAlignNow"), null, delegate
+            {
+                DesktopIconAlign.Apply();
+                if (tray != null) tray.ShowBalloonTip(1200, I18n.T("appName"), I18n.T("deskIconAligned"), ToolTipIcon.Info);
+            }));
+            ToolStripMenuItem deskRestore = new ToolStripMenuItem(I18n.T("deskIconRestore"));
+            deskRestore.Enabled = DesktopIconAlign.HasBackup;
+            deskRestore.Click += delegate
+            {
+                if (DesktopIconAlign.Restore() && tray != null)
+                    tray.ShowBalloonTip(1200, I18n.T("appName"), I18n.T("deskIconRestored"), ToolTipIcon.Info);
+                deskRestore.Enabled = DesktopIconAlign.HasBackup;
+            };
+            layout.DropDownItems.Add(deskRestore);
+            layout.DropDownItems.Add(new ToolStripSeparator());
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutExport"), null, delegate { ExportLayout(); }));
+            layout.DropDownItems.Add(new ToolStripMenuItem(I18n.T("layoutImport"), null, delegate { ImportLayout(); }));
+            desk.DropDownItems.Add(layout);
+            desk.DropDownItems.Add(new ToolStripSeparator());
+            desk.DropDownItems.Add(new ToolStripMenuItem(I18n.T("spaceCheck"), Ui.MenuIcon("search"), delegate { using (SpaceCheckForm f = new SpaceCheckForm()) f.ShowDialog(); }));
+
+            // 桌面小工具属于格格桌面的一部分，收进「格格桌面」二级菜单，不再占用托盘一级入口
+            ToolStripMenuItem toolsRoot = new ToolStripMenuItem(I18n.T("deskTools"), Ui.MenuIcon("mini"));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shelfTitle"), Ui.MenuIcon("grid"), delegate { ToggleShelf(); }));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("clipHistTitle"), Ui.MenuIcon("grid"), delegate { ShowClipHistory(); }));
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("shotTitle"), Ui.MenuIcon("search"), delegate { TakeScreenshot(); }));
+            ToolStripMenuItem miDock = new ToolStripMenuItem(I18n.T("dockMenu"), Ui.MenuIcon("grid"));
+            miDock.Checked = AppData.GlassDock;
+            miDock.Click += delegate { GlassDock.Toggle(); };
+            toolsRoot.DropDownItems.Add(miDock);
+            miIsland = new ToolStripMenuItem(I18n.T("islandWidget"), Ui.MenuIcon("mini"));
+            miIsland.Checked = AppData.IslandEnabled;
+            miIsland.Click += delegate { Island.Toggle(); };
+            toolsRoot.DropDownItems.Add(miIsland);
+            miIslandPalette = new ToolStripMenuItem(I18n.T("islandPaletteTitle"), Ui.MenuIcon("mini"));
+            for (int ip = 0; ip < IslandPalette.Keys.Length; ip++)
+            {
+                string key = IslandPalette.Keys[ip];
+                ToolStripMenuItem pit = new ToolStripMenuItem(IslandPalette.Name(key));
+                pit.Tag = key;
+                pit.Checked = AppData.IslandPalette == key;
+                pit.Click += delegate { IslandPalette.Apply(key); };
+                miIslandPalette.DropDownItems.Add(pit);
+            }
+            toolsRoot.DropDownItems.Add(miIslandPalette);
+            toolsRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("trayFixScreens"), Ui.MenuIcon("grid"), delegate { FixOffscreenGrids(); }));
+            toolsRoot.DropDownItems.Add(new ToolStripSeparator());
+            miMusic = new ToolStripMenuItem(I18n.T("musicTitle"), Ui.MenuIcon("mini"), delegate { OpenMusic(); });
+            miMusic.Available = AppData.MusicEnabled;
+            toolsRoot.DropDownItems.Add(miMusic);
+            miEvents = new ToolStripMenuItem(I18n.T("eventTitle"), Ui.MenuIcon("grid"), delegate { OpenEvents(); });
+            miEvents.Available = AppData.EventsEnabled;
+            toolsRoot.DropDownItems.Add(miEvents);
+            miWeather = new ToolStripMenuItem(I18n.T("weatherTitle"), Ui.MenuIcon("mini"), delegate { OpenWeather(); });
+            miWeather.Available = AppData.WeatherEnabled;
+            toolsRoot.DropDownItems.Add(miWeather);
+            desk.DropDownItems.Add(new ToolStripSeparator());
+            desk.DropDownItems.Add(toolsRoot);
+
+            m.Items.Add(desk);
+
+            // 格格极磁：托盘一级菜单常驻入口，点标题也能直接打开面板；关闭模块时整个入口隐藏
+            dmRoot = new ToolStripMenuItem(I18n.T("pageDownload"), Ui.MenuIcon("down"));
+            dmRoot.Visible = AppData.DmEnabled;
+            dmRoot.Click += delegate { DmForm.Open(); };
+            // 托盘进度面板：打开菜单时刷新，显示进行中任务数与速度；点条目打开面板
+            miDmProgress = new ToolStripMenuItem(I18n.T("dmNoTask"), Ui.MenuIcon("down"), delegate { DmForm.Open(); });
+            dmRoot.DropDownItems.Add(miDmProgress);
+            dmRoot.DropDownItems.Add(new ToolStripSeparator());
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmOpenPanel"), Ui.MenuIcon("mini"), delegate { DmForm.Open(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmAddLink"), Ui.MenuIcon("grid"), delegate { DmForm.Open(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmAddFromClip"), Ui.MenuIcon("down"), delegate { AddDmFromClipboard(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmQrTitle"), Ui.MenuIcon("grid"), delegate { using (DmQrForm f = new DmQrForm()) f.ShowDialog(); }));
+            ToolStripMenuItem dmDone = new ToolStripMenuItem(I18n.T("dmDoneMenu"), Ui.MenuIcon("gear"));
+            dmRoot.DropDownItems.Add(dmDone);
+            miDmDoneNotify = new ToolStripMenuItem(I18n.T("dmDoneNotify"));
+            miDmDoneNotify.CheckOnClick = true;
+            miDmDoneNotify.CheckedChanged += delegate { if (DmData.DoneNotify == miDmDoneNotify.Checked) return; DmData.DoneNotify = miDmDoneNotify.Checked; DmData.Save(); };
+            dmDone.DropDownItems.Add(miDmDoneNotify);
+            miDmDoneOpen = new ToolStripMenuItem(I18n.T("dmDoneOpen"));
+            miDmDoneOpen.CheckOnClick = true;
+            miDmDoneOpen.CheckedChanged += delegate { if (DmData.DoneOpen == miDmDoneOpen.Checked) return; DmData.DoneOpen = miDmDoneOpen.Checked; DmData.Save(); };
+            dmDone.DropDownItems.Add(miDmDoneOpen);
+            miDmDoneSha = new ToolStripMenuItem(I18n.T("dmDoneSha"));
+            miDmDoneSha.CheckOnClick = true;
+            miDmDoneSha.CheckedChanged += delegate { if (DmData.DoneSha256 == miDmDoneSha.Checked) return; DmData.DoneSha256 = miDmDoneSha.Checked; DmData.Save(); };
+            dmDone.DropDownItems.Add(miDmDoneSha);
+            miDmDonePower = new ToolStripMenuItem(I18n.T("dmDonePower"));
+            miDmDonePower.CheckOnClick = true;
+            miDmDonePower.CheckedChanged += delegate { if (DmData.DonePowerOff == miDmDonePower.Checked) return; DmData.DonePowerOff = miDmDonePower.Checked; DmData.Save(); };
+            dmDone.DropDownItems.Add(miDmDonePower);
+            dmDone.DropDownItems.Add(new ToolStripSeparator());
+            miDmDoneSend = new ToolStripMenuItem(I18n.T("dmDoneAutoSend"), null, delegate { PickAutoSendFriend(); });
+            dmDone.DropDownItems.Add(miDmDoneSend);
+            dmDone.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmDoneAutoSendOff"), null, delegate { DmData.AutoSendCsUid = ""; DmData.Save(); RefreshAutoSendText(); }));
+            miDmDoneKeepAwake = new ToolStripMenuItem(I18n.T("dmDoneKeepAwake"));
+            miDmDoneKeepAwake.CheckOnClick = true;
+            miDmDoneKeepAwake.CheckedChanged += delegate { if (DmData.AvoidSleep == miDmDoneKeepAwake.Checked) return; DmData.AvoidSleep = miDmDoneKeepAwake.Checked; DmData.Save(); };
+            dmDone.DropDownItems.Add(miDmDoneKeepAwake);
+            dmRoot.DropDownItems.Add(new ToolStripSeparator());
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmResumeAll"), Ui.MenuIcon("mini"), delegate { DmEngine.ResumeAll(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmStopAll"), Ui.MenuIcon("eye"), delegate { DmEngine.StopAll(); }));
+            dmRoot.DropDownItems.Add(new ToolStripMenuItem(I18n.T("dmRetryFailed"), Ui.MenuIcon("mini"), delegate { DmEngine.RetryFailed(); }));
+            m.Items.Add(dmRoot);
+
+            // 格格宝盒：常用在线工具/开发者站点快捷入口（默认浏览器打开）；关闭后整项隐藏
+            miBox = new ToolStripMenuItem(I18n.T("pageBox"), Ui.MenuIcon("grid"), delegate { OpenBox(); });
+            miBox.Available = AppData.BoxEnabled;
+            miBox.Visible = AppData.BoxEnabled;
+            m.Items.Add(miBox);
+
+            // 格格搜索、偏好设置属于公共功能，放在托盘一级菜单。
+            m.Items.Add(new ToolStripMenuItem(I18n.T("searchFile"), Ui.MenuIcon("search"), delegate { Search(); }));
+            m.Items.Add(new ToolStripMenuItem(I18n.T("settings"), Ui.MenuIcon("gear"), delegate { OpenSettings(); }));
+
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(new ToolStripMenuItem(I18n.T("exit"), Ui.MenuIcon("exit"), delegate { ExitApp(); }));
+
+            tray = new NotifyIcon();
+            tray.Icon = MakeIcon();
+            tray.Text = I18n.T("appName");
+            lastTrayUnread = -1;   // 托盘重建后强制刷新一次角标
+            tray.ContextMenuStrip = m;
+            m.Opening += delegate
+            {
+                if (csRoot != null) csRoot.Visible = AppData.CsEnabled;
+                if (dmRoot != null) dmRoot.Visible = AppData.DmEnabled;
+                if (miBox != null) { miBox.Available = AppData.BoxEnabled; miBox.Visible = AppData.BoxEnabled; }
+                RefreshTrayDmProgress();
+                RefreshDmDoneMenu();
+                CsShellMenu.Sync(AppData.CsEnabled && ChuanShu.IsPanelOpen());   // 兜底：右键菜单与面板开关保持一致
+                miTidy.Visible = forms.Count == 0;
+                if (miUndo != null) miUndo.Enabled = FileUndo.CanUndo;
+                for (int si = 0; si < sKeys.Length; si++) sItems[si].Checked = AppData.CsStatus == sKeys[si];
+                miCsToggle.Text = CsToggleText();
+                miSound.Checked = !AppData.CsSound;
+                miSound.Text = AppData.CsSound ? I18n.T("csSoundOff") : I18n.T("csSoundOn");
+                miSound.Image = Ui.MenuIcon(AppData.CsSound ? "sound" : "mute");
+                miFlash.Checked = !AppData.CsAvatarFlash;
+                if (miOnlineNotify != null)
+                {
+                    miOnlineNotify.Checked = AppData.CsOnlineNotify;
+                    miOnlineNotify.Image = Ui.MenuIcon(AppData.CsOnlineNotify ? "sound" : "mute");
+                }
+                miLock.Checked = AllLocked();
+                LayeredGrid ff = FindFileGrid();
+                miFileRail.ShortcutKeyDisplayString = (ff != null && ff.IsRailHidden) ? I18n.T("railCollapsed") : I18n.T("railExpanded");
+                miShow.ShortcutKeyDisplayString = AppData.Hidden ? I18n.T("gridHidden") : I18n.T("gridShown");
+            };
+            tray.Visible = true;
+            tray.DoubleClick += delegate { ChuanShu.Open(); };
+            try { if (AppData.EventsEnabled) Reminders.Start(); } catch { }
+        }
+
+        void BuildGrids()
+        {
+            foreach (GridCfg g in AppData.Grids)
+            {
+                if (!g.Enabled) continue;   // P0-4 禁用的方格不创建窗口（配置保留，可随时恢复）
+                LayeredGrid f = new LayeredGrid(g);
+                forms[g] = f;
+                f.Show();
+                AppData.Log("建格 " + g.Name + " kind=" + g.Kind + " rect=" + f.Bounds.ToString());
+                if (host != IntPtr.Zero)
+                    Native.SetWindowPos(f.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+            }
+            StartZWatch();
+            StartForegroundWatch();
+            StartHoverWatch();
+            StartWallWatch();
+            DesktopIconAlign.Schedule(1600);   // 桌面图标层就绪后自动对齐一次，避开方格
+        }
+
+        // 轮询壁纸路径：换壁纸后系统广播有时收不到，这里兜底刷新格子底图
+        System.Windows.Forms.Timer wallWatch;
+        string lastWallPath;
+
+        void StartWallWatch()
+        {
+            if (wallWatch != null) return;
+            lastWallPath = Frost.CurrentPath();
+            wallWatch = new System.Windows.Forms.Timer();
+            wallWatch.Interval = 2500;
+            wallWatch.Tick += delegate
+            {
+                string cur = Frost.CurrentPath();
+                if (cur != lastWallPath)
+                {
+                    lastWallPath = cur;
+                    Frost.Reset();
+                    foreach (LayeredGrid f in forms.Values)
+                        if (f != null && !f.IsDisposed) f.RefreshView();
+                }
+            };
+            wallWatch.Start();
+        }
+
+        // 120ms 轮询鼠标位置：进入格子显示边框高光，移到右下角才露出拉伸抓手（跟桌面整理一个手感）
+        System.Windows.Forms.Timer hoverWatch;
+
+        void StartHoverWatch()
+        {
+            if (hoverWatch != null) return;
+            hoverWatch = new System.Windows.Forms.Timer();
+            hoverWatch.Interval = 120;
+            hoverWatch.Tick += delegate
+            {
+                Point p = Cursor.Position;
+                foreach (LayeredGrid f in forms.Values)
+                {
+                    if (f == null || f.IsDisposed) continue;
+                    f.UpdateHover(p);
+                }
+            };
+            hoverWatch.Start();
+        }
+
+        // 资源管理器重启、切换分辨率/缩放后，窗口的 z 序会被重置；
+        // 这里定时把每个格子重新插回「壁纸之上、普通窗口之下」，避免格子莫名消失。
+        System.Windows.Forms.Timer zWatch;
+        System.Windows.Forms.Timer arrangeSettle;
+
+        void StartZWatch()
+        {
+            if (zWatch != null) return;
+            zWatch = new System.Windows.Forms.Timer();
+            zWatch.Interval = 1500;
+            zWatch.Tick += delegate
+            {
+                RestoreGrids();
+                ArrangeWallWidget();
+            };
+            zWatch.Start();
+        }
+
+        // 焦点回到桌面（或无前台窗口）时，立即把格子还原并插回桌面层，保证常驻显示
+        System.Windows.Forms.Timer fgWatch;
+
+        void StartForegroundWatch()
+        {
+            if (fgWatch != null) return;
+            fgWatch = new System.Windows.Forms.Timer();
+            fgWatch.Interval = 800;
+            fgWatch.Tick += delegate
+            {
+                if (AppData.Hidden) return;
+                IntPtr fg = Native.GetForegroundWindow();
+                if (Native.IsDesktopShell(fg)) RestoreGrids();
+            };
+            fgWatch.Start();
+        }
+
+        // 还原被最小化/隐藏的格子，并重排到桌面壁纸层之上；不置顶到普通窗口之上
+        void RestoreGrids()
+        {
+            if (AppData.Hidden) return;
+            IntPtr h = Native.IconHost();
+            foreach (LayeredGrid f in forms.Values)
+            {
+                if (f == null || f.IsDisposed) continue;
+                // 玻璃坞模式下同一时刻只显示一个方格；zWatch 每 1.5s 调到这里，
+                // 不能把 Apply() 隐藏掉的非活动格又全部 ShowWindow 回来。
+                if (AppData.GlassDock)
+                {
+                    bool active = GlassDock.ActiveTab != null && GlassDock.ActiveTab.Cfg == f.Cfg;
+                    if (!active)
+                    {
+                        if (Native.IsWindowVisible(f.Handle)) f.Hide();
+                        continue;
+                    }
+                }
+                bool restored = false;
+                if (Native.IsIconic(f.Handle)) { Native.ShowWindow(f.Handle, 8); restored = true; }
+                if (!Native.IsWindowVisible(f.Handle)) { Native.ShowWindow(f.Handle, 1); restored = true; }
+                if (h != IntPtr.Zero)
+                    Native.SetWindowPos(f.Handle, Native.WinAbove(h), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+                if (restored) f.RefreshView();
+            }
+        }
+
+        // 把指定格子顶到同级格子最前（重叠时点到的格子可拖动/选中）
+        public void RaiseToFront(LayeredGrid f)
+        {
+            if (f == null || f.IsDisposed) return;
+            foreach (LayeredGrid o in forms.Values)
+            {
+                if (o == null || o.IsDisposed || o == f) continue;
+                Native.SetWindowPos(o.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+            }
+            Native.SetWindowPos(f.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+        }
+
+        void AttachNew(LayeredGrid f)
+        {
+            f.Show();
+            if (host != IntPtr.Zero)
+                Native.SetWindowPos(f.Handle, Native.WinAbove(host), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+            else
+                Native.SetWindowPos(f.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); // HWND_TOP：抬到桌面图标层之上，保证可点
+            if (AppData.GlassDock) { try { GlassDock.Apply(); } catch { } }   // 新建/启动装载：立刻收进玻璃坞（只显示当前页签）
+        }
+
+        // 把 source 格的全部条目迁入 target 格，确认后删除 source 格
+        public void MergeGrids(LayeredGrid source, LayeredGrid target)
+        {
+            if (source == null || target == null || source == target) return;
+            if (source.IsFileGrid || target.IsFileGrid) return;
+            if (MsgBox.Show(I18n.F("mergeConfirm", source.Cfg.Name, target.Cfg.Name), I18n.T("mergeTitle"),
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+
+            string srcDir = AppData.GridDir(source.Cfg);
+            string dstDir = AppData.GridDir(target.Cfg);
+            foreach (string f in Directory.GetFiles(srcDir))
+            {
+                try
+                {
+                    string dd = LayeredGrid.UniqueFile(Path.Combine(dstDir, Path.GetFileName(f)));
+                    File.Move(f, dd); FileUndo.RecordMove(f, dd, false);
+                }
+                catch (Exception ex) { AppData.Log("合并文件失败：" + f + " " + ex.Message); }
+            }
+            foreach (string d in Directory.GetDirectories(srcDir))
+            {
+                try
+                {
+                    string dd = LayeredGrid.UniqueDir(Path.Combine(dstDir, Path.GetFileName(d)));
+                    Directory.Move(d, dd); FileUndo.RecordMove(d, dd, true);
+                }
+                catch (Exception ex) { AppData.Log("合并目录失败：" + d + " " + ex.Message); }
+            }
+            try { Directory.Delete(srcDir, true); } catch { }
+
+            AppData.Grids.Remove(source.Cfg);
+            AppData.Save();
+            forms.Remove(source.Cfg);
+            source.Close();
+            target.RefreshTiles();
+            target.Repaint();
+            if (AppData.GlassDock) { try { GlassDock.OnGridRemoved(); } catch { } }
+        }
+
+        // 列出除 source 与文件格之外的可合并目标，弹窗选择后执行合并
+        public void PickMerge(LayeredGrid source)
+        {
+            List<LayeredGrid> targets = new List<LayeredGrid>();
+            foreach (LayeredGrid f in forms.Values)
+            {
+                if (f == null || f.IsDisposed || f == source || f.IsFileGrid) continue;
+                targets.Add(f);
+            }
+            if (targets.Count == 0)
+            {
+                MsgBox.Show(I18n.T("noTarget"), I18n.T("mergeTitle"));
+                return;
+            }
+            // 合并目标选择弹窗：应用图标 + 主题配色 + 现代扁平按钮
+            Form dlg = new Form();
+            dlg.Text = I18n.T("mergeTitle");
+            dlg.StartPosition = FormStartPosition.CenterParent;
+            dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+            dlg.MaximizeBox = false; dlg.MinimizeBox = false;
+            dlg.ShowInTaskbar = false;
+            dlg.ClientSize = new Size(Dpi.S(280), Dpi.S(230));
+            dlg.BackColor = Theme.WindowBg; dlg.ForeColor = Theme.Text;
+            dlg.Font = new Font("Microsoft YaHei", 9f);
+            dlg.Icon = Ui.AppIcon();
+            ListBox lb = new ListBox();
+            lb.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(248), Dpi.S(150));
+            lb.BackColor = Theme.FieldBg; lb.ForeColor = Theme.Text;
+            lb.BorderStyle = BorderStyle.FixedSingle; lb.IntegralHeight = false;
+            foreach (LayeredGrid f in targets) lb.Items.Add(f.Cfg.Name);
+            lb.SelectedIndex = 0;
+            Button cancel = Ui.ModernButton(I18n.T("cancel"), false);
+            Button ok = Ui.ModernButton(I18n.T("ok"), true);
+            cancel.SetBounds(Dpi.S(16), Dpi.S(186), Dpi.S(114), Dpi.S(32));
+            ok.SetBounds(Dpi.S(150), Dpi.S(186), Dpi.S(114), Dpi.S(32));
+            cancel.DialogResult = DialogResult.Cancel;
+            ok.DialogResult = DialogResult.OK;
+            dlg.Controls.Add(lb); dlg.Controls.Add(cancel); dlg.Controls.Add(ok);
+            dlg.AcceptButton = ok; dlg.CancelButton = cancel;
+            if (dlg.ShowDialog() == DialogResult.OK && lb.SelectedIndex >= 0)
+                MergeGrids(source, targets[lb.SelectedIndex]);
+        }
+
+        public void UndoLast()
+        {
+            bool ok = FileUndo.UndoLast();
+            if (ok)
+            {
+                RefreshAll();
+                foreach (LayeredGrid f in forms.Values) { try { f.RefreshTiles(); f.Repaint(); } catch { } }
+                if (tray != null) tray.ShowBalloonTip(1400, I18n.T("appName"), I18n.T("undoDone"), ToolTipIcon.Info);
+            }
+            else if (tray != null) tray.ShowBalloonTip(1400, I18n.T("appName"), I18n.T("undoEmpty"), ToolTipIcon.Info);
+        }
+
+        public void NewGrid()
+        {
+            GridCfg g = new GridCfg();
+            int n = AppData.Grids.Count + 1;
+            g.Name = I18n.F("newGridName", n);
+            g.X = 120 + (n % 5) * 40;
+            g.Y = 120 + (n % 5) * 40;
+            g.W = 300;
+            g.H = 240;
+            AppData.Grids.Add(g);
+            AppData.Save();
+            LayeredGrid f = new LayeredGrid(g);
+            forms[g] = f;
+            AttachNew(f);
+            f.RefreshTiles();
+            // 新增方格后提示一键收纳（仅当已有多个方格）
+            if (AppData.Grids.Count > 1 &&
+                MsgBox.Show(I18n.T("tidyAfterNew"), I18n.T("appName"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                ArrangeRight(true);
+            DesktopIconAlign.Schedule();
+        }
+
+        public void ShowGuide()
+        {
+            try
+            {
+                AppData.Log("打开使用指引");
+                if (guide != null && !guide.IsDisposed) { guide.Activate(); guide.BringToFront(); return; }
+                // 指引独占：先关闭偏好设置面板，让桌面看起来更干净
+                if (settingsForm != null && !settingsForm.IsDisposed) { try { settingsForm.Close(); } catch { } settingsForm = null; }
+                guide = new GuideForm();
+                guide.FormClosed += delegate { guide = null; };
+                guide.Show();
+                guide.Activate();
+                guide.BringToFront();
+            }
+            catch (Exception ex) { AppData.Log("指引失败: " + ex); }
+        }
+
+        LayeredGrid FindFileGrid()
+        {
+            foreach (LayeredGrid f in forms.Values)
+                if (f != null && !f.IsDisposed && f.IsFileGrid) return f;
+            return null;
+        }
+
+        string FileRailText()
+        {
+            LayeredGrid f = FindFileGrid();
+            return (f != null && f.IsRailHidden) ? I18n.T("showFileSearch") : I18n.T("hideFileSearch");
+        }
+
+        void ToggleFileRail()
+        {
+            LayeredGrid f = FindFileGrid();
+            if (f == null) return;
+            f.ToggleFileRail();
+            miFileRail.Text = FileRailText();
+        }
+
+        public void Search()
+        {
+            if (searchForm != null && !searchForm.IsDisposed)
+            {
+                searchForm.Activate();
+                searchForm.BringToFront();
+                return;
+            }
+            searchForm = new SearchForm();
+            searchForm.FormClosed += delegate { searchForm = null; };
+            searchForm.Show();
+        }
+
+        void ToggleShow()
+        {
+            AppData.Hidden = !AppData.Hidden;
+            if (AppData.GlassDock)
+            {
+                // 坞里不能把每个方格都 Visible=true（会全部叠在容器位置闪现）：只走坞自己的显隐
+                if (AppData.Hidden) { foreach (LayeredGrid f in forms.Values) { f.Visible = false; f.BlurInput(); } }
+                else GlassDock.Apply();
+            }
+            else foreach (LayeredGrid f in forms.Values) { f.Visible = !AppData.Hidden; if (AppData.Hidden) f.BlurInput(); }
+            miShow.Text = AppData.Hidden ? I18n.T("showAll") : I18n.T("hideAll");
+            UpdateHubVisibility();   // 灵动岛与壁纸挂件跟随「隐藏全部」
+        }
+
+        public void ToggleShowGrids() { ToggleShow(); }
+        public void TidyNow() { TidyDesktop(); }
+        public void UninstallNow() { Uninstall(); }
+        public void ExitNow() { ExitApp(); }
+        public bool IsHidden { get { return AppData.Hidden; } }
+
+        void TidyDesktop()
+        {
+            if (MsgBox.Show(I18n.T("tidyConfirm"),
+                I18n.T("appName"), MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+
+            string[] items = Directory.GetFiles(AppData.Desktop);
+
+            // 方案 A：先扫描一遍，按固定顺序（程序/文档/图片/其他）只建立会出现的类别格，保证收纳后顺序稳定
+            bool hasProg = false, hasDoc = false, hasImg = false, hasOther = false;
+            foreach (string path in items)
+            {
+                string c = GuessCategory(path);
+                if (c == "程序") hasProg = true;
+                else if (c == "文档") hasDoc = true;
+                else if (c == "图片") hasImg = true;
+                else hasOther = true;
+            }
+            if (hasProg) FindOrCreate("程序");
+            if (hasDoc) FindOrCreate("文档");
+            if (hasImg) FindOrCreate("图片");
+            if (hasOther) FindOrCreate("其他");
+
+            int moved = 0;
+            foreach (string path in items)
+            {
+                string cat = GuessCategory(path);
+                GridCfg g = FindOrCreate(cat);
+                try
+                {
+                    string dstPath = Path.Combine(Path.Combine(AppData.DataRoot, AppData.FolderName(g.Name)), Uniq(Path.Combine(Path.Combine(AppData.DataRoot, AppData.FolderName(g.Name)), Path.GetFileName(path))));
+                    File.Move(path, dstPath);
+                    FileUndo.RecordMove(path, dstPath, false);
+                    moved++;
+                }
+                catch (Exception ex) { AppData.Log("整理失败：" + path + " " + ex.Message); }
+            }
+            foreach (LayeredGrid f in forms.Values) f.RefreshTiles();
+
+            // 收纳后：隐藏 0 项的普通格（常驻文件夹格 / 文件搜索格不动），可从托盘「显示隐藏方格」恢复
+            List<LayeredGrid> empties = new List<LayeredGrid>();
+            foreach (KeyValuePair<GridCfg, LayeredGrid> kv in forms)
+            {
+                LayeredGrid f = kv.Value;
+                if (f == null || f.IsDisposed) continue;
+                if (f.IsFileGrid || f.IsFolderGrid) continue;
+                if (f.MemberCount == 0) { kv.Key.Enabled = false; empties.Add(f); }
+            }
+            foreach (LayeredGrid f in empties) { try { CloseGrid(f); } catch { } }
+            if (empties.Count > 0) { AppData.Save(); try { RefreshHiddenMenu(); } catch { } }
+            if (AppData.GlassDock && empties.Count > 0) { try { GlassDock.OnGridRemoved(); } catch { } }
+
+            // 统一宽度 + 靠右整齐（复用现有例程；文件搜索格为抽屉不参与尺寸规整）
+            foreach (GridCfg g in AppData.Grids)
+            {
+                if (!g.Enabled) continue;
+                if (g.Kind == "file") continue;
+                g.W = AppData.GridUniformW; g.H = AppData.GridUniformH;
+            }
+            ArrangeRight(true);
+
+            if (moved > 0) tray.ShowBalloonTip(1600, I18n.T("appName"), I18n.F("tidyDone", moved), ToolTipIcon.Info);
+        }
+
+        static string Uniq(string p)
+        {
+            if (!File.Exists(p)) return p;
+            string d = Path.GetDirectoryName(p), n = Path.GetFileNameWithoutExtension(p), e = Path.GetExtension(p);
+            for (int i = 2; i < 999; i++)
+            {
+                string c = Path.Combine(d, n + " (" + i + ")" + e);
+                if (!File.Exists(c)) return c;
+            }
+            return p;
+        }
+
+        static string GuessCategory(string path)
+        {
+            // 收纳方案 A：收敛为 程序 / 文档 / 图片 / 其他 四大类（.lnk/.url 归程序）
+            string ext = Path.GetExtension(path).ToLower();
+            switch (ext)
+            {
+                case ".lnk": case ".url": case ".exe": case ".msi": case ".msu": return "程序";
+                case ".png": case ".jpg": case ".jpeg": case ".gif": case ".bmp":
+                case ".webp": case ".ico": case ".svg": case ".tif": case ".tiff": return "图片";
+                case ".pdf": case ".doc": case ".docx": case ".xls": case ".xlsx":
+                case ".ppt": case ".pptx": case ".txt": case ".md": case ".csv": case ".rtf": return "文档";
+                default: return "其他";
+            }
+        }
+
+        GridCfg FindOrCreate(string name)
+        {
+            foreach (GridCfg g in AppData.Grids) if (g.Name == name) return g;
+            GridCfg ng = new GridCfg();
+            ng.Name = name;
+            ng.X = 120 + AppData.Grids.Count * 30;
+            ng.Y = 120 + AppData.Grids.Count * 30;
+            ng.W = 300; ng.H = 240;
+            AppData.Grids.Add(ng);
+            AppData.Save();
+            LayeredGrid f = new LayeredGrid(ng);
+            forms[ng] = f;
+            AttachNew(f);
+            return ng;
+        }
+
+        void ShowEula()
+        {
+            string p = Path.Combine(AppData.Root, "使用协议.txt");
+            if (File.Exists(p)) Process.Start("notepad.exe", "\"" + p + "\"");
+            else MsgBox.Show(I18n.T("eulaMissing"), I18n.T("appName"));
+        }
+
+        void Uninstall()
+        {
+            // 卸载前先把方格内图标/文件夹释放回桌面，再交给卸载程序清理
+            ReleaseAllNow();
+            string un = Path.Combine(AppData.Root, "Uninstall.exe");
+            if (File.Exists(un)) Process.Start(un);
+            else MsgBox.Show(I18n.F("uninstallMissing", AppData.Root), I18n.T("appName"));
+        }
+
+        void ExitApp()
+        {
+            ReleaseAll();
+            try { Notes.SaveAll(); } catch { }
+            try { DmEngine.SetEnabled(false); DmForm.CloseAll(); DmData.Save(); } catch { }
+            AppData.Save();
+            try { Native.UnregisterHotKey(hk.Handle, 1); } catch { }
+            try { Native.UnregisterHotKey(hk.Handle, 2); } catch { }
+            tray.Visible = false;
+            Application.Exit();
+            Environment.Exit(0);   // 确保进程整体退出，释放单实例互斥体，避免退出后从开始菜单再次唤起无响应
+        }
+
+        public void ReleaseAllNow() { ReleaseAll(); }
+
+        bool released;
+
+        // 退出前把各普通格的实体文件/文件夹释放回桌面，取消文件夹隐藏；幂等，任意退出路径都可安全调用
+        void ReleaseAll()
+        {
+            if (released) return;
+            released = true;
+            try { CsService.Stop(); } catch { }
+            try
+            {
+                foreach (LayeredGrid f in forms.Values)
+                {
+                    if (f == null || f.IsDisposed) continue;
+                    f.ReleaseToDesktop();
+                }
+                AppData.RestoreDesktopFolders();
+            }
+            catch (Exception ex) { AppData.Log("退出释放异常: " + ex); }
+        }
+
+        // ---------------- 自启 ----------------
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string RunName = "GeGeWuAutoStart";
+        const string OldRunName = "DesktopTidyGrids";   // 旧版自启项名，迁移后清理
+
+        public static bool IsAutoStart()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, false))
+                {
+                    return k != null && (k.GetValue(RunName) != null || k.GetValue(OldRunName) != null);
+                }
+            }
+            catch { return false; }
+        }
+
+        public static void SetAutoStart(bool on)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (k == null) return;
+                    // 迁移：旧名条目并入新名后删除旧名
+                    object old = k.GetValue(OldRunName);
+                    if (on)
+                    {
+                        if (old != null) k.SetValue(RunName, old);
+                        else k.SetValue(RunName, "\"" + Application.ExecutablePath + "\"");
+                    }
+                    k.DeleteValue(OldRunName, false);
+                    if (!on) k.DeleteValue(RunName, false);
+                }
+            }
+            catch (Exception ex) { AppData.Log("自启设置失败：" + ex.Message); }
+        }
+
+        // ---------------- 桌面快捷方式 ----------------
+        static string DesktopLnk
+        {
+            get
+            {
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    "格格坞.lnk");
+            }
+        }
+
+        public static bool IsDesktopShortcut()
+        {
+            try { return File.Exists(DesktopLnk); } catch { return false; }
+        }
+
+        public static void SetDesktopShortcut(bool on)
+        {
+            try
+            {
+                if (on)
+                {
+                    Type t = Type.GetTypeFromProgID("WScript.Shell");
+                    object shell = Activator.CreateInstance(t);
+                    object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { DesktopLnk });
+                    Type st = sc.GetType();
+                    st.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { Application.ExecutablePath });
+                    st.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { Path.GetDirectoryName(Application.ExecutablePath) });
+                    st.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "格格坞：桌面分区整理" });
+                    st.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { Application.ExecutablePath + ",0" });
+                    st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+                }
+                else
+                {
+                    try { File.Delete(DesktopLnk); } catch { }
+                }
+            }
+            catch (Exception ex) { AppData.Log("桌面快捷方式设置失败：" + ex.Message); }
+        }
+
+        // 挂到系统“右键 → 新建”子菜单：伪扩展名 + ShellNew 壳扩展
+        const string ShellVerbKey = @"Software\Classes\Directory\Background\shell\GeGeWuNewGrid"; // 旧版顶层动词，卸载时清理
+        const string ExtKey = @"Software\Classes\.ggwgrid";
+        const string ProgIdName = "GeGeWuGridFile";
+
+        public static void RegisterShellMenu()
+        {
+            try
+            {
+                string exe = Application.ExecutablePath;
+                string cmd = "\"" + exe + "\" --newgrid";
+                try { Registry.CurrentUser.DeleteSubKeyTree(ShellVerbKey); } catch { }
+
+                // 新建菜单图标：优先用安装目录自带的多尺寸高清 app.ico，缺失时再用托盘运行时图标兜底
+                string icoPath = Path.Combine(AppData.Root, "app.ico");
+                if (!File.Exists(icoPath))
+                {
+                    try
+                    {
+                        using (Icon ic = Ui.AppIcon())
+                        using (FileStream fs = File.Create(icoPath))
+                            ic.Save(fs);
+                    }
+                    catch { icoPath = exe; }
+                }
+
+                using (RegistryKey ext = Registry.CurrentUser.CreateSubKey(ExtKey))
+                {
+                    ext.SetValue("", ProgIdName);
+                    using (RegistryKey sn = ext.CreateSubKey("ShellNew"))
+                        sn.SetValue("Command", cmd);
+                }
+                using (RegistryKey prog = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + ProgIdName))
+                {
+                    prog.SetValue("", "格格坞方格");
+                    prog.SetValue("FriendlyTypeName", "格格坞方格");
+                    using (RegistryKey ic = prog.CreateSubKey("DefaultIcon"))
+                        ic.SetValue("", "\"" + icoPath + "\",0");
+                    using (RegistryKey sn = prog.CreateSubKey("ShellNew"))
+                        sn.SetValue("Command", cmd);
+                }
+            }
+            catch (Exception ex) { AppData.Log("新建菜单注册失败：" + ex.Message); }
+        }
+
+        public static void UnregisterShellMenu()
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(ShellVerbKey); } catch { }
+            try { Registry.CurrentUser.DeleteSubKeyTree(ExtKey); } catch { }
+            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\" + ProgIdName); } catch { }
+        }
+    }
+
+    // ---------------- 使用指引向导（分步，可跳过，托盘菜单可再次打开） ----------------
+    // 全屏可点穿的聚光灯叠加层：柔和压暗 + 手指指示 + 云朵气泡（真分层 ULW 渲染）
+    class GuideOverlay : Form
+    {
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
+        [DllImport("user32.dll", SetLastError = true)] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, uint crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hDC);
+        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hDC, IntPtr hObj);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hDC);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr hObj);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER bi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint dw);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BLENDFUNCTION { public byte BlendOp; public byte BlendFlags; public byte SourceConstantAlpha; public byte AlphaFormat; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFOHEADER { public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount; public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant; }
+
+        public Point Finger = Point.Empty;
+        public Rectangle Target = Rectangle.Empty;
+        public string Title = "";
+        public string Body = "";
+        int pulse;
+        System.Windows.Forms.Timer tmr;
+        IntPtr hDib = IntPtr.Zero, memDC = IntPtr.Zero;
+        Bitmap dibBmp;
+
+        public new void Refresh() { Render(); }
+
+        public GuideOverlay()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            Bounds = new Rectangle(GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79));
+            BackColor = Color.Black;
+            TopMost = true;
+            tmr = new System.Windows.Forms.Timer();
+            tmr.Interval = 110;
+            tmr.Tick += delegate { pulse++; Render(); };
+            tmr.Start();
+            Render();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x80000 | 0x20 | 0x80;   // layered | click-through | toolwindow
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Render();
+        }
+
+        static GraphicsPath CloudPath(Rectangle r)
+        {
+            GraphicsPath p = new GraphicsPath();
+            p.AddEllipse(r.X, r.Y + r.Height * 0.16f, r.Width * 0.34f, r.Height * 0.72f);
+            p.AddEllipse(r.X + r.Width * 0.26f, r.Y - r.Height * 0.02f, r.Width * 0.42f, r.Height * 0.88f);
+            p.AddEllipse(r.X + r.Width * 0.62f, r.Y + r.Height * 0.16f, r.Width * 0.34f, r.Height * 0.72f);
+            p.AddRectangle(r);
+            p.FillMode = FillMode.Winding;
+            return p;
+        }
+
+        void Render()
+        {
+            if (IsDisposed || !IsHandleCreated || Width <= 0 || Height <= 0) return;
+            try
+            {
+                Release();
+                int w = Width, h = Height;
+                IntPtr screenDC = GetDC(IntPtr.Zero);
+                BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
+                bi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32; bi.biCompression = 0;
+                IntPtr ppv;
+                hDib = CreateDIBSection(screenDC, ref bi, 0, out ppv, IntPtr.Zero, 0);
+                dibBmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, ppv);
+                using (Graphics g = Graphics.FromImage(dibBmp))
+                {
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+
+                    // 柔和压暗整屏（偏深，营造干净桌面观感）
+                    using (SolidBrush dim = new SolidBrush(Color.FromArgb(178, 11, 15, 27)))
+                        g.FillRectangle(dim, 0, 0, w, h);
+
+                    // 目标格子：柔和圆角高亮（不用椭圆）
+                    if (!Target.IsEmpty)
+                    {
+                        using (SolidBrush hl = new SolidBrush(Color.FromArgb(46, 255, 176, 64)))
+                            g.FillRectangle(hl, Target);
+                        using (Pen hlp = new Pen(Color.FromArgb(255, 176, 64), 2.5f))
+                            g.DrawRectangle(hlp, Target.X, Target.Y, Target.Width - 1, Target.Height - 1);
+                    }
+
+                    // 云朵气泡
+                    using (Font titleF = new Font("Microsoft YaHei", 13f, FontStyle.Bold))
+                    using (Font bodyF = new Font("Microsoft YaHei", 10.5f))
+                    {
+                        int bw = Dpi.S(292);
+                        SizeF titleSz = g.MeasureString(Title, titleF);
+                        SizeF bodySz = g.MeasureString(Body, bodyF, bw - Dpi.S(36));
+                        int bh = Dpi.S(20) + (int)titleSz.Height + Dpi.S(8) + (int)bodySz.Height + Dpi.S(22);
+
+                        int bx, by;
+                        if (!Finger.IsEmpty)
+                        {
+                            bx = Finger.X + Dpi.S(42);
+                            if (bx + bw > w - Dpi.S(12)) bx = Finger.X - bw - Dpi.S(42);
+                            by = Finger.Y - bh / 2;
+                        }
+                        else
+                        {
+                            bx = (w - bw) / 2;
+                            by = h / 2 - bh / 2;
+                        }
+                        if (by < Dpi.S(12)) by = Dpi.S(12);
+                        if (bx < Dpi.S(12)) bx = Dpi.S(12);
+
+                        Rectangle bubble = new Rectangle(bx, by, bw, bh);
+                        // 气泡指向手指的小尾巴
+                        if (!Finger.IsEmpty)
+                        {
+                            int tailX = Finger.X;
+                            int tailY = by + bh;
+                            using (SolidBrush tb = new SolidBrush(Color.FromArgb(248, 250, 253)))
+                            {
+                            GraphicsPath tail = new GraphicsPath();
+                            PointF t1 = new PointF(tailX - Dpi.S(9), tailY - Dpi.S(2));
+                            PointF t2 = new PointF(tailX + Dpi.S(9), tailY - Dpi.S(2));
+                            PointF t3 = new PointF(tailX, tailY + Dpi.S(16));
+                            tail.AddLine(t1, t2);
+                            tail.AddLine(t2, t3);
+                            tail.AddLine(t3, t1);
+                            tail.CloseFigure();
+                            g.FillPath(tb, tail);
+                        }
+                        using (GraphicsPath cloud = CloudPath(bubble))
+                        {
+                            using (SolidBrush cb = new SolidBrush(Color.FromArgb(248, 250, 253)))
+                                g.FillPath(cb, cloud);
+                            using (Pen cp = new Pen(Color.FromArgb(208, 219, 233), 1.5f))
+                                g.DrawPath(cp, cloud);
+                        }
+                        using (SolidBrush tbTitle = new SolidBrush(Color.FromArgb(28, 34, 48)))
+                        using (SolidBrush tbBody = new SolidBrush(Color.FromArgb(92, 104, 128)))
+                        {
+                            g.DrawString(Title, titleF, tbTitle, bubble.X + Dpi.S(18), bubble.Y + Dpi.S(14));
+                            RectangleF bodyRect = new RectangleF(bubble.X + Dpi.S(18), bubble.Y + Dpi.S(14) + titleSz.Height + Dpi.S(8), bw - Dpi.S(36), bodySz.Height);
+                            g.DrawString(Body, bodyF, tbBody, bodyRect);
+                        }
+                    }
+                    }
+
+                    // 手指指示（带上下浮动动画 + 指尖扩散圈）
+                    if (!Finger.IsEmpty)
+                    {
+                        int bob = (int)Math.Round(Math.Sin(pulse * 0.22) * 4);
+                        int fx = Finger.X, fy = Finger.Y + bob;
+
+                        int ringR = Dpi.S(10) + (pulse % 18);
+                        int ringA = Math.Max(0, 150 - (pulse % 18) * 8);
+                        using (Pen ring = new Pen(Color.FromArgb(ringA, 255, 176, 64), 2f))
+                            g.DrawEllipse(ring, fx - ringR, fy - ringR, ringR * 2, ringR * 2);
+
+                        // 掌心
+                        using (SolidBrush palm = new SolidBrush(Color.FromArgb(242, 201, 168)))
+                            g.FillEllipse(palm, fx - Dpi.S(15), fy + Dpi.S(22), Dpi.S(30), Dpi.S(24));
+                        using (Pen palmO = new Pen(Color.FromArgb(178, 122, 84), 1.5f))
+                            g.DrawEllipse(palmO, fx - Dpi.S(15), fy + Dpi.S(22), Dpi.S(30), Dpi.S(24));
+
+                        // 食指（竖直向上，指尖对准目标）
+                        int fw = Dpi.S(13), fl = Dpi.S(32);
+                        RectangleF fr = new RectangleF(fx - fw / 2f, fy - fl + Dpi.S(8), fw, fl);
+                        GraphicsPath finger = new GraphicsPath();
+                        finger.AddArc(fr, 180, 180);
+                        finger.AddArc(fr, 0, 180);
+                        finger.CloseFigure();
+                        using (SolidBrush fb = new SolidBrush(Color.FromArgb(255, 217, 179)))
+                            g.FillPath(fb, finger);
+                        using (Pen fo = new Pen(Color.FromArgb(178, 122, 84), 1.5f))
+                            g.DrawPath(fo, finger);
+                        // 指甲
+                        using (SolidBrush nail = new SolidBrush(Color.FromArgb(250, 235, 224)))
+                            g.FillEllipse(nail, fx - Dpi.S(4), fy - fl + Dpi.S(11), Dpi.S(8), Dpi.S(10));
+                    }
+                }
+                memDC = CreateCompatibleDC(screenDC);
+                IntPtr old = SelectObject(memDC, hDib);
+                Point dst = new Point(Left, Top), src = Point.Empty;
+                Size sz = new Size(w, h);
+                BLENDFUNCTION bf = new BLENDFUNCTION();
+                bf.BlendOp = 0; bf.BlendFlags = 0; bf.SourceConstantAlpha = 255; bf.AlphaFormat = 1;
+                UpdateLayeredWindow(Handle, screenDC, ref dst, ref sz, memDC, ref src, 0, ref bf, 2);
+                SelectObject(memDC, old);
+                DeleteDC(memDC); memDC = IntPtr.Zero;
+                ReleaseDC(IntPtr.Zero, screenDC);
+            }
+            catch (Exception ex) { AppData.Log("指引遮罩失败: " + ex); }
+        }
+
+        void Release()
+        {
+            if (dibBmp != null) { dibBmp.Dispose(); dibBmp = null; }
+            if (memDC != IntPtr.Zero) { DeleteDC(memDC); memDC = IntPtr.Zero; }
+            if (hDib != IntPtr.Zero) { DeleteObject(hDib); hDib = IntPtr.Zero; }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            try { tmr.Stop(); } catch { }
+            Release();
+            base.Dispose(disposing);
+        }
+    }
+
+    // 顶部悬浮枢纽公共基类：统一无边框 / TopMost / 不抢焦点 / 圆角 Region / 定时器登记与随窗口释放
+    class HubForm : Form
+    {
+        readonly List<System.Windows.Forms.Timer> hubTimers = new List<System.Windows.Forms.Timer>();
+
+        public HubForm()
+        {
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            TopMost = true;
+            DoubleBuffered = true;
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected System.Windows.Forms.Timer NewTimer(int interval, EventHandler tick)
+        {
+            System.Windows.Forms.Timer t = new System.Windows.Forms.Timer();
+            t.Interval = interval;
+            if (tick != null) t.Tick += tick;
+            hubTimers.Add(t);
+            return t;
+        }
+
+        // 圆角 Region 裁剪：无边框窗口默认直角，按半径裁出圆角
+        protected void SetRoundRegion(int rad)
+        {
+            try
+            {
+                if (Width <= 0 || Height <= 0) return;
+                using (GraphicsPath gp = RoundedPath(new Rectangle(0, 0, Width, Height), rad))
+                    Region = new Region(gp);
+            }
+            catch { }
+        }
+
+        public static GraphicsPath RoundedPath(Rectangle r, int rad)
+        {
+            GraphicsPath gp = new GraphicsPath();
+            int d = rad * 2;
+            if (d <= 0) { gp.AddRectangle(r); gp.CloseFigure(); return gp; }
+            gp.AddArc(r.X, r.Y, d, d, 180, 90);
+            gp.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            gp.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            gp.CloseFigure();
+            return gp;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                foreach (System.Windows.Forms.Timer t in hubTimers) { try { t.Stop(); t.Dispose(); } catch { } }
+                hubTimers.Clear();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    // 活动 / 喝水提醒引擎：TrayApp 级常驻，不依赖壁纸挂件窗口；关闭挂件后提醒照常工作
+    static class ReminderEngine
+    {
+        static System.Windows.Forms.Timer tick;
+        static DateTime lastActivity = DateTime.Now, lastWater = DateTime.Now;
+        static RemindToast toast;
+
+        public static void Start()
+        {
+            if (tick != null) return;
+            lastActivity = DateTime.Now;
+            lastWater = DateTime.Now;
+            tick = new System.Windows.Forms.Timer();
+            tick.Interval = 15000;
+            tick.Tick += delegate { Check(); };
+            tick.Start();
+        }
+
+        public static void Stop()
+        {
+            if (tick != null) { try { tick.Stop(); tick.Dispose(); } catch { } tick = null; }
+        }
+
+        static void Check()
+        {
+            DateTime now = DateTime.Now;
+            if (AppData.RemindActivity && (now - lastActivity).TotalMinutes >= AppData.RemindActivityMin)
+            {
+                lastActivity = now;
+                Show(true);
+            }
+            else if (AppData.RemindWater && (now - lastWater).TotalMinutes >= AppData.RemindWaterMin)
+            {
+                lastWater = now;
+                Show(false);
+            }
+        }
+
+        public static void SetEnabled(bool activity, bool on)
+        {
+            if (activity) AppData.RemindActivity = on; else AppData.RemindWater = on;
+            AppData.SaveSettings();
+            Reset(activity);
+        }
+
+        public static void SetMin(bool activity, int v)
+        {
+            v = Math.Max(1, Math.Min(480, v));
+            if (activity) AppData.RemindActivityMin = v; else AppData.RemindWaterMin = v;
+            AppData.SaveSettings();
+            Reset(activity);
+        }
+
+        public static void Reset(bool activity)
+        {
+            if (activity) lastActivity = DateTime.Now; else lastWater = DateTime.Now;
+        }
+
+        static void Show(bool activity)
+        {
+            try
+            {
+                if (toast != null && !toast.IsDisposed) toast.Close();
+                RemindToast t = new RemindToast(activity, activity ? AppData.RemindActivityMin : AppData.RemindWaterMin);
+                toast = t;
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                int x = Math.Max(0, wa.Right - t.Width - Dpi.S(24));
+                int y = Dpi.S(64);
+                t.Location = new Point(x, y);
+                t.Show();
+            }
+            catch { }
+        }
+    }
+
+    // 桌面右上角壁纸挂件：圆形 logo + 细线，左键下拉换壁纸，可拖动位置并记住
+    class WallpaperWidget : HubForm
+    {
+        int D, TopGap, MaxPull, PadX;
+        // 回弹时长由设置项 SnapMs 决定（10..100 ms）
+        Bitmap icon;
+        Rectangle desired;
+        ContextMenuStrip menu;
+        public Rectangle Desired { get { return desired; } }
+        public bool Dragging { get { return dragging; } }
+
+        bool dragging;
+        Point dragStart;
+        Point winStart;
+        int mode;                        // 0 未判定 / 1 自由拖动 / 2 下拉换壁纸
+        int pull;                         // 当下下拉距离（px）
+        System.Windows.Forms.Timer anim;
+        System.Windows.Forms.Timer switchLater;
+        double animT, animFrom;
+        int animMs;
+
+        public WallpaperWidget()
+        {
+            D = Dpi.S(40);
+            TopGap = Dpi.S(12);
+            MaxPull = Dpi.S(80);
+            PadX = Dpi.S(16);
+            MinimumSize = Size.Empty;
+            Text = "壁纸挂件";
+            Icon = Ui.AppIcon();
+            TransparencyKey = Color.Magenta;
+            BackColor = Color.Magenta;
+            Cursor = Cursors.Hand;
+
+            int w = D + PadX, h = TopGap + D + MaxPull;
+            int sw = Frost.ScreenWidth();
+            int x;
+            if (AppData.WidgetX >= 0) x = AppData.WidgetX;
+            else x = sw - w - Dpi.S(16);
+            x = Math.Max(0, Math.Min(sw - w, x));
+            int y = 0;   // 始终吸附顶部，只记住左右位置
+            desired = new Rectangle(x, y, w, h);
+            ClientSize = new Size(w, h);
+            Location = desired.Location;
+            icon = Skin.WidgetBitmap(AppData.WidgetIcon, D);
+
+            anim = NewTimer(12, AnimTick);
+            switchLater = NewTimer(30, delegate { switchLater.Stop(); SwitchNext(); });
+
+            Paint += PaintWidget;
+            MouseDown += MouseDownWidget;
+            MouseMove += MouseMoveWidget;
+            MouseUp += MouseUpWidget;
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            Bounds = desired;
+            BringToFront();
+        }
+
+        // 由 TrayApp 在启动 / 方格排布 / 轮询时调用：把挂件推到不压方格也不压灵动岛的位置
+        public void SetX(int x)
+        {
+            int sw = Frost.ScreenWidth();
+            x = Math.Max(0, Math.Min(Math.Max(0, sw - Width), x));
+            desired.X = x;
+            if (x == Left) return;
+            Location = new Point(x, 0);
+        }
+
+        void PaintWidget(object s, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Color.Magenta);
+            int cx = Width / 2;
+            int logoY = TopGap + pull;
+            using (Pen line = new Pen(Theme.Hint, 1f))
+                g.DrawLine(line, cx, 0, cx, logoY);
+            g.DrawImage(icon, cx - D / 2, logoY, D, D);
+        }
+
+        void MouseDownWidget(object s, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            dragging = true;
+            mode = 0;
+            dragStart = Cursor.Position;
+            winStart = Location;
+            anim.Stop();
+            Capture = true;
+        }
+
+        void MouseMoveWidget(object s, MouseEventArgs e)
+        {
+            if (!dragging) return;
+            int dx = Cursor.Position.X - dragStart.X;
+            int dy = Cursor.Position.Y - dragStart.Y;
+            if (mode == 0)
+            {
+                if (Math.Abs(dx) < 4 && Math.Abs(dy) < 4) return;
+                mode = Math.Abs(dy) >= Math.Abs(dx) ? 2 : 1;
+            }
+            if (mode == 1)
+            {
+                int sw = Frost.ScreenWidth();
+                int nx = Math.Max(0, Math.Min(sw - Width, winStart.X + dx));
+                Location = new Point(nx, 0);   // 垂直吸附顶部，仅左右移动
+            }
+            else
+            {
+                pull = Math.Max(0, Math.Min(MaxPull, dy));
+                Invalidate();
+            }
+        }
+
+        void MouseUpWidget(object s, MouseEventArgs e)
+        {
+            Capture = false;
+            if (e.Button == MouseButtons.Right)
+            {
+                ShowMenu();
+                return;
+            }
+            if (e.Button != MouseButtons.Left) return;
+            dragging = false;
+            if (mode == 1)
+            {
+                if (TrayApp.Current != null) TrayApp.Current.ArrangeWallWidget();
+                AppData.WidgetX = Location.X;
+                AppData.WidgetY = -1;
+                Location = new Point(Location.X, 0);
+                AppData.SaveSettings();
+            }
+            else
+            {
+                bool needSwitch = pull > 12;
+                StartSnapBack();            // 先回弹复位，延迟一拍再切壁纸，避免复位被换壁纸阻塞
+                if (needSwitch) { switchLater.Stop(); switchLater.Start(); }
+            }
+        }
+
+        void StartSnapBack()
+        {
+            animFrom = pull;
+            animT = 0;
+            animMs = 0;
+            anim.Start();
+        }
+
+        void AnimTick(object s, EventArgs e)
+        {
+            animMs += anim.Interval;
+            int dur = Math.Max(10, Math.Min(100, AppData.SnapMs));
+            animT = Math.Min(1, animMs / (double)dur);
+            if (animT >= 1)
+            {
+                animT = 1;
+                pull = 0;
+                anim.Stop();
+            }
+            else
+            {
+                double k = 1 - Math.Pow(1 - animT, 3);   // ease-out
+                pull = (int)(animFrom * (1 - k));
+            }
+            Invalidate();
+        }
+
+        // 挂件右键只保留壁纸操作与隐藏出口；提醒设置与便签入口已收敛到偏好设置页 / 灵动岛
+        void ShowMenu()
+        {
+            if (menu != null && !menu.IsDisposed) { try { menu.Dispose(); } catch { } }
+            ContextMenuStrip cm = new ContextMenuStrip();
+            Ui.StyleMenu(cm);
+            ToolStripMenuItem next = new ToolStripMenuItem(I18n.T("remindNextWall"));
+            next.Click += delegate { SwitchNext(); };
+            cm.Items.Add(next);
+            cm.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem hide = new ToolStripMenuItem(I18n.T("hideWidget"));
+            hide.Click += delegate { TrayApp.Current.SetWallWidget(false); };
+            cm.Items.Add(hide);
+            menu = cm;
+            cm.Show(this, new Point(Width / 2, Height / 2));
+            BringToFront();
+        }
+
+        public void RefreshIcon()
+        {
+            icon = Skin.WidgetBitmap(AppData.WidgetIcon, D);
+            Invalidate();
+        }
+
+        void SwitchNext()
+        {
+            string[] files = Frost.ListSlideShow();
+            AppData.Log("挂件换壁纸：候选 " + files.Length);
+            if (files.Length <= 1) return;   // 系统幻灯片不足两张不动作
+            string cur = Frost.CurrentPath();
+            string curName = cur == null ? "" : Path.GetFileName(cur).ToLowerInvariant();
+            int idx = 0;
+            for (int i = 0; i < files.Length; i++)
+                if (Path.GetFileName(files[i]).ToLowerInvariant() == curName) { idx = i; break; }
+            string next = files[(idx + 1) % files.Length];
+            AppData.Log("切换到: " + next);
+            if (!Frost.SetWallpaper(next)) { AppData.Log("设置壁纸失败"); return; }
+            Frost.Reset();
+            TrayApp.Current.RefreshAll();
+        }
+    }
+
+    // 挂件提醒浮层：轻量卡片，10 秒自动消失，可点「知道了」或「关闭此类提醒」
+    class RemindToast : Form
+    {
+        bool activity;
+        System.Windows.Forms.Timer autoClose;
+
+        public RemindToast(bool act, int minutes)
+        {
+            activity = act;
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            MaximizeBox = false; MinimizeBox = false;
+            Text = act ? "活动提醒" : "喝水提醒";
+            Ui.ApplyDialogStyle(this);   // 与格格坞其它弹窗共用同一底色 + 全局弹窗背景，不单独设计一套
+            Font = new Font("Microsoft YaHei", 9.5f);
+            DoubleBuffered = true;
+            ClientSize = new Size(Dpi.S(268), Dpi.S(124));
+
+            Label title = new Label();
+            title.Text = act ? "该起来活动一下啦" : "该喝水啦";
+            title.Font = new Font("Microsoft YaHei", 11f, FontStyle.Bold);
+            title.ForeColor = Theme.Text;
+            title.BackColor = Color.Transparent;
+            title.SetBounds(Dpi.S(18), Dpi.S(14), Dpi.S(236), Dpi.S(26));
+            Controls.Add(title);
+
+            Label body = new Label();
+            body.Text = act
+                ? "已经 " + minutes + " 分钟了，站起来走动走动、远眺一会儿吧"
+                : "已经 " + minutes + " 分钟了，喝杯水补充一下水分吧";
+            body.ForeColor = Theme.Hint;
+            body.Font = new Font("Microsoft YaHei", 9f);
+            body.BackColor = Color.Transparent;
+            body.SetBounds(Dpi.S(18), Dpi.S(44), Dpi.S(236), Dpi.S(40));
+            Controls.Add(body);
+
+            Label off = new Label();
+            off.Text = "关闭此类提醒";
+            off.ForeColor = Theme.Hint;
+            off.BackColor = Color.Transparent;
+            off.Font = new Font("Microsoft YaHei", 8.5f);
+            off.Cursor = Cursors.Hand;
+            off.SetBounds(Dpi.S(18), Dpi.S(92), Dpi.S(120), Dpi.S(22));
+            off.Click += delegate
+            {
+                if (activity) AppData.RemindActivity = false; else AppData.RemindWater = false;
+                AppData.SaveSettings();
+                Close();
+            };
+            Controls.Add(off);
+
+            Button ok = Ui.ModernButton("知道了", true);
+            ok.SetBounds(Dpi.S(176), Dpi.S(88), Dpi.S(80), Dpi.S(28));
+            ok.Click += delegate { Close(); };
+            Controls.Add(ok);
+
+            Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Theme.Border)) e.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            };
+            Click += delegate { Close(); };
+
+            autoClose = new System.Windows.Forms.Timer();
+            autoClose.Interval = 10000;
+            autoClose.Tick += delegate { Close(); };
+            autoClose.Start();
+            TopMost = true;
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && autoClose != null) { autoClose.Stop(); autoClose.Dispose(); autoClose = null; }
+            base.Dispose(disposing);
+        }
+    }
+
+    // 指引弹窗按钮基类：用圆角 Region 裁剪，四角不露出方形底色块
+    public class GuideRoundedButton : Button
+    {
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            UpdateRegion();
+        }
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            UpdateRegion();
+        }
+        void UpdateRegion()
+        {
+            if (Width <= 0 || Height <= 0) return;
+            using (GraphicsPath p = GuideForm.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), Dpi.S(8)))
+                Region = new Region(p);
+        }
+    }
+
+    // 指引弹窗次级按钮：实心中性底 + 描边文字
+    public class GuideGhostButton : GuideRoundedButton
+    {
+        bool hover;
+        public GuideGhostButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            FlatStyle = FlatStyle.Flat;
+            BackColor = Theme.FieldBg;
+            ForeColor = Theme.Hint;
+            Font = new Font("Microsoft YaHei", 9f);
+            Cursor = Cursors.Hand;
+            MouseEnter += delegate { hover = true; Invalidate(); };
+            MouseLeave += delegate { hover = false; Invalidate(); };
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width, Height);
+            Color fill = hover ? Theme.Panel : Theme.FieldBg;
+            Color fg = hover ? Theme.Text : Theme.Hint;
+            using (GraphicsPath p = GuideForm.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), Dpi.S(8)))
+            {
+                using (SolidBrush fb = new SolidBrush(fill)) g.FillPath(fb, p);
+                using (Pen pn = new Pen(Color.FromArgb(hover ? 120 : 70, fg.R, fg.G, fg.B), 1))
+                    g.DrawPath(pn, p);
+            }
+            StringFormat sf = new StringFormat();
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            using (SolidBrush tb = new SolidBrush(fg))
+                g.DrawString(Text, Font, tb, r, sf);
+        }
+    }
+
+    public class GuidePrimaryButton : GuideRoundedButton
+    {
+        bool hover;
+        public GuidePrimaryButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            FlatStyle = FlatStyle.Flat;
+            BackColor = Color.FromArgb(64, 120, 255);
+            ForeColor = Color.White;
+            Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+            Cursor = Cursors.Hand;
+            MouseEnter += delegate { hover = true; Invalidate(); };
+            MouseLeave += delegate { hover = false; Invalidate(); };
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width, Height);
+            Color fill = hover ? Color.FromArgb(86, 142, 255) : Color.FromArgb(64, 120, 255);
+            using (GraphicsPath p = GuideForm.RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), Dpi.S(8)))
+            using (SolidBrush b = new SolidBrush(fill))
+                g.FillPath(b, p);
+            StringFormat sf = new StringFormat();
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            using (SolidBrush fb = new SolidBrush(ForeColor))
+                g.DrawString(Text, Font, fb, r, sf);
+        }
+    }
+
+    class GuideForm : Form
+    {
+        Form card;
+        Label stepLbl, titleLbl, bodyLbl;
+        Button btnBack, btnNext, btnSkip;
+        System.Windows.Forms.Timer poll;
+        int step;
+        int baseline, memberBaseline;
+        bool finished;
+        readonly string[] titles, bodies;
+        const int CardW = 380;
+
+        public GuideForm()
+        {
+            baseline = CountForms();
+            memberBaseline = MemberSum();
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = new Rectangle(-32000, -32000, 1, 1);
+            Opacity = 0;
+            bool en = AppData.Lang == "en";
+            if (en)
+            {
+                titles = new[] { "Create a grid", "Drag an icon in" };
+                bodies = new[] {
+                    "Right-click an empty area of the desktop, choose “New → GeGeWu Grid”, and a panel appears.",
+                    "Press and hold a desktop icon, drag it into the new panel, and it will be organized."
+                };
+            }
+            else
+            {
+                titles = new[] { "新建一个格格坞方格", "把图标拖进方格" };
+                bodies = new[] {
+                    "在桌面空白处单击右键，选择「新建 → 格格坞方格」，桌面上就会出现一个新方格。",
+                    "按住桌面上的图标，直接拖进新建的方格，它就会被归类收纳。"
+                };
+            }
+
+            BuildCard();
+
+            poll = new System.Windows.Forms.Timer();
+            poll.Interval = 400;
+            poll.Tick += delegate { OnPoll(); };
+            poll.Start();
+
+            RefreshStep();
+        }
+
+        int CountForms()
+        {
+            int n = 0;
+            if (TrayApp.Current != null)
+                foreach (LayeredGrid f in TrayApp.Current.AllForms) n++;
+            return n;
+        }
+
+        int MemberSum()
+        {
+            int n = 0;
+            if (TrayApp.Current == null) return n;
+            foreach (LayeredGrid f in TrayApp.Current.AllForms)
+                if (!f.IsFileGrid && !f.IsFolderGrid) n += f.MemberCount;
+            return n;
+        }
+
+        LayeredGrid FirstGrid()
+        {
+            if (TrayApp.Current == null) return null;
+            foreach (LayeredGrid f in TrayApp.Current.AllForms)
+                if (f != null && !f.IsFileGrid) return f;
+            return null;
+        }
+
+        void BuildCard()
+        {
+            bool en = AppData.Lang == "en";
+            card = new Form();
+            card.FormBorderStyle = FormBorderStyle.None;
+            card.ShowInTaskbar = false;
+            card.TopMost = true;
+            card.Owner = this;
+            card.StartPosition = FormStartPosition.Manual;
+            card.BackColor = Theme.RowBg;
+            card.Size = new Size(Dpi.S(CardW), Dpi.S(186));
+            card.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, card.Width - 1, card.Height - 1);
+                using (GraphicsPath p = RoundedRect(r, Dpi.S(14)))
+                {
+                    g.SetClip(p, CombineMode.Replace);
+                    using (Brush br = new SolidBrush(Theme.RowBg)) g.FillRectangle(br, r);
+                    Bitmap bg = Skin.DialogBgImage();
+                    if (bg != null) g.DrawImage(bg, r);
+                    // 指引卡片用固定较强遮罩，避免背景图压在文字上难以辨认
+                    Color veil = Theme.Light ? Color.FromArgb(255, 255, 255) : Color.FromArgb(18, 22, 31);
+                    int veilA = Theme.Light ? 150 : 110;
+                    using (SolidBrush vb = new SolidBrush(Color.FromArgb(veilA, veil.R, veil.G, veil.B)))
+                        g.FillRectangle(vb, r);
+                    g.ResetClip();
+                    using (Pen pn = new Pen(Theme.Border, 1)) g.DrawPath(pn, p);
+                }
+            };
+            card.Region = new Region(RoundedRect(new Rectangle(0, 0, card.Width, card.Height), Dpi.S(14)));
+
+            stepLbl = new Label();
+            stepLbl.BackColor = Color.Transparent;
+            stepLbl.ForeColor = Theme.Accent;
+            stepLbl.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+            stepLbl.AutoSize = true;
+            stepLbl.Location = new Point(Dpi.S(20), Dpi.S(16));
+            card.Controls.Add(stepLbl);
+
+            titleLbl = new Label();
+            titleLbl.BackColor = Color.Transparent;
+            titleLbl.ForeColor = Theme.Text;
+            titleLbl.Font = new Font("Microsoft YaHei", 13f, FontStyle.Bold);
+            titleLbl.AutoSize = true;
+            titleLbl.Location = new Point(Dpi.S(20), Dpi.S(40));
+            card.Controls.Add(titleLbl);
+
+            bodyLbl = new Label();
+            bodyLbl.BackColor = Color.Transparent;
+            bodyLbl.ForeColor = Theme.Text;
+            bodyLbl.Font = new Font("Microsoft YaHei", 10.5f);
+            bodyLbl.Location = new Point(Dpi.S(20), Dpi.S(74));
+            bodyLbl.Width = Dpi.S(CardW - 40);
+            bodyLbl.Height = Dpi.S(48);
+            card.Controls.Add(bodyLbl);
+
+            btnSkip = new GuideGhostButton();
+            btnSkip.Text = en ? "Skip" : "跳过";
+            btnSkip.Click += delegate { Close(); };
+
+            btnBack = new GuideGhostButton();
+            btnBack.Text = en ? "← Back" : "← 上一步";
+            btnBack.Click += delegate { if (step > 0) { step--; RefreshStep(); } };
+
+            btnNext = new GuidePrimaryButton();
+            btnNext.Click += delegate { OnNext(); };
+
+            card.Controls.Add(btnSkip);
+            card.Controls.Add(btnBack);
+            card.Controls.Add(btnNext);
+            LayoutCard();
+            card.Show();
+            card.BringToFront();
+        }
+
+        internal static GraphicsPath RoundedRect(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int d = radius * 2;
+            if (d <= 0 || r.Width < d || r.Height < d) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        void LayoutCard()
+        {
+            if (card == null) return;
+            int m = Dpi.S(16), h = Dpi.S(30);
+            int wNext = Dpi.S(92), wBack = Dpi.S(92), wSkip = Dpi.S(60);
+            btnSkip.Bounds = new Rectangle(m, card.Height - m - h, wSkip, h);
+            btnNext.Bounds = new Rectangle(card.Width - m - wNext, card.Height - m - h, wNext, h);
+            btnBack.Bounds = new Rectangle(btnNext.Left - m - wBack, card.Height - m - h, wBack, h);
+        }
+
+        void OnNext()
+        {
+            if (step >= titles.Length - 1) { Close(); return; }
+            step++;
+            RefreshStep();
+        }
+
+        void OnPoll()
+        {
+            if (finished) return;
+            if (step == 0)
+            {
+                if (CountForms() > baseline)
+                {
+                    step = 1;
+                    memberBaseline = MemberSum();
+                    RefreshStep();
+                }
+            }
+            else
+            {
+                if (MemberSum() > memberBaseline)
+                {
+                    finished = true;
+                    System.Windows.Forms.Timer done = new System.Windows.Forms.Timer();
+                    done.Interval = 900;
+                    done.Tick += delegate { done.Stop(); done.Dispose(); Close(); };
+                    done.Start();
+                }
+            }
+        }
+
+        void RefreshStep()
+        {
+            bool en = AppData.Lang == "en";
+            stepLbl.Text = en ? "Step " + (step + 1) + " of " + titles.Length : "第 " + (step + 1) + " 步 / 共 " + titles.Length + " 步";
+            titleLbl.Text = titles[step];
+            bodyLbl.Text = bodies[step];
+
+            // 定位：优先贴在目标格子上方；否则居中靠上
+            LayeredGrid f = FirstGrid();
+            Rectangle vs = SystemInformation.VirtualScreen;
+            if (f != null)
+            {
+                int cx = f.Bounds.X + f.Bounds.Width / 2 - card.Width / 2;
+                int cy = f.Bounds.Y - card.Height - Dpi.S(12);
+                if (cy < vs.Y) cy = f.Bounds.Bottom + Dpi.S(12);
+                card.Location = new Point(Math.Max(vs.X, Math.Min(vs.Right - card.Width, cx)), Math.Max(vs.Y, cy));
+            }
+            else
+            {
+                card.Location = new Point(vs.X + (vs.Width - card.Width) / 2, vs.Y + Dpi.S(40));
+            }
+
+            if (btnBack != null) { btnBack.Enabled = step > 0; btnBack.Visible = step > 0; }
+            if (btnNext != null)
+                btnNext.Text = step >= titles.Length - 1
+                    ? (en ? "Finish" : "完成")
+                    : (en ? "Next →" : "下一步 →");
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            try { poll.Stop(); } catch { }
+            try { if (card != null && !card.IsDisposed) card.Close(); } catch { }
+            base.OnFormClosed(e);
+        }
+    }
+
+    // ===================== 桌面增强：颜色标签 / 星标 =====================
+    static class TileMarks
+    {
+        public static readonly string[] Colors = { "red", "orange", "yellow", "green", "blue", "purple" };
+        static Dictionary<string, string> cache;   // 小写路径 -> "color|star"
+        static readonly object gate = new object();
+
+        static void Ensure()
+        {
+            if (cache != null) return;
+            lock (gate)
+            {
+                if (cache != null) return;
+                Dictionary<string, string> m = new Dictionary<string, string>();
+                try
+                {
+                    foreach (string k in GgDb.Keys("tile_marks"))
+                    {
+                        string v = GgDb.Get("tile_marks", k);
+                        if (!string.IsNullOrEmpty(v)) m[k] = v;
+                    }
+                }
+                catch { }
+                cache = m;
+            }
+        }
+
+        static string KeyOf(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            try { return path.TrimEnd('\\').ToLowerInvariant(); } catch { return path.ToLowerInvariant(); }
+        }
+
+        public static string ColorOf(string path)
+        {
+            Ensure();
+            string v;
+            lock (gate) if (!cache.TryGetValue(KeyOf(path), out v)) return "";
+            string[] a = v.Split('|');
+            return a.Length > 0 ? a[0] : "";
+        }
+
+        public static bool IsStar(string path)
+        {
+            Ensure();
+            string v;
+            lock (gate) if (!cache.TryGetValue(KeyOf(path), out v)) return false;
+            string[] a = v.Split('|');
+            return a.Length > 1 && a[1] == "1";
+        }
+
+        static void SaveOne(string path, string color, bool star)
+        {
+            Ensure();
+            string key = KeyOf(path);
+            if (key.Length == 0) return;
+            color = color ?? "";
+            lock (gate)
+            {
+                if (color.Length == 0 && !star)
+                {
+                    cache.Remove(key);
+                    try { GgDb.Delete("tile_marks", key); } catch { }
+                }
+                else
+                {
+                    cache[key] = color + "|" + (star ? "1" : "0");
+                    try { GgDb.Put("tile_marks", key, cache[key]); } catch { }
+                }
+            }
+        }
+
+        public static void SetColor(string path, string color) { SaveOne(path, color, IsStar(path)); }
+        public static void ToggleStar(string path) { SaveOne(path, ColorOf(path), !IsStar(path)); }
+
+        public static Color DrawColor(string key)
+        {
+            switch (key)
+            {
+                case "red": return Color.FromArgb(235, 76, 76);
+                case "orange": return Color.FromArgb(245, 150, 50);
+                case "yellow": return Color.FromArgb(240, 200, 60);
+                case "green": return Color.FromArgb(70, 190, 110);
+                case "blue": return Color.FromArgb(70, 140, 235);
+                case "purple": return Color.FromArgb(160, 110, 230);
+            }
+            return Color.Transparent;
+        }
+    }
+
+    // 方格筛选/排序偏好（属于界面偏好，存 gege.db 的 grid_prefs 表）
+    static class GridPrefs
+    {
+        static Dictionary<string, string> cache;
+        static void Ensure()
+        {
+            if (cache != null) return;
+            Dictionary<string, string> c = new Dictionary<string, string>();
+            try { foreach (string k in GgDb.Keys("grid_prefs")) c[k] = GgDb.Get("grid_prefs", k) ?? ""; } catch { }
+            cache = c;
+        }
+        public static string SortOf(string id)
+        {
+            Ensure();
+            string v;
+            return cache.TryGetValue(id ?? "", out v) ? (v ?? "") : "";
+        }
+        public static void SetSort(string id, string sort)
+        {
+            Ensure();
+            if (string.IsNullOrEmpty(id)) return;
+            sort = sort ?? "";
+            cache[id] = sort;
+            try
+            {
+                if (sort.Length == 0) GgDb.Delete("grid_prefs", id);
+                else GgDb.Put("grid_prefs", id, sort);
+            }
+            catch { }
+        }
+    }
+
+    class GridFilterForm : Form
+    {
+        TextBox box;
+        ComboBox sort;
+        public string FilterText = "";
+        public string SortKey = "";
+        static readonly string[] Keys = { "", "name", "name_desc", "size", "size_desc", "time", "time_desc", "type", "type_desc" };
+
+        public GridFilterForm(string filter, string sortKey)
+        {
+            Text = I18n.T("gridFilterTitle");
+            Icon = Ui.AppIcon();
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(Dpi.S(340), Dpi.S(178));
+            BackColor = Theme.WindowBg; ForeColor = Theme.Text;
+            Ui.ApplyDialogStyle(this);
+            Font = new Font("Microsoft YaHei", 9f);
+
+            Label l1 = new Label(); l1.Text = I18n.T("gridFilterText"); l1.AutoSize = true; l1.Location = new Point(Dpi.S(18), Dpi.S(16));
+            box = new TextBox(); box.Location = new Point(Dpi.S(18), Dpi.S(40)); box.Width = Dpi.S(304);
+            box.Text = filter ?? "";
+            Label l2 = new Label(); l2.Text = I18n.T("gridFilterSort"); l2.AutoSize = true; l2.Location = new Point(Dpi.S(18), Dpi.S(74));
+            sort = new ComboBox(); sort.DropDownStyle = ComboBoxStyle.DropDownList;
+            sort.Location = new Point(Dpi.S(18), Dpi.S(98)); sort.Width = Dpi.S(304);
+            sort.Items.Add(I18n.T("gridSortDefault"));
+            sort.Items.Add(I18n.T("gridSortName"));
+            sort.Items.Add(I18n.T("gridSortNameDesc"));
+            sort.Items.Add(I18n.T("gridSortSize"));
+            sort.Items.Add(I18n.T("gridSortSizeDesc"));
+            sort.Items.Add(I18n.T("gridSortTime"));
+            sort.Items.Add(I18n.T("gridSortTimeDesc"));
+            sort.Items.Add(I18n.T("gridSortType"));
+            sort.Items.Add(I18n.T("gridSortTypeDesc"));
+            int si = Array.IndexOf(Keys, sortKey ?? "");
+            sort.SelectedIndex = si >= 0 ? si : 0;
+            Button ok = Ui.ModernButton(I18n.T("ok"), true);
+            ok.SetBounds(Dpi.S(184), Dpi.S(134), Dpi.S(138), Dpi.S(32));
+            ok.Click += delegate
+            {
+                FilterText = (box.Text ?? "").Trim();
+                SortKey = Keys[Math.Max(0, sort.SelectedIndex)];
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            Button cancel = Ui.ModernButton(I18n.T("dmCancel"), false);
+            cancel.SetBounds(Dpi.S(18), Dpi.S(134), Dpi.S(138), Dpi.S(32));
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+            Controls.AddRange(new Control[] { l1, box, l2, sort, cancel, ok });
+            AcceptButton = ok; CancelButton = cancel;
+        }
+    }
+
+    // 暂存架 / 收件篮：临时放文件的悬浮小窗，支持拖入、拖出、双击打开，清单存 gege.db
+    class ShelfForm : Form
+    {
+        ListBox list;
+        List<string> items = new List<string>();
+        bool dragging; Point dragOff;
+        int dragFromIdx = -1; Point dragFromPoint;
+
+        Button SmallBtn(string text, EventHandler onClick)
+        {
+            Button b = new Button();
+            b.Text = text; b.FlatStyle = FlatStyle.Flat; b.Cursor = Cursors.Hand;
+            b.BackColor = Theme.FieldBg; b.ForeColor = Theme.Text;
+            b.FlatAppearance.BorderSize = 0;
+            b.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            b.Size = new Size(Dpi.S(26), Dpi.S(26));
+            b.TabStop = false;
+            b.Click += onClick;
+            return b;
+        }
+
+        public ShelfForm()
+        {
+            Text = I18n.T("shelfTitle");
+            Icon = Ui.AppIcon();
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            Size = new Size(Dpi.S(300), Dpi.S(360));
+            MinimumSize = new Size(Dpi.S(220), Dpi.S(200));
+            BackColor = Theme.WindowBg; ForeColor = Theme.Text;
+            Ui.ApplyDialogStyle(this);
+            Font = new Font("Microsoft YaHei", 9f);
+            AutoScaleMode = AutoScaleMode.None;
+            AllowDrop = true;
+            DoubleBuffered = true;
+            try { GgDb.Ensure(); items = GgDb.GetList("shelf_items"); } catch { }
+
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int x = wa.Right - Width - Dpi.S(24), y = wa.Top + Dpi.S(80);
+            try
+            {
+                string pos = GgDb.Get("shelf_meta", "pos");
+                if (!string.IsNullOrEmpty(pos))
+                {
+                    string[] a = pos.Split(',');
+                    int px, py;
+                    if (a.Length == 2 && int.TryParse(a[0], out px) && int.TryParse(a[1], out py))
+                    {
+                        Rectangle r = new Rectangle(px, py, Width, Height);
+                        foreach (Screen sc in Screen.AllScreens) if (sc.WorkingArea.IntersectsWith(r)) { x = px; y = py; break; }
+                    }
+                }
+            }
+            catch { }
+            Location = new Point(x, y);
+
+            Panel top = new Panel();
+            top.Dock = DockStyle.Top; top.Height = Dpi.S(36); top.BackColor = Theme.FieldBg;
+            MouseEventHandler md = delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { dragging = true; dragOff = e.Location; } };
+            MouseEventHandler mm = delegate(object s, MouseEventArgs e) { if (dragging) Location = new Point(Left + e.X - dragOff.X, Top + e.Y - dragOff.Y); };
+            top.MouseDown += md; top.MouseMove += mm;
+            top.MouseUp += delegate { if (dragging) { dragging = false; SavePos(); } };
+            Label title = new Label();
+            title.Text = I18n.T("shelfTitle"); title.ForeColor = Theme.Text;
+            title.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+            title.AutoSize = true; title.Location = new Point(Dpi.S(12), Dpi.S(9));
+            title.MouseDown += md; title.MouseMove += mm;
+            title.MouseUp += delegate { if (dragging) { dragging = false; SavePos(); } };
+            top.Controls.Add(title);
+            Button add = SmallBtn("＋", delegate { AddFiles(); });
+            add.Location = new Point(Width - Dpi.S(86), Dpi.S(5));
+            top.Controls.Add(add);
+            Button clear = SmallBtn("清", delegate { items.Clear(); SaveItems(); RefreshList(); });
+            clear.Location = new Point(Width - Dpi.S(58), Dpi.S(5));
+            top.Controls.Add(clear);
+            Button close = SmallBtn("×", delegate { Hide(); });
+            close.Location = new Point(Width - Dpi.S(30), Dpi.S(5));
+            top.Controls.Add(close);
+
+            list = new ListBox();
+            list.Dock = DockStyle.Fill;
+            list.DrawMode = DrawMode.OwnerDrawFixed;
+            list.ItemHeight = Dpi.S(34);
+            list.BorderStyle = BorderStyle.None;
+            list.BackColor = Theme.WindowBg; list.ForeColor = Theme.Text;
+            list.IntegralHeight = false;
+            list.AllowDrop = true;
+            list.DrawItem += delegate(object s, DrawItemEventArgs e)
+            {
+                if (e.Index < 0 || e.Index >= items.Count) return;
+                bool sel = (e.State & DrawItemState.Selected) != 0;
+                using (SolidBrush bg = new SolidBrush(sel ? (Theme.Light ? Color.FromArgb(225, 235, 248) : Color.FromArgb(54, 62, 78)) : Theme.WindowBg))
+                    e.Graphics.FillRectangle(bg, e.Bounds);
+                string p = items[e.Index];
+                bool isDir = false, exists = false;
+                try { isDir = Directory.Exists(p); exists = isDir || File.Exists(p); } catch { }
+                try
+                {
+                    Bitmap ic = Icons.Get(p, isDir);
+                    if (ic != null) e.Graphics.DrawImage(ic, e.Bounds.X + Dpi.S(8), e.Bounds.Y + (e.Bounds.Height - Dpi.S(20)) / 2, Dpi.S(20), Dpi.S(20));
+                }
+                catch { }
+                string nm = Path.GetFileName(p.TrimEnd('\\', '/'));
+                if (!exists) nm += I18n.T("shelfMissing");
+                using (Font f = new Font("Microsoft YaHei", 9f))
+                using (SolidBrush tb = new SolidBrush(exists ? Theme.Text : Theme.Hint))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    sf.FormatFlags = StringFormatFlags.NoWrap;
+                    e.Graphics.DrawString(nm, f, tb, new RectangleF(e.Bounds.X + Dpi.S(36), e.Bounds.Y, e.Bounds.Width - Dpi.S(42), e.Bounds.Height), sf);
+                }
+            };
+            list.DoubleClick += delegate { OpenSelected(); };
+            list.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    dragFromIdx = list.IndexFromPoint(e.Location);
+                    dragFromPoint = e.Location;
+                }
+            };
+            list.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (dragFromIdx >= 0 && e.Button == MouseButtons.Left &&
+                    (Math.Abs(e.X - dragFromPoint.X) > 4 || Math.Abs(e.Y - dragFromPoint.Y) > 4))
+                {
+                    int idx = dragFromIdx;
+                    dragFromIdx = -1;
+                    if (idx >= 0 && idx < items.Count)
+                    {
+                        string p = items[idx];
+                        if (File.Exists(p) || Directory.Exists(p))
+                        {
+                            DataObject data = new DataObject(DataFormats.FileDrop, new string[] { p });
+                            DragDropEffects eff = DoDragDrop(data, DragDropEffects.Copy | DragDropEffects.Move);
+                            if (eff == DragDropEffects.Move) { items.RemoveAt(idx); SaveItems(); RefreshList(); }
+                        }
+                    }
+                }
+            };
+            list.MouseUp += delegate { dragFromIdx = -1; };
+            list.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) { Hide(); e.Handled = true; }
+                else if (e.KeyCode == Keys.Delete) { RemoveSelected(); e.Handled = true; }
+            };
+            list.ContextMenuStrip = BuildMenu();
+            list.AllowDrop = true;
+            DragEventHandler de = delegate(object s, DragEventArgs e)
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy | DragDropEffects.Move;
+                else e.Effect = DragDropEffects.None;
+            };
+            list.DragEnter += de; list.DragOver += de;
+            DragEventHandler dd = delegate(object s, DragEventArgs e)
+            {
+                try
+                {
+                    string[] ps = e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if (ps != null) AddPaths(ps);
+                }
+                catch { }
+            };
+            list.DragDrop += dd;
+            DragEnter += de; DragOver += de; DragDrop += dd;
+            Controls.Add(list);
+            Controls.Add(top);
+            RefreshList();
+        }
+
+        ContextMenuStrip BuildMenu()
+        {
+            ContextMenuStrip cm = new ContextMenuStrip();
+            Ui.StyleMenu(cm);
+            cm.Items.Add(I18n.T("open"), null, delegate { OpenSelected(); });
+            cm.Items.Add(I18n.T("shelfOpenDir"), null, delegate
+            {
+                if (list.SelectedIndex < 0 || list.SelectedIndex >= items.Count) return;
+                try { Process.Start("explorer.exe", "/select,\"" + items[list.SelectedIndex] + "\""); } catch { }
+            });
+            cm.Items.Add(new ToolStripSeparator());
+            cm.Items.Add(I18n.T("shelfRemove"), null, delegate { RemoveSelected(); });
+            cm.Items.Add(I18n.T("shelfClear"), null, delegate { items.Clear(); SaveItems(); RefreshList(); });
+            return cm;
+        }
+
+        void SavePos()
+        {
+            try { GgDb.Put("shelf_meta", "pos", Left + "," + Top); } catch { }
+        }
+
+        void SaveItems()
+        {
+            try { GgDb.SetList("shelf_items", items); } catch { }
+        }
+
+        void RefreshList()
+        {
+            if (list == null || list.IsDisposed) return;
+            list.BeginUpdate();
+            list.Items.Clear();
+            foreach (string p in items) list.Items.Add(p);
+            list.EndUpdate();
+        }
+
+        public void AddPaths(string[] ps)
+        {
+            if (ps == null) return;
+            bool changed = false;
+            foreach (string p in ps)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                bool ex = false;
+                try { ex = File.Exists(p) || Directory.Exists(p); } catch { }
+                if (!ex) continue;
+                bool dup = false;
+                foreach (string o in items) if (string.Equals(o, p, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                if (dup) continue;
+                items.Insert(0, p);
+                changed = true;
+            }
+            if (changed) { SaveItems(); RefreshList(); }
+        }
+
+        void AddFiles()
+        {
+            using (OpenFileDialog d = new OpenFileDialog())
+            {
+                d.Title = I18n.T("shelfTitle");
+                d.Multiselect = true;
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                AddPaths(d.FileNames);
+            }
+        }
+
+        void OpenSelected()
+        {
+            if (list.SelectedIndex < 0 || list.SelectedIndex >= items.Count) return;
+            try { Process.Start(items[list.SelectedIndex]); } catch { }
+        }
+
+        void RemoveSelected()
+        {
+            if (list.SelectedIndex < 0 || list.SelectedIndex >= items.Count) return;
+            items.RemoveAt(list.SelectedIndex);
+            SaveItems();
+            RefreshList();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+                return;
+            }
+            SavePos();
+            base.OnFormClosing(e);
+        }
+    }
+
+    // 剪贴板历史（只记文本，本机）
+    static class ClipHistory
+    {
+        public static List<string> Items = new List<string>();
+        public static int Version = 0;
+        static string lastText = null;
+        static bool loaded;
+
+        static void Ensure()
+        {
+            if (loaded) return;
+            loaded = true;
+            try { GgDb.Ensure(); Items = GgDb.GetList("clip_history"); } catch { Items = new List<string>(); }
+        }
+
+        public static void Poll()
+        {
+            Ensure();
+            try
+            {
+                if (!Clipboard.ContainsText()) return;
+                string t = Clipboard.GetText();
+                if (string.IsNullOrEmpty(t)) return;
+                if (t.Length > 20000) t = t.Substring(0, 20000);
+                if (t == lastText) return;
+                lastText = t;
+                Add(t);
+            }
+            catch { }
+        }
+
+        public static void Add(string t)
+        {
+            Ensure();
+            if (string.IsNullOrEmpty(t) || t.Trim().Length == 0) return;
+            int idx = Items.IndexOf(t);
+            if (idx >= 0) Items.RemoveAt(idx);
+            Items.Insert(0, t);
+            while (Items.Count > 60) Items.RemoveAt(Items.Count - 1);
+            Version++;
+            Save();
+        }
+
+        public static void RemoveAt(int i)
+        {
+            Ensure();
+            if (i >= 0 && i < Items.Count) { Items.RemoveAt(i); Version++; Save(); }
+        }
+
+        public static void Clear()
+        {
+            Ensure();
+            Items.Clear(); Version++;
+            Save();
+        }
+
+        public static void Save()
+        {
+            try { GgDb.SetList("clip_history", Items); } catch { }
+        }
+    }
+
+    class ClipHistoryForm : Form
+    {
+        ListBox list;
+        int seenVersion = -1;
+
+        public ClipHistoryForm()
+        {
+            Text = I18n.T("clipHistTitle");
+            Icon = Ui.AppIcon();
+            AutoScaleMode = AutoScaleMode.None;
+            StartPosition = FormStartPosition.CenterScreen;
+            Size = new Size(Dpi.S(460), Dpi.S(420));
+            BackColor = Theme.WindowBg; ForeColor = Theme.Text;
+            Ui.ApplyDialogStyle(this);
+            Font = new Font("Microsoft YaHei", 9f);
+            Shown += delegate { CsUi.HideTitleIcon(this); RefreshList(); };
+            list = new ListBox();
+            list.Dock = DockStyle.Fill;
+            list.DrawMode = DrawMode.OwnerDrawFixed;
+            list.ItemHeight = Dpi.S(28);
+            list.BorderStyle = BorderStyle.None;
+            list.BackColor = Theme.WindowBg; list.ForeColor = Theme.Text;
+            list.IntegralHeight = false;
+            list.DrawItem += delegate(object s, DrawItemEventArgs e)
+            {
+                if (e.Index < 0 || e.Index >= ClipHistory.Items.Count) return;
+                bool sel = (e.State & DrawItemState.Selected) != 0;
+                using (SolidBrush bg = new SolidBrush(sel ? (Theme.Light ? Color.FromArgb(225, 235, 248) : Color.FromArgb(54, 62, 78)) : Theme.WindowBg))
+                    e.Graphics.FillRectangle(bg, e.Bounds);
+                string t = ClipHistory.Items[e.Index].Replace("\r", " ").Replace("\n", " ");
+                if (t.Length > 70) t = t.Substring(0, 70) + "…";
+                using (Font f = new Font("Microsoft YaHei", 9f))
+                using (SolidBrush tb = new SolidBrush(Theme.Text))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    sf.FormatFlags = StringFormatFlags.NoWrap;
+                    e.Graphics.DrawString(t, f, tb, new RectangleF(e.Bounds.X + Dpi.S(10), e.Bounds.Y, e.Bounds.Width - Dpi.S(16), e.Bounds.Height), sf);
+                }
+            };
+            list.DoubleClick += delegate { CopySelected(); };
+            Panel bar = new Panel(); bar.Dock = DockStyle.Top; bar.Height = Dpi.S(44); bar.BackColor = Theme.WindowBg;
+            Button copy = Ui.ModernButton(I18n.T("clipHistCopy"), true);
+            copy.SetBounds(Dpi.S(10), Dpi.S(8), Dpi.S(96), Dpi.S(28));
+            copy.Click += delegate { CopySelected(); };
+            Button del = Ui.ModernButton(I18n.T("clipHistDel"), false);
+            del.SetBounds(Dpi.S(112), Dpi.S(8), Dpi.S(96), Dpi.S(28));
+            del.Click += delegate { if (list.SelectedIndex >= 0) { ClipHistory.RemoveAt(list.SelectedIndex); RefreshList(); } };
+            Button clr = Ui.ModernButton(I18n.T("clipHistClear"), false);
+            clr.SetBounds(Dpi.S(214), Dpi.S(8), Dpi.S(96), Dpi.S(28));
+            clr.Click += delegate { ClipHistory.Clear(); RefreshList(); };
+            bar.Controls.Add(copy); bar.Controls.Add(del); bar.Controls.Add(clr);
+            Controls.Add(list);
+            Controls.Add(bar);
+        }
+
+        public void RefreshList()
+        {
+            if (list == null || list.IsDisposed) return;
+            seenVersion = ClipHistory.Version;
+            list.BeginUpdate();
+            list.Items.Clear();
+            foreach (string t in ClipHistory.Items) list.Items.Add(t.Replace("\r", " ").Replace("\n", " "));
+            list.EndUpdate();
+        }
+
+        public void RefreshIfVisible()
+        {
+            if (Visible && ClipHistory.Version != seenVersion) RefreshList();
+        }
+
+        void CopySelected()
+        {
+            if (list.SelectedIndex < 0 || list.SelectedIndex >= ClipHistory.Items.Count) return;
+            try { Clipboard.SetText(ClipHistory.Items[list.SelectedIndex]); } catch { }
+        }
+    }
+
+    // 截图小工具：全屏冻结画面 → 拖动选区 → 保存 PNG 并复制到剪贴板
+    class ShotForm : Form
+    {
+        Bitmap screen;
+        Rectangle scrBounds;
+        Point p0, p1;
+        bool dragging;
+
+        public ShotForm()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            KeyPreview = true;
+            DoubleBuffered = true;
+            Cursor = Cursors.Cross;
+            Font = new Font("Microsoft YaHei", 10f);
+            scrBounds = SystemInformation.VirtualScreen;
+            Bounds = scrBounds;
+            try
+            {
+                screen = new Bitmap(scrBounds.Width, scrBounds.Height);
+                using (Graphics g = Graphics.FromImage(screen))
+                    g.CopyFromScreen(scrBounds.Location, Point.Empty, scrBounds.Size);
+            }
+            catch { screen = null; }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (screen != null) e.Graphics.DrawImage(screen, 0, 0);
+            else { using (SolidBrush b = new SolidBrush(Color.FromArgb(30, 32, 38))) e.Graphics.FillRectangle(b, ClientRectangle); }
+            if (dragging)
+            {
+                Rectangle sel = SelectionRect();
+                using (SolidBrush shade = new SolidBrush(Color.FromArgb(110, 0, 0, 0)))
+                {
+                    Region old = e.Graphics.Clip;
+                    using (Region rg = new Region(ClientRectangle))
+                    {
+                        rg.Exclude(sel);
+                        e.Graphics.Clip = rg;
+                        e.Graphics.FillRectangle(shade, ClientRectangle);
+                    }
+                    e.Graphics.Clip = old;
+                }
+                using (Pen p = new Pen(Color.FromArgb(255, 122, 60), 2))
+                    e.Graphics.DrawRectangle(p, sel.X, sel.Y, sel.Width - 1, sel.Height - 1);
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
+                    e.Graphics.DrawString(sel.Width + " × " + sel.Height, Font, tb, sel.X + 4, Math.Max(4, sel.Y - 22));
+            }
+            else
+            {
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(240, 255, 255, 255)))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Center;
+                    e.Graphics.DrawString(I18n.T("shotHint"), Font, tb, new RectangleF(0, 24, Width, 30), sf);
+                }
+            }
+        }
+
+        Rectangle SelectionRect()
+        {
+            int x = Math.Min(p0.X, p1.X), y = Math.Min(p0.Y, p1.Y);
+            int w = Math.Abs(p1.X - p0.X), h = Math.Abs(p1.Y - p0.Y);
+            return new Rectangle(x, y, Math.Max(1, w), Math.Max(1, h));
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) { Close(); return; }
+            dragging = true; p0 = p1 = e.Location; Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (dragging) { p1 = e.Location; Invalidate(); }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (!dragging) return;
+            dragging = false;
+            Rectangle sel = SelectionRect();
+            if (sel.Width < 4 || sel.Height < 4) { Close(); return; }
+            SaveShot(sel);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape) Close();
+        }
+
+        void SaveShot(Rectangle sel)
+        {
+            try
+            {
+                string pics = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                string dir = string.IsNullOrEmpty(pics) ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "截图") : Path.Combine(pics, "格格截图");
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, "格格截图_" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff") + ".png");
+                using (Bitmap shot = new Bitmap(sel.Width, sel.Height))
+                {
+                    if (screen != null)
+                    {
+                        using (Graphics g = Graphics.FromImage(shot))
+                            g.DrawImage(screen, new Rectangle(0, 0, sel.Width, sel.Height), sel, GraphicsUnit.Pixel);
+                    }
+                    else
+                    {
+                        using (Graphics g = Graphics.FromImage(shot))
+                            g.CopyFromScreen(new Point(scrBounds.Left + sel.X, scrBounds.Top + sel.Y), Point.Empty, sel.Size);
+                    }
+                    shot.Save(path, ImageFormat.Png);
+                    try { Clipboard.SetImage((Bitmap)shot.Clone()); } catch { }
+                }
+                if (TrayApp.Current != null) TrayApp.Current.ShowToast(I18n.T("shotTitle"), I18n.F("shotSaved", path));
+            }
+            catch (Exception ex)
+            {
+                try { MsgBox.Show(I18n.T("shotFail") + ex.Message, I18n.T("shotTitle")); } catch { }
+            }
+            Close();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            try { if (screen != null) { screen.Dispose(); screen = null; } } catch { }
+        }
+    }
+
+    // ---------------------------------------------------------------- 入口
+    static class Program
+    {
+        [STAThread]
+        // 把命令行请求追加到 data/cli.txt，由主实例的托盘定时器取走执行
+        internal static void AppendCli(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            try
+            {
+                if (string.IsNullOrEmpty(AppData.DataRoot)) AppData.Init();
+                if (string.IsNullOrEmpty(AppData.DataRoot)) return;
+                Directory.CreateDirectory(AppData.DataRoot);
+                File.AppendAllText(Path.Combine(AppData.DataRoot, "cli.txt"), line + "\n", Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        [STAThread]
+        static void Main(string[] args)
+        {
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs a)
+            {
+                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ggw_exc.txt"), DateTime.Now + "\r\n" + a.ExceptionObject + "\r\n\r\n"); } catch { }
+                try { if (TrayApp.Current != null) TrayApp.Current.ReleaseAllNow(); } catch { }
+            };
+            Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs a)
+            {
+                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ggw_exc.txt"), DateTime.Now + "\r\n" + a.Exception + "\r\n\r\n"); } catch { }
+                try { if (TrayApp.Current != null) TrayApp.Current.ReleaseAllNow(); } catch { }
+            };
+            try { Native.SetProcessDPIAware(); } catch { }
+            Dpi.Init();
+            try
+            {
+                System.IO.File.WriteAllText(
+                    System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dt_dpi.txt"),
+                    "F=" + Dpi.F + " screen=" + SystemInformation.PrimaryMonitorSize);
+            }
+            catch { }
+            try { Ux.Dark(); } catch { }
+            Application.EnableVisualStyles();            Application.SetCompatibleTextRenderingDefault(false);
+            Application.AddMessageFilter(new WheelRouter());
+
+            Mem.Opaque = Array.IndexOf(args, "--opaque") >= 0 || Environment.GetEnvironmentVariable("DT_OPAQUE") == "1";
+            string pm = Environment.GetEnvironmentVariable("DT_PARENT");
+            if (!string.IsNullOrEmpty(pm)) Mem.ParentMode = pm;
+            foreach (string a in args)
+            {
+                if (a == "--noparent") Mem.ParentMode = "none";
+                else if (a == "--parentprogman") Mem.ParentMode = "progman";
+            }
+
+            bool wantNew = Array.IndexOf(args, "--newgrid") >= 0;
+            bool wantSettings = Array.IndexOf(args, "--settings") >= 0;   // 仅显式传 --settings 才默认进入设置面板
+            bool wantSearch = Array.IndexOf(args, "--search") >= 0;
+            bool multi = Array.IndexOf(args, "--multi") >= 0;              // 绕过单实例锁，用于本机双端口互发测试
+            int csSendIdx = Array.IndexOf(args, "--cssend");                // 资源管理器右键「发送到格格传书好友」
+            string csSendPath = (csSendIdx >= 0 && csSendIdx + 1 < args.Length) ? args[csSendIdx + 1] : "";
+            int dlIdx = Array.IndexOf(args, "--dl");                        // 命令行投递下载任务
+            string dlArg = (dlIdx >= 0 && dlIdx + 1 < args.Length) ? args[dlIdx + 1] : "";
+            int stIdx = Array.IndexOf(args, "--send-to");                   // 命令行直接发给指定好友 uid
+            string stUid = (stIdx >= 0 && stIdx + 1 < args.Length) ? args[stIdx + 1] : "";
+            string stPath = (stIdx >= 0 && stIdx + 2 < args.Length) ? args[stIdx + 2] : "";
+            int snIdx = Array.IndexOf(args, "--send");                      // 命令行按 好友昵称/备注/uid 发送
+            string snTo = (snIdx >= 0 && snIdx + 1 < args.Length) ? args[snIdx + 1] : "";
+            string snPath = (snIdx >= 0 && snIdx + 2 < args.Length) ? args[snIdx + 2] : "";
+            const string EvName = "DesktopTidy_NewGrid_Event";
+            const string SetEvName = "DesktopTidy_ShowSettings_Event";
+            bool created = true;
+            Mutex mtx = null;
+            if (!multi)
+            {
+                mtx = new Mutex(true, "DesktopTidyGrids_SingleInstance", out created);
+                if (!created)
+                {
+                    // 已有实例在运行：按需通知它新建方格 / 打开设置；普通唤起不做任何动作，然后退出
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(csSendPath)) CsShellMenu.QueuePath(csSendPath);
+                        else if (!string.IsNullOrEmpty(dlArg)) AppendCli("DL|" + dlArg);
+                        else if (!string.IsNullOrEmpty(stUid) && !string.IsNullOrEmpty(stPath)) AppendCli("SEND|" + stUid + "|" + stPath);
+                        else if (!string.IsNullOrEmpty(snTo) && !string.IsNullOrEmpty(snPath)) AppendCli("SENDN|" + snTo + "|" + snPath);
+                        else if (wantNew)
+                            using (EventWaitHandle ev = EventWaitHandle.OpenExisting(EvName)) ev.Set();
+                        else if (wantSettings)
+                            using (EventWaitHandle ev = EventWaitHandle.OpenExisting(SetEvName)) ev.Set();
+                    }
+                    catch { }
+                    return;
+                }
+            }
+            EventWaitHandle newEv = new EventWaitHandle(false, EventResetMode.AutoReset, EvName);
+            EventWaitHandle setEv = new EventWaitHandle(false, EventResetMode.AutoReset, SetEvName);
+
+            EventWaitHandle csSendEv = new EventWaitHandle(false, EventResetMode.AutoReset, CsShellMenu.EventName);
+            TrayApp app = new TrayApp(newEv, setEv, csSendEv, wantNew, wantSettings);
+            if (!string.IsNullOrEmpty(dlArg)) AppendCli("DL|" + dlArg);
+            if (!string.IsNullOrEmpty(stUid) && !string.IsNullOrEmpty(stPath)) AppendCli("SEND|" + stUid + "|" + stPath);
+            if (!string.IsNullOrEmpty(snTo) && !string.IsNullOrEmpty(snPath)) AppendCli("SENDN|" + snTo + "|" + snPath);
+            app.SearchQueued = wantSearch;
+            app.CsQueued = Array.IndexOf(args, "--chuanshu") >= 0;
+            app.CsSendPath = csSendPath;
+            Chrome.Install();
+            Ui.SetAppIdentity();
+            Application.Idle += delegate { Ui.EnsureTaskbarIcons(); };
+            try { Application.Run(app); }
+            catch (Exception ex)
+            {
+                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ggw_exc.txt"), DateTime.Now + "\r\n" + ex + "\r\n\r\n"); } catch { }
+                try { if (TrayApp.Current != null) TrayApp.Current.ReleaseAllNow(); } catch { }
+            }
+            try { CsShellMenu.Unregister(); } catch { }
+            GC.KeepAlive(mtx);
+        }
+    }
+
+    // 全局滚轮路由：格子窗口不抢焦点，滚轮默认收不到，这里统一转给鼠标下的格子
+    class WheelRouter : IMessageFilter
+    {
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg != 0x020A) return false;           // WM_MOUSEWHEEL
+            TrayApp app = TrayApp.Current;
+            if (app == null) return false;
+            Point p = Cursor.Position;
+            int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            // 玻璃坞：滚轮落在页签行上 = 横向滚动页签（>8 个页签时）
+            if (GlassDock.On && GlassDock.HandleDockWheel(p, delta)) return true;
+            foreach (LayeredGrid f in app.AllForms)
+            {
+                if (f == null || f.IsDisposed || !f.Visible) continue;
+                if (!f.Bounds.Contains(p)) continue;
+                f.ScrollBy(-delta / 2);
+                return true;
+            }
+            return false;
+        }
+    }
+
+    // 微信式头像裁剪：拖动 + 滚轮缩放，方形取景框
+    class AvatarCropCanvas : Control
+    {
+        public Bitmap Source;
+        public float Zoom = 1f;
+        float panX, panY, startX, startY, panStartX, panStartY;
+        bool dragging;
+
+        public AvatarCropCanvas()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            Cursor = Cursors.Hand;
+        }
+
+        public Rectangle CropArea()
+        {
+            int s = Math.Min(Width, Height) - Dpi.S(44);
+            if (s < Dpi.S(120)) s = Math.Min(Width, Height) - Dpi.S(8);
+            return new Rectangle((Width - s) / 2, (Height - s) / 2, s, s);
+        }
+
+        float Scale()
+        {
+            if (Source == null) return 1f;
+            Rectangle c = CropArea();
+            return Math.Max((float)c.Width / Source.Width, (float)c.Height / Source.Height) * Zoom;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush bg = new SolidBrush(Color.FromArgb(27, 31, 39))) g.FillRectangle(bg, ClientRectangle);
+            if (Source == null) return;
+            Rectangle c = CropArea();
+            float scale = Scale();
+            float w = Source.Width * scale, h = Source.Height * scale;
+            float left = c.X + (c.Width - w) / 2f + panX;
+            float top = c.Y + (c.Height - h) / 2f + panY;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(Source, left, top, w, h);
+
+            using (SolidBrush dim = new SolidBrush(Color.FromArgb(130, 0, 0, 0)))
+            {
+                g.FillRectangle(dim, 0, 0, Width, c.Top);
+                g.FillRectangle(dim, 0, c.Bottom, Width, Height - c.Bottom);
+                g.FillRectangle(dim, 0, c.Top, c.Left, c.Height);
+                g.FillRectangle(dim, c.Right, c.Top, Width - c.Right, c.Height);
+            }
+            using (Pen pen = new Pen(Color.White, 2f)) g.DrawRectangle(pen, c.X, c.Y, c.Width - 1, c.Height - 1);
+            using (Pen pen = new Pen(Color.FromArgb(100, 255, 255, 255), 1f))
+            {
+                for (int i = 1; i < 3; i++)
+                {
+                    int x = c.X + c.Width * i / 3, y = c.Y + c.Height * i / 3;
+                    g.DrawLine(pen, x, c.Y, x, c.Bottom);
+                    g.DrawLine(pen, c.X, y, c.Right, y);
+                }
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                dragging = true; startX = e.X; startY = e.Y; panStartX = panX; panStartY = panY;
+                Capture = true;
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (dragging)
+            {
+                panX = panStartX + (e.X - startX);
+                panY = panStartY + (e.Y - startY);
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            dragging = false; Capture = false;
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            Zoom = Math.Max(1f, Math.Min(3f, Zoom + (e.Delta > 0 ? 0.1f : -0.1f)));
+            Invalidate();
+            base.OnMouseWheel(e);
+        }
+
+        public Bitmap CropBitmap(int size)
+        {
+            if (Source == null) return null;
+            Rectangle c = CropArea();
+            float scale = Scale();
+            float w = Source.Width * scale, h = Source.Height * scale;
+            float left = c.X + (c.Width - w) / 2f + panX;
+            float top = c.Y + (c.Height - h) / 2f + panY;
+            float sx = (c.X - left) / scale, sy = (c.Y - top) / scale;
+            float sw = c.Width / scale, sh = c.Height / scale;
+            sx = Math.Max(0, Math.Min(Source.Width - sw, sx));
+            sy = Math.Max(0, Math.Min(Source.Height - sh, sy));
+            sw = Math.Min(sw, Source.Width - sx);
+            sh = Math.Min(sh, Source.Height - sy);
+            Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.DrawImage(Source, new Rectangle(0, 0, size, size), sx, sy, sw, sh, GraphicsUnit.Pixel);
+            }
+            return bmp;
+        }
+
+        public void DisposeSource()
+        {
+            if (Source != null) { Source.Dispose(); Source = null; }
+        }
+    }
+
+    class AvatarCropForm : Form
+    {
+        AvatarCropCanvas canvas;
+        public Bitmap Result;
+        string cropTip;
+
+        public AvatarCropForm(string path) : this(path, "裁剪头像", "拖动图片调整位置，滚轮缩放；白色方框内为最终头像。") { }
+
+        public AvatarCropForm(string path, string title, string tipText)
+        {
+            Text = title;
+            cropTip = tipText;
+            Icon = Ui.AppIcon();
+            BackColor = Theme.WindowBg;
+            Ui.ApplyDialogStyle(this);
+            ForeColor = Theme.Text;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            ClientSize = new Size(Dpi.S(460), Dpi.S(540));
+            ShowInTaskbar = false;
+
+            canvas = new AvatarCropCanvas();
+            canvas.SetBounds(Dpi.S(18), Dpi.S(18), Dpi.S(424), Dpi.S(424));
+            canvas.BackColor = Color.FromArgb(27, 31, 39);
+            canvas.TabStop = true;
+            canvas.MouseEnter += delegate { if (!canvas.Focused) canvas.Focus(); };
+            try
+            {
+                using (Image img = Image.FromFile(path))
+                    canvas.Source = new Bitmap(img);
+            }
+            catch
+            {
+                MsgBox.Show("图片无法读取，请换一张试试。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            Controls.Add(canvas);
+
+            Label tip = new Label();
+            tip.ForeColor = Theme.Hint;
+            tip.AutoSize = true;
+            tip.Font = new Font("Microsoft YaHei", 8.5f);
+            tip.Location = new Point(Dpi.S(18), Dpi.S(452));
+            tip.Text = cropTip;
+            Controls.Add(tip);
+
+            Button ok = new Button();
+            ok.Text = "确定"; ok.FlatStyle = FlatStyle.Flat; ok.Cursor = Cursors.Hand;
+            ok.BackColor = Theme.Accent; ok.ForeColor = Color.White;
+            ok.FlatAppearance.BorderSize = 0;
+            ok.SetBounds(Dpi.S(250), Dpi.S(486), Dpi.S(90), Dpi.S(32));
+            ok.Click += delegate
+            {
+                Result = canvas.CropBitmap(256);
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            Controls.Add(ok);
+
+            Button cancel = new Button();
+            cancel.Text = "取消"; cancel.FlatStyle = FlatStyle.Flat; cancel.Cursor = Cursors.Hand;
+            cancel.BackColor = Theme.FieldBg; cancel.ForeColor = Theme.Text;
+            cancel.FlatAppearance.BorderColor = Theme.Border; cancel.FlatAppearance.BorderSize = 1;
+            cancel.SetBounds(Dpi.S(350), Dpi.S(486), Dpi.S(90), Dpi.S(32));
+            cancel.DialogResult = DialogResult.Cancel;
+            Controls.Add(cancel);
+            AcceptButton = ok; CancelButton = cancel;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (Result != null) { Result.Dispose(); Result = null; }
+                if (canvas != null) canvas.DisposeSource();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    // 格格传书状态选择：与托盘状态项保持一致（含请勿打扰、隐身）
+    class StatusPicker : Control
+    {
+        string selected = "online";
+        public event EventHandler SelectedChanged;
+        static readonly string[] Keys = { "online", "away", "busy", "dnd", "invisible", "offline" };
+
+        public string Selected
+        {
+            get { return selected; }
+            set { selected = value; Invalidate(); }
+        }
+
+        public StatusPicker()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            Height = Dpi.S(54);
+            BackColor = Theme.FieldBg;
+            Cursor = Cursors.Hand;
+        }
+
+        int Hit(Point p)
+        {
+            int n = Keys.Length, gap = Dpi.S(n > 4 ? 3 : 5), w = (Width - gap * (n - 1)) / n;
+            for (int i = 0; i < n; i++)
+                if (new Rectangle(i * (w + gap), 0, w, Height).Contains(p)) return i;
+            return -1;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            int i = Hit(e.Location);
+            if (i >= 0 && Keys[i] != selected) { selected = Keys[i]; Invalidate(); if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty); }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+            int n = Keys.Length, gap = Dpi.S(n > 4 ? 3 : 5), w = (Width - gap * (n - 1)) / n, h = Math.Max(Dpi.S(44), Height - Dpi.S(2));
+            for (int i = 0; i < n; i++)
+            {
+                bool on = Keys[i] == selected;
+                Rectangle r = new Rectangle(i * (w + gap), 0, w, h);
+                using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(7)))
+                {
+                    using (SolidBrush b = new SolidBrush(on ? Theme.AccentLight : Theme.FieldBg)) g.FillPath(b, p);
+                    using (Pen pen = new Pen(on ? Theme.Accent : Theme.Border, on ? 1.6f : 1f)) g.DrawPath(pen, p);
+                }
+                bool compact = n > 4;
+                int dot = Dpi.S(compact ? 11 : 13);
+                int dotX = r.X + (r.Width - dot) / 2, dotY = r.Y + Dpi.S(compact ? 5 : 7);
+                CsUi.DrawStatusIcon(g, Keys[i], dotX, dotY, dot);
+                using (Font f = new Font("Microsoft YaHei", compact ? 7.5f : 8.5f, on ? FontStyle.Bold : FontStyle.Regular))
+                using (SolidBrush b = new SolidBrush(on ? Theme.Accent : Theme.Text))
+                    g.DrawString(CsUi.StatusText(Keys[i]), f, b, new RectangleF(r.X, r.Y + Dpi.S(compact ? 20 : 24), r.Width, Dpi.S(compact ? 18 : 20)), new StringFormat { Alignment = StringAlignment.Center });
+            }
+        }
+    }
+
+    // 聊天皮肤选择：经典 5 套 + 五行（金木水火土）+ 纯色皮肤（参考飞秋，预设色块 / 自选颜色）
+    class SkinPicker : Control
+    {
+        static string SkinText(ChatSkin s)
+        {
+            string k = "skin_" + s.Key;
+            string t = I18n.T(k);
+            return t == k ? s.Name : t;
+        }
+
+        string selected = "cloud";
+        public event EventHandler SelectedChanged;
+        public bool ModalOpen;      // 打开系统取色框期间，避免外层换肤浮层误关闭
+
+        public string Selected { get { return selected; } set { selected = value == null ? "" : value; Invalidate(); } }
+
+        public SkinPicker()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            Height = Dpi.S(204);
+            BackColor = Theme.FieldBg;
+            Cursor = Cursors.Hand;
+        }
+
+        int Gap { get { return Dpi.S(6); } }
+        int TileW { get { return (Width - Gap * 4) / 5; } }
+
+        Rectangle TileCard(int i)
+        {
+            int row = i / 5, col = i % 5;
+            int top = Dpi.S(row == 0 ? 13 : 88);
+            return new Rectangle(col * (TileW + Gap), top, TileW, Dpi.S(42));
+        }
+
+        Rectangle TileCell(int i)
+        {
+            Rectangle r = TileCard(i);
+            return new Rectangle(r.X, r.Y, r.Width, Dpi.S(59));
+        }
+
+        int SolidW { get { return (Width - Gap * 5) / 6; } }
+
+        Rectangle SolidCell(int j)
+        {
+            return new Rectangle(j * (SolidW + Gap), Dpi.S(165), SolidW, Dpi.S(36));
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                for (int i = 0; i < ChatSkin.All.Length; i++)
+                {
+                    if (!TileCell(i).Contains(e.Location)) continue;
+                    Pick(ChatSkin.All[i].Key);
+                    base.OnMouseDown(e);
+                    return;
+                }
+                for (int j = 0; j < 6; j++)
+                {
+                    if (!SolidCell(j).Contains(e.Location)) continue;
+                    if (j < ChatSkin.Solids.Length) Pick(ChatSkin.Solids[j].Key);
+                    else PickCustom();
+                    base.OnMouseDown(e);
+                    return;
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        void Pick(string key)
+        {
+            if (key == selected) return;
+            selected = key;
+            Invalidate();
+            if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty);
+        }
+
+        // 自选纯色：调系统取色框，结果存 settings.ini 并即时应用
+        void PickCustom()
+        {
+            using (ColorDialog d = new ColorDialog())
+            {
+                d.FullOpen = true;
+                d.Color = ChatSkin.CustomColor();
+                Form owner = FindForm();
+                ModalOpen = true;
+                DialogResult dr = DialogResult.Cancel;
+                try { dr = owner != null ? d.ShowDialog(owner) : d.ShowDialog(); }
+                catch { }
+                finally { ModalOpen = false; }
+                if (dr != DialogResult.OK) return;
+                AppData.CsSkinCustom = d.Color.R + "," + d.Color.G + "," + d.Color.B;
+                selected = "custom";
+                if (!IsDisposed) Invalidate();
+                if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty);
+            }
+        }
+
+        void DrawCaption(Graphics g, Font f, string text, int y)
+        {
+            TextRenderer.DrawText(g, text, f, new Rectangle(0, y, Width, Dpi.S(13)), Theme.Hint,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+
+            using (Font cap = new Font("Microsoft YaHei", 7.5f, FontStyle.Bold))
+            {
+                DrawCaption(g, cap, I18n.T("skinGroupClassic"), Dpi.S(0));
+                DrawCaption(g, cap, I18n.T("skinGroupElement"), Dpi.S(75));
+                DrawCaption(g, cap, I18n.T("skinGroupSolid"), Dpi.S(150));
+            }
+
+            // 经典 + 五行：卡片式缩略图（5 列 × 2 行）
+            for (int i = 0; i < ChatSkin.All.Length; i++)
+            {
+                ChatSkin s = ChatSkin.All[i];
+                bool on = s.Key == selected;
+                bool el = ElementArt.Is(s.Key);
+                Rectangle r = TileCard(i);
+                if (el)
+                {
+                    // 五行：画成迷你主题场景（底纹 + 双方气泡 + 印章），不再是色块矩形
+                    ElementArt.PaintPickerTile(g, r, s);
+                    using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(7)))
+                    using (Pen pen = new Pen(on ? s.Accent : Theme.Border, on ? 2f : 1f)) g.DrawPath(pen, p);
+                    if (on)
+                    {
+                        int br = Dpi.S(7);
+                        Rectangle badge = new Rectangle(r.Right - br - Dpi.S(2), r.Y + Dpi.S(2), br, br);
+                        using (GraphicsPath bp = BubblePanel.RoundRect(badge, br / 2))
+                        using (SolidBrush bb = new SolidBrush(s.Accent)) g.FillPath(bb, bp);
+                        using (Pen cp = new Pen(Color.White, Math.Max(1.4f, Dpi.S(1) * 1.3f)))
+                        {
+                            int cx = badge.X + badge.Width / 2, cy = badge.Y + badge.Height / 2;
+                            g.DrawLines(cp, new Point[] {
+                                new Point(cx - br / 4, cy), new Point(cx - br / 12, cy + br / 5), new Point(cx + br / 4, cy - br / 5) });
+                        }
+                    }
+                }
+                else
+                {
+                    GraphicsState st = g.Save();
+                    using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(7)))
+                    {
+                        using (SolidBrush b = new SolidBrush(s.Body)) g.FillPath(b, p);
+                        g.SetClip(p, CombineMode.Intersect);
+                        using (SolidBrush b = new SolidBrush(s.Card))
+                            g.FillRectangle(b, r.X + Dpi.S(5), r.Y + Dpi.S(5), r.Width - Dpi.S(10), Dpi.S(13));
+                        using (SolidBrush b = new SolidBrush(s.Accent))
+                        {
+                            g.FillRectangle(b, r.X + Dpi.S(7), r.Y + Dpi.S(23), Dpi.S(22), Dpi.S(6));
+                            g.FillRectangle(b, r.X + Dpi.S(16), r.Y + Dpi.S(32), Dpi.S(22), Dpi.S(6));
+                        }
+                        g.Restore(st);
+                        using (Pen pen = new Pen(on ? s.Accent : Theme.Border, on ? 2f : 1f)) g.DrawPath(pen, p);
+                    }
+                }
+                using (Font f = new Font("Microsoft YaHei", 8f, on ? FontStyle.Bold : FontStyle.Regular))
+                using (SolidBrush b = new SolidBrush(on ? s.Accent : (el ? ElementArt.Mix(s.Accent, Theme.Text, 0.30f) : Theme.Text)))
+                    g.DrawString(SkinText(s), f, b, new RectangleF(r.X, r.Bottom + Dpi.S(1), r.Width, Dpi.S(15)),
+                        new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            }
+
+            // 纯色皮肤：5 个预设色块 + 自选
+            for (int j = 0; j < 6; j++)
+            {
+                bool custom = j >= ChatSkin.Solids.Length;
+                ChatSkin s = custom ? ChatSkin.Custom : ChatSkin.Solids[j];
+                bool on = custom ? selected == "custom" : s.Key == selected;
+                Rectangle cell = SolidCell(j);
+                int sw = Dpi.S(22);
+                Rectangle sr = new Rectangle(cell.X + (cell.Width - sw) / 2, cell.Y + Dpi.S(1), sw, sw);
+                using (GraphicsPath p = BubblePanel.RoundRect(sr, Dpi.S(6)))
+                {
+                    using (SolidBrush b = new SolidBrush(s.Accent)) g.FillPath(b, p);
+                    if (custom)
+                    {
+                        int lum = (int)(0.299 * s.Accent.R + 0.587 * s.Accent.G + 0.114 * s.Accent.B);
+                        using (Pen wp = new Pen(lum > 150 ? Color.FromArgb(60, 60, 60) : Color.White, 1.6f))
+                        {
+                            g.DrawLine(wp, sr.X + sw / 2, sr.Y + Dpi.S(6), sr.X + sw / 2, sr.Bottom - Dpi.S(6));
+                            g.DrawLine(wp, sr.X + Dpi.S(6), sr.Y + sw / 2, sr.Right - Dpi.S(6), sr.Y + sw / 2);
+                        }
+                    }
+                    using (Pen pen = new Pen(on ? s.Accent : Theme.Border, on ? 2f : 1f)) g.DrawPath(pen, p);
+                }
+                if (on)
+                {
+                    Rectangle ring = Rectangle.Inflate(sr, Dpi.S(3), Dpi.S(3));
+                    using (GraphicsPath rp = BubblePanel.RoundRect(ring, Dpi.S(8)))
+                    using (Pen pen = new Pen(s.Accent, 1.6f)) g.DrawPath(pen, rp);
+                }
+                string nm = SkinText(s);
+                using (Font f = new Font("Microsoft YaHei", 7.5f, on ? FontStyle.Bold : FontStyle.Regular))
+                using (SolidBrush b = new SolidBrush(on ? s.Accent : Theme.Text))
+                    g.DrawString(nm, f, b, new RectangleF(cell.X, sr.Bottom + Dpi.S(1), cell.Width, Dpi.S(13)),
+                        new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+            }
+        }
+    }
+
+    // 表情包缩略图选择
+    class EmotePackPicker : Control
+    {
+        string selected = "classic";
+        public event EventHandler SelectedChanged;
+        public string Selected { get { return selected; } set { selected = value; Invalidate(); } }
+
+        public EmotePackPicker()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            Height = Dpi.S(86);
+            BackColor = Theme.FieldBg;
+            Cursor = Cursors.Hand;
+        }
+
+        int Cols { get { return 4; } }
+        int Rows { get { return (CsEmoji.Packs.Length + Cols - 1) / Cols; } }
+
+        Rectangle Cell(int i)
+        {
+            int gap = Dpi.S(6), cols = Cols, rows = Rows;
+            int w = (Width - gap * (cols - 1)) / cols;
+            int h = (Height - gap * (rows - 1)) / rows;
+            return new Rectangle((i % cols) * (w + gap), (i / cols) * (h + gap), w, h);
+        }
+
+        int Hit(Point p)
+        {
+            for (int i = 0; i < CsEmoji.Packs.Length; i++)
+                if (Cell(i).Contains(p)) return i;
+            return -1;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            int i = Hit(e.Location);
+            if (i >= 0 && CsEmoji.Packs[i].Key != selected) { selected = CsEmoji.Packs[i].Key; Invalidate(); if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty); }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush bg = new SolidBrush(BackColor)) g.FillRectangle(bg, ClientRectangle);
+            for (int i = 0; i < CsEmoji.Packs.Length; i++)
+            {
+                CsEmojiPack p = CsEmoji.Packs[i];
+                bool on = p.Key == selected;
+                Rectangle r = Cell(i);
+                using (GraphicsPath path = BubblePanel.RoundRect(r, Dpi.S(6)))
+                {
+                    using (SolidBrush b = new SolidBrush(on ? Theme.AccentLight : Theme.FieldBg)) g.FillPath(b, path);
+                    using (Pen pen = new Pen(on ? Theme.Accent : Theme.Border, on ? 1.8f : 1f)) g.DrawPath(pen, path);
+                }
+                using (Font f = new Font("Microsoft YaHei", 7.5f, on ? FontStyle.Bold : FontStyle.Regular))
+                using (SolidBrush b = new SolidBrush(on ? Theme.Accent : Theme.Text))
+                    g.DrawString(CsEmoji.Label(p), f, b, new RectangleF(r.X, r.Bottom - Dpi.S(17), r.Width, Dpi.S(15)), new StringFormat { Alignment = StringAlignment.Center });
+                for (int j = 0; j < 2 && j < p.Items.Length; j++)
+                    EmojiArt.DrawToken(g, p.Items[j], new Rectangle(
+                        r.X + Dpi.S(7) + j * Dpi.S(21), r.Y + Dpi.S(2), Dpi.S(18), Dpi.S(18)));
+            }
+        }
+    }
+
+    // 检查更新：仅用户手动点击时触发，短超时后台线程，无定时器/无轮询，退出即回收
+    static class UpdateChecker
+    {
+        public class Result { public bool Ok; public string Version; public string Notes; public string Url; public string Error; }
+
+        public delegate void Done(Result r);
+
+        public static void Check(Done done)
+        {
+            string url = AppData.UpdateUrl;
+            if (string.IsNullOrEmpty(url)) { if (done != null) done(new Result { Error = I18n.T("updateNoSrc") }); return; }
+            Thread t = new Thread(delegate()
+            {
+                Result r = new Result();
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Timeout = 6000; req.ReadWriteTimeout = 6000;
+                    req.UserAgent = "GeGeWu/" + AppData.AppVersion;
+                    req.Proxy = null;
+                    string text;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                        text = sr.ReadToEnd();
+                    string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (lines.Length == 0) throw new Exception("empty");
+                    r.Version = lines[0].Trim();
+                    r.Notes = lines.Length > 1 ? lines[1].Trim() : "";
+                    r.Url = lines.Length > 2 ? lines[2].Trim() : "";
+                    r.Ok = true;
+                }
+                catch (Exception ex) { r.Error = ex.Message; }
+                finally { if (done != null) done(r); }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        // 版本比较：a>b 返回正数；只比数字段，忽略 v 前缀与非数字后缀
+        public static int Compare(string a, string b)
+        {
+            int[] x = Parse(a), y = Parse(b);
+            for (int i = 0; i < 3; i++) { if (x[i] != y[i]) return x[i] - y[i]; }
+            return 0;
+        }
+        static int[] Parse(string s)
+        {
+            int[] v = new int[3];
+            if (string.IsNullOrEmpty(s)) return v;
+            StringBuilder num = new StringBuilder();
+            int k = 0;
+            foreach (char c in s)
+            {
+                if (c >= '0' && c <= '9') num.Append(c);
+                else
+                {
+                    if (num.Length > 0 && k < 3) { int.TryParse(num.ToString(), out v[k++]); num.Length = 0; }
+                    if (c == '.' && k >= 3) break;
+                }
+            }
+            if (num.Length > 0 && k < 3) int.TryParse(num.ToString(), out v[k]);
+            return v;
+        }
+    }
+
+    // 条件联动：纯事件驱动，不轮询。仅在事件发生时评估规则（解析结果缓存）。
+    // 规则格式：条件=阈值>动作;…  条件：unread(未读数)/online(在线数)/hour(小时)；动作：深色/浅色/提示/检索/闪动
+    static class RulesEngine
+    {
+        class Rule { public string Cond; public int Val; public string Action; }
+        static List<Rule> rules = new List<Rule>();
+        static string cachedRaw = null;
+
+        public static void Reload() { cachedRaw = null; }
+
+        static void EnsureParsed()
+        {
+            if (cachedRaw == AppData.Rules) return;
+            cachedRaw = AppData.Rules;
+            rules.Clear();
+            if (string.IsNullOrEmpty(cachedRaw)) return;
+            foreach (string seg in cachedRaw.Split(';'))
+            {
+                string s = seg.Trim();
+                if (s.Length == 0) continue;
+                int gt = s.IndexOf('>'); int eq = s.IndexOf('=');
+                if (eq <= 0 || gt <= eq) continue;
+                string cond = s.Substring(0, eq).Trim().ToLowerInvariant();
+                int val; if (!int.TryParse(s.Substring(eq + 1, gt - eq - 1).Trim(), out val)) continue;
+                string act = s.Substring(gt + 1).Trim();
+                rules.Add(new Rule { Cond = cond, Val = val, Action = act });
+            }
+        }
+
+        // 事件入口：cond = unread / online / hour, value = 当前值
+        public static void Fire(string cond, int value)
+        {
+            if (!AppData.CsEnabled && cond != "hour") return;
+            EnsureParsed();
+            if (rules.Count == 0) return;
+            cond = (cond ?? "").ToLowerInvariant();
+            foreach (Rule r in rules)
+            {
+                if (r.Cond != cond) continue;
+                if (value < r.Val) continue;
+                try { Apply(r.Action); } catch { }
+            }
+        }
+
+        static void Apply(string act)
+        {
+            if (string.IsNullOrEmpty(act)) return;
+            string a = act.ToLowerInvariant();
+            if (a == "深色" || a == "dark") { if (AppData.ThemeName != "dark") TrayApp.Current.SetTheme("dark"); }
+            else if (a == "浅色" || a == "light") { if (AppData.ThemeName != "light") TrayApp.Current.SetTheme("light"); }
+            else if (a == "提示" || a == "balloon")
+            {
+                if (TrayApp.Current != null) TrayApp.Current.ShowCsBalloon(I18n.T("appName"), string.Format("{0}={1}", act, I18n.T("rulesEngine")));
+            }
+            else if (a == "检索" || a == "search") { if (TrayApp.Current != null) TrayApp.Current.Search(); }
+        }
+    }
+
+    // 偏好设置面板：左侧导航 + 右侧可滚动分组卡片
+    class SettingsForm : Form
+    {
+        Panel body;
+        Panel sidebar;
+        Button[] nav;
+        string page = "general";
+        // 高级折叠：每页「高级 ▸」展开态（默认收起），同会话内记忆
+        Dictionary<string, bool> adv = new Dictionary<string, bool>();
+        LayeredGrid target;   // 非空：背景选择仅作用于该方格；空：全局生效
+        FigureTile setMale, setFemale, setCustom;   // 个人形象：图片直选
+        Action refreshSelfAvatar;   // 切换形象后刷新本页头像预览
+
+        public void SetTarget(LayeredGrid g) { target = g; }
+
+        // 另一处（我的资料 / 聊天窗）改了形象后同步到这里
+        public void RefreshFigure()
+        {
+            bool custom = !string.IsNullOrEmpty(AppData.CsFigure) && File.Exists(AppData.CsFigure);
+            if (setMale != null)
+            {
+                setMale.Selected = !custom && AppData.CsAvatarGender != "female";
+                setMale.Invalidate();
+            }
+            if (setFemale != null)
+            {
+                setFemale.Selected = !custom && AppData.CsAvatarGender == "female";
+                setFemale.Invalidate();
+            }
+            if (setCustom != null)
+            {
+                setCustom.CustomPath = custom ? AppData.CsFigure : "";
+                setCustom.Selected = custom;
+                setCustom.Invalidate();
+            }
+            if (refreshSelfAvatar != null) refreshSelfAvatar();
+        }
+
+        public SettingsForm()
+        {
+            Text = I18n.T("settings");
+            Icon = Ui.AppIcon();
+            BackColor = Theme.WindowBg;
+            ForeColor = Theme.Text;
+            Ui.ApplyDialogStyle(this);
+            Font = new Font("Microsoft YaHei", 9f);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(Dpi.S(780), Dpi.S(600));
+            ShowInTaskbar = false;
+
+            body = new Panel();
+            body.Dock = DockStyle.Fill;
+            body.AutoScroll = true;
+            body.BackColor = Color.Transparent;   // 与窗体共用统一弹窗背景
+            Ui.ApplyDialogBg(body);
+            Controls.Add(body);
+
+            sidebar = new Panel();
+            sidebar.Dock = DockStyle.Left;
+            sidebar.Width = Dpi.S(170);
+            sidebar.BackColor = Theme.BarBg;
+            Controls.Add(sidebar);
+
+            string[] titles = { I18n.T("pageGeneral"), I18n.T("pageAppearance"), I18n.T("pageChuanshu"), I18n.T("pageBox"), I18n.T("pageDownload"), I18n.T("pageAbout") };
+            string[] keys = { "general", "appearance", "chuanshu", "box", "download", "about" };
+            nav = new Button[6];
+            for (int i = 0; i < nav.Length; i++)
+            {
+                Button b = new Button();
+                b.Text = "  " + titles[i];
+                b.Tag = keys[i];
+                b.TextAlign = ContentAlignment.MiddleLeft;
+                b.FlatStyle = FlatStyle.Flat;
+                b.FlatAppearance.BorderSize = 0;
+                b.Font = new Font("Microsoft YaHei", 9.5f);
+                b.ForeColor = Theme.Text;
+                b.Cursor = Cursors.Hand;
+                b.SetBounds(Dpi.S(12), Dpi.S(16) + i * Dpi.S(50), Dpi.S(146), Dpi.S(40));
+                string key = keys[i];
+                b.Click += delegate { Switch(key); };
+                nav[i] = b;
+                sidebar.Controls.Add(b);
+            }
+            Switch(page);
+        }
+
+        public void RefreshLang()
+        {
+            Switch(page);
+        }
+
+        public void OpenPage(string p)
+        {
+            Activate();
+            BringToFront();
+            if (p != null && p != page) Switch(p);
+        }
+
+        void Switch(string p)
+        {
+            bool same = p == page;
+            int oldY = same ? Math.Abs(body.AutoScrollPosition.Y) : 0;
+            page = p;
+            body.Controls.Clear();
+            body.BackColor = Theme.WindowBg;
+            sidebar.BackColor = Theme.BarBg;
+            for (int i = 0; i < nav.Length; i++)
+            {
+                bool sel = (string)nav[i].Tag == p;
+                nav[i].BackColor = sel ? Theme.AccentLight : Color.Transparent;
+                nav[i].ForeColor = sel ? Theme.Accent : Theme.Text;
+                nav[i].Font = new Font("Microsoft YaHei", 9.5f, sel ? FontStyle.Bold : FontStyle.Regular);
+            }
+            if (p == "general") BuildGeneral();
+            else if (p == "appearance") BuildAppearance();
+            else if (p == "chuanshu") BuildChuanshu();
+            else if (p == "box") BuildBox();
+            else if (p == "download") BuildDownload();
+            else BuildAbout();
+            string[] navKeys = { "general", "appearance", "chuanshu", "box", "download", "about" };
+            string[] navTitles = { I18n.T("pageGeneral"), I18n.T("pageAppearance"), I18n.T("pageChuanshu"), I18n.T("pageBox"), I18n.T("pageDownload"), I18n.T("pageAbout") };
+            for (int i = 0; i < nav.Length; i++)
+                nav[i].Text = "  " + navTitles[i];
+            Text = I18n.T("settings");
+            if (same && oldY > 0) body.AutoScrollPosition = new Point(0, oldY);
+        }
+
+        void Save() { AppData.SaveSettings(); if (TrayApp.Current != null) TrayApp.Current.RefreshAll(); }
+
+        void ExportUserData()
+        {
+            bool en = AppData.Lang == "en";
+            try
+            {
+                using (SaveFileDialog d = new SaveFileDialog())
+                {
+                    d.Title = en ? "Export user data" : "导出用户数据";
+                    d.Filter = "GeGeWu user data (*.ggwu)|*.ggwu";
+                    d.FileName = (en ? "GeGeWu_Data_" : "格格坞用户数据_") + DateTime.Now.ToString("yyyyMMdd") + ".ggwu";
+                    if (d.ShowDialog() != DialogResult.OK) return;
+                    string sum;
+                    UserDataPack.Export(d.FileName, out sum);
+                    Ui.Alert(en ? "Export OK" : "导出成功",
+                        (en ? "Saved:\n" : "已保存：\n") + d.FileName + "\n" + sum);
+                }
+            }
+            catch (Exception ex) { Ui.Alert(en ? "Export failed" : "导出失败", ex.Message); }
+        }
+
+        void ImportUserData()
+        {
+            bool en = AppData.Lang == "en";
+            try
+            {
+                using (OpenFileDialog d = new OpenFileDialog())
+                {
+                    d.Title = en ? "Restore user data" : "恢复用户数据";
+                    d.Filter = "GeGeWu user data (*.ggwu)|*.ggwu|All files (*.*)|*.*";
+                    if (d.ShowDialog() != DialogResult.OK) return;
+                    string err;
+                    UserDataPack.Preview pv = UserDataPack.Parse(d.FileName, out err);
+                    if (pv == null)
+                    {
+                        Ui.Alert(en ? "Restore failed" : "恢复失败",
+                            (en ? "Invalid package: " : "数据包无效：") + err);
+                        return;
+                    }
+                    string ask = (en ? "Restore " : "将恢复 ") + pv.Files + (en ? " files, " : " 个文件，")
+                        + (en ? "actual usage days: " : "实际使用天数：") + pv.Days
+                        + (en ? "\nExported at: " : "\n导出时间：") + pv.Time
+                        + (en ? "\n\nCurrent data will be backed up first. Continue?"
+                              : "\n\n现有数据会先备份，是否继续？");
+                    if (MsgBox.Show(this, ask, I18n.T("appName"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    string note;
+                    UserDataPack.Apply(pv, out note);
+                    try { if (TrayApp.Current != null) TrayApp.Current.ApplyLogo(); } catch { }
+                    BeginInvoke(new MethodInvoker(delegate { Switch("general"); }));
+                    Ui.Alert(en ? "Restore OK" : "恢复成功", note);
+                    AppData.Log("导入用户数据：" + d.FileName + " / " + note.Replace("\n", " "));
+                }
+            }
+            catch (Exception ex) { Ui.Alert(en ? "Restore failed" : "恢复失败", ex.Message); }
+        }
+
+        Label Title(string text, int y)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.ForeColor = Theme.Hint;
+            l.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            l.Location = new Point(Dpi.S(46), y);
+            l.AutoSize = true;
+            body.Controls.Add(l);
+            return l;
+        }
+
+        Panel Card(int y, int h)
+        {
+            Panel c = new Panel();
+            c.Location = new Point(Dpi.S(24), y);
+            c.Size = new Size(body.Width - Dpi.S(48), h + Dpi.S(24));
+            c.BackColor = Theme.FieldBg;
+            c.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Theme.Border, 1))
+                    e.Graphics.DrawRectangle(p, 0, 0, c.Width - 1, c.Height - 1);
+            };
+            body.Controls.Add(c);
+            return c;
+        }
+
+        bool AdvOn(string key)
+        {
+            bool v; return adv.TryGetValue(key, out v) && v;
+        }
+
+        // 可点击的「高级 ▸」折叠条：默认收起，点击翻转并重建整页（body 有 AutoScroll，高度自适应）。
+        // 返回展开内容应起始的 top；调用方需自行 if (AdvOn(key)) 才构建被折叠的卡片。
+        int AdvSection(int top, string key, string title, string hint)
+        {
+            bool open = AdvOn(key);
+            Panel bar = new Panel();
+            bar.Location = new Point(Dpi.S(24), top);
+            bar.Size = new Size(body.Width - Dpi.S(48), Dpi.S(44));
+            bar.BackColor = open ? Theme.AccentLight : Theme.BarBg;
+            bar.Cursor = Cursors.Hand;
+            bar.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Theme.Border, 1))
+                    e.Graphics.DrawRectangle(p, 0, 0, bar.Width - 1, bar.Height - 1);
+            };
+            Label t = new Label();
+            t.Text = (open ? "▾  " : "▸  ") + title;
+            t.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+            t.ForeColor = open ? Theme.Accent : Theme.Text;
+            t.BackColor = Color.Transparent;
+            t.AutoSize = true;
+            t.Cursor = Cursors.Hand;
+            t.Location = new Point(Dpi.S(16), Dpi.S(12));
+            bar.Controls.Add(t);
+            if (!string.IsNullOrEmpty(hint))
+            {
+                Label h = new Label();
+                h.Text = hint; h.Font = new Font("Microsoft YaHei", 8.5f);
+                h.ForeColor = Theme.Hint; h.BackColor = Color.Transparent;
+                h.AutoSize = false; h.Cursor = Cursors.Hand;
+                h.TextAlign = ContentAlignment.MiddleRight;
+                h.Location = new Point(Dpi.S(20), Dpi.S(14));
+                h.Size = new Size(bar.Width - Dpi.S(40), Dpi.S(20));
+                bar.Controls.Add(h);
+                h.Click += delegate { adv[key] = !open; Switch(page); };
+            }
+            string k = key;
+            bar.Click += delegate { adv[k] = !open; Switch(page); };
+            t.Click += delegate { adv[k] = !open; Switch(page); };
+            body.Controls.Add(bar);
+            return top + Dpi.S(44) + Dpi.S(10);
+        }
+
+        // 卡片内分组标题
+        Label CardLabel(Panel parent, string text, int x, int y)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.ForeColor = Theme.Text;
+            l.Font = new Font("Microsoft YaHei", 9.5f);
+            l.Location = new Point(Dpi.S(x), Dpi.S(y));
+            l.AutoSize = true;
+            parent.Controls.Add(l);
+            return l;
+        }
+
+        // 分段选项按钮：选中橙色，未选中字段底描边；文字居中、留白统一
+        Button SegButton(Panel parent, string text, bool sel, int x, int y, int w)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.FlatStyle = FlatStyle.Flat;
+            b.Cursor = Cursors.Hand;
+            b.Size = new Size(Dpi.S(w), Dpi.S(34));
+            b.Location = new Point(Dpi.S(x), Dpi.S(y));
+            b.Font = new Font("Microsoft YaHei", 9.5f);
+            b.TextAlign = ContentAlignment.MiddleCenter;
+            b.Padding = new Padding(Dpi.S(3), 0, Dpi.S(3), 0);
+            b.FlatAppearance.BorderSize = 1;
+            if (sel)
+            {
+                b.BackColor = Theme.Accent;
+                b.ForeColor = Color.White;
+                b.FlatAppearance.BorderColor = Theme.Accent;
+                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(56, 166, 255);
+                b.FlatAppearance.MouseDownBackColor = Color.FromArgb(10, 130, 220);
+            }
+            else
+            {
+                b.BackColor = Theme.FieldBg;
+                b.ForeColor = Theme.Text;
+                b.FlatAppearance.BorderColor = Theme.Hint;
+                b.FlatAppearance.MouseOverBackColor = Theme.Panel;
+                b.FlatAppearance.MouseDownBackColor = Theme.BarBg;
+            }
+            parent.Controls.Add(b);
+            return b;
+        }
+
+        static StringFormat CenterFormat()
+        {
+            StringFormat sf = new StringFormat();
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            return sf;
+        }
+
+        // ---------------- 通用 ----------------
+        void BuildGeneral()
+        {
+            int y = Dpi.S(22);
+            Title(I18n.T("pageGeneral"), y);
+
+            // 透明度 + 主题
+            Panel c1 = Card(y + Dpi.S(28), Dpi.S(218));
+            CardLabel(c1, I18n.T("transparency"), 22, 20);
+            Label vlab = new Label();
+            vlab.Text = I18n.F("transparencyLabel", AppData.Transparency);
+            vlab.ForeColor = Theme.Hint;
+            vlab.Location = new Point(c1.Width - Dpi.S(150), Dpi.S(20));
+            vlab.Size = new Size(Dpi.S(130), Dpi.S(24));
+            vlab.TextAlign = ContentAlignment.MiddleRight;
+            c1.Controls.Add(vlab);
+            TrackBar tb = new TrackBar();
+            tb.Minimum = 0; tb.Maximum = 100; tb.TickFrequency = 10;
+            tb.Value = AppData.Transparency;
+            tb.SetBounds(Dpi.S(18), Dpi.S(54), c1.Width - Dpi.S(36), Dpi.S(38));
+            tb.ValueChanged += delegate
+            {
+                AppData.Transparency = tb.Value;
+                vlab.Text = I18n.F("transparencyLabel", tb.Value);
+                Save();
+            };
+            c1.Controls.Add(tb);
+
+            CardLabel(c1, I18n.T("theme"), 22, 118);
+            string[] thNames = { I18n.T("themeSystem"), I18n.T("themeDark"), I18n.T("themeLight") };
+            string[] thVals = { "auto", "dark", "light" };
+            for (int i = 0; i < 3; i++)
+            {
+                string val = thVals[i];
+                Button b = SegButton(c1, thNames[i], AppData.ThemeName == val, 22 + i * 104, 148, 96);
+                b.Click += delegate { TrayApp.Current.SetTheme(val); Switch("general"); };
+            }
+
+            // 格格坞等级：佩戴徽章 + 实际使用天数 + 当前花名 + 升级进度
+            Panel lvCard = Card(c1.Top + c1.Height + Dpi.S(18), Dpi.S(118));
+            CardLabel(lvCard, AppData.Lang == "en" ? "GeGeWu level" : "格格坞等级", 22, 16);
+
+            LinkLabel rulesLink = new LinkLabel();
+            rulesLink.Text = AppData.Lang == "en" ? "View level rules >" : "查看升级规则 >";
+            rulesLink.Font = new Font("Microsoft YaHei", 9f);
+            rulesLink.LinkColor = Theme.Accent;
+            rulesLink.ActiveLinkColor = Theme.Accent;
+            rulesLink.VisitedLinkColor = Theme.Accent;
+            rulesLink.AutoSize = true;
+            rulesLink.Location = new Point(Dpi.S(148), Dpi.S(16));
+            rulesLink.LinkClicked += delegate
+            {
+                using (LevelRulesForm f = new LevelRulesForm()) f.ShowDialog(this);
+            };
+            lvCard.Controls.Add(rulesLink);
+
+            PictureBox badge = new PictureBox();
+            badge.Size = new Size(Dpi.S(74), Dpi.S(74));
+            badge.Location = new Point(Dpi.S(24), Dpi.S(30));
+            badge.SizeMode = PictureBoxSizeMode.Zoom;
+            badge.BackColor = Color.Transparent;
+            badge.Image = Level.Badge(Dpi.S(74));
+            lvCard.Controls.Add(badge);
+
+            Label lvName = new Label();
+            lvName.Text = "Lv." + (Level.Index() + 1) + " " + Level.Name(Level.Index());
+            lvName.ForeColor = Theme.Text;
+            lvName.Font = new Font("Microsoft YaHei", 13f, FontStyle.Bold);
+            lvName.Location = new Point(Dpi.S(112), Dpi.S(34));
+            lvName.AutoSize = true;
+            lvCard.Controls.Add(lvName);
+
+            Label lvDays = new Label();
+            lvDays.Text = (AppData.Lang == "en" ? "Actual usage " : "实际使用 ") + AppData.LevelDays + (AppData.Lang == "en" ? " days" : " 天");
+            lvDays.ForeColor = Theme.Hint;
+            lvDays.TextAlign = ContentAlignment.MiddleRight;
+            lvDays.Location = new Point(lvCard.Width - Dpi.S(190), Dpi.S(37));
+            lvDays.Size = new Size(Dpi.S(166), Dpi.S(24));
+            lvCard.Controls.Add(lvDays);
+
+            LevelMeter meter = new LevelMeter();
+            meter.Value = Level.Progress();
+            meter.SetBounds(Dpi.S(112), Dpi.S(70), lvCard.Width - Dpi.S(136), Dpi.S(8));
+            lvCard.Controls.Add(meter);
+
+            Label lvNext = new Label();
+            int nd = Level.DaysToNext();
+            if (nd < 0) lvNext.Text = AppData.Lang == "en" ? "Max tier reached" : "已达最高段位";
+            else if (nd == 0) lvNext.Text = (AppData.Lang == "en" ? "Rank up tomorrow: " : "明天即可升到 ") + Level.NextName();
+            else lvNext.Text = (AppData.Lang == "en" ? nd + " days to " : "距 ") + Level.NextName() + (AppData.Lang == "en" ? "" : " 还需 " + nd + " 天");
+            lvNext.ForeColor = Theme.Hint;
+            lvNext.Font = new Font("Microsoft YaHei", 8.5f);
+            lvNext.Location = new Point(Dpi.S(112), Dpi.S(84));
+            lvNext.Size = new Size(lvCard.Width - Dpi.S(136), Dpi.S(20));
+            lvCard.Controls.Add(lvNext);
+
+            new ToolTip().SetToolTip(badge, Level.Tip());
+            new ToolTip().SetToolTip(lvName, Level.Tip());
+
+            // 徽章佩戴 / logo 开关 / 用户数据导出与恢复
+            bool en0 = AppData.Lang == "en";
+            Panel dataCard = Card(lvCard.Top + lvCard.Height + Dpi.S(18), Dpi.S(138));
+            CardLabel(dataCard, en0 ? "Badges & user data" : "徽章与用户数据", 22, 16);
+
+            Button pickBadge = Ui.ModernButton(en0 ? "Choose badge" : "选择佩戴徽章", false);
+            pickBadge.SetBounds(Dpi.S(22), Dpi.S(44), Dpi.S(160), Dpi.S(32));
+            pickBadge.Click += delegate
+            {
+                using (BadgeForm bf = new BadgeForm()) bf.ShowDialog(this);
+                Switch("general");
+            };
+            dataCard.Controls.Add(pickBadge);
+
+            Button expData = Ui.ModernButton(en0 ? "Export user data" : "导出用户数据", false);
+            expData.SetBounds(Dpi.S(192), Dpi.S(44), Dpi.S(150), Dpi.S(32));
+            expData.Click += delegate { ExportUserData(); };
+            dataCard.Controls.Add(expData);
+
+            Button impData = Ui.ModernButton(en0 ? "Restore / import" : "导入 / 恢复", false);
+            impData.SetBounds(Dpi.S(352), Dpi.S(44), Dpi.S(140), Dpi.S(32));
+            impData.Click += delegate { ImportUserData(); };
+            dataCard.Controls.Add(impData);
+
+            CheckBox logoBadge = new CheckBox();
+            logoBadge.Text = en0 ? "Use the worn badge as app logo (dialogs / panels / tray)"
+                                 : "用佩戴的徽章作软件 logo（弹窗 / 面板 / 托盘）";
+            logoBadge.ForeColor = Theme.Text;
+            logoBadge.BackColor = Color.Transparent;
+            logoBadge.AutoSize = true;
+            logoBadge.Checked = AppData.LogoBadge;
+            logoBadge.Location = new Point(Dpi.S(22), Dpi.S(90));
+            logoBadge.CheckedChanged += delegate
+            {
+                AppData.LogoBadge = logoBadge.Checked;
+                Save();
+                try { if (TrayApp.Current != null) TrayApp.Current.ApplyLogo(); } catch { }
+            };
+            dataCard.Controls.Add(logoBadge);
+
+            // 语言
+            Panel c2 = Card(dataCard.Top + dataCard.Height + Dpi.S(18), Dpi.S(110));
+            CardLabel(c2, I18n.T("langMenu"), 22, 20);
+            Button zh = SegButton(c2, "简体中文", AppData.Lang == "zh", 22, 52, 120);
+            Button en = SegButton(c2, "English", AppData.Lang == "en", 152, 52, 120);
+            zh.Click += delegate { TrayApp.Current.SetLang("zh"); Switch("general"); };
+            en.Click += delegate { TrayApp.Current.SetLang("en"); Switch("general"); };
+
+            // 选项：开机自启 / 桌面快捷方式 / 壁纸挂件 / 挂件复位速度
+            Panel c3 = Card(c2.Top + c2.Height + Dpi.S(18), Dpi.S(250));
+            CheckBox auto = new CheckBox();
+            auto.Text = I18n.T("autoStart");
+            auto.ForeColor = Theme.Text;
+            auto.AutoSize = true;
+            auto.Checked = TrayApp.IsAutoStart();
+            auto.Location = new Point(Dpi.S(22), Dpi.S(22));
+            auto.CheckedChanged += delegate { TrayApp.SetAutoStart(auto.Checked); };
+            c3.Controls.Add(auto);
+
+            CheckBox desk = new CheckBox();
+            desk.Text = I18n.T("desktopShortcut");
+            desk.ForeColor = Theme.Text;
+            desk.AutoSize = true;
+            desk.Checked = TrayApp.IsDesktopShortcut();
+            desk.Location = new Point(Dpi.S(22), Dpi.S(58));
+            desk.CheckedChanged += delegate
+            {
+                AppData.DesktopShortcut = desk.Checked;
+                TrayApp.SetDesktopShortcut(desk.Checked);
+                Save();
+            };
+            c3.Controls.Add(desk);
+
+            CheckBox wchk = new CheckBox();
+            wchk.Text = I18n.T("wallWidget");
+            wchk.ForeColor = Theme.Text;
+            wchk.AutoSize = true;
+            wchk.Checked = AppData.ShowWallWidget;
+            wchk.Location = new Point(Dpi.S(22), Dpi.S(94));
+            wchk.CheckedChanged += delegate { TrayApp.Current.SetWallWidget(wchk.Checked); };
+            c3.Controls.Add(wchk);
+
+            CheckBox ichk = new CheckBox();
+            ichk.Text = I18n.T("islandWidget");
+            ichk.ForeColor = Theme.Text;
+            ichk.BackColor = Color.Transparent;
+            ichk.AutoSize = true;
+            ichk.Checked = AppData.IslandEnabled;
+            ichk.Location = new Point(Dpi.S(180), Dpi.S(94));
+            ichk.CheckedChanged += delegate
+            {
+                AppData.IslandEnabled = ichk.Checked;
+                AppData.SaveSettings();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshIslandState();
+            };
+            c3.Controls.Add(ichk);
+
+            Button wallReset = Ui.ModernButton(I18n.T("wallWidgetReset"), false);
+            wallReset.SetBounds(Dpi.S(22), Dpi.S(124), Dpi.S(132), Dpi.S(28));
+            wallReset.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.ResetWallWidgetPos(); };
+            c3.Controls.Add(wallReset);
+
+            // 复位速度（10..100 ms）：标签在滑条上方，数值在标签行最右
+            Label snapName = new Label();
+            snapName.Text = I18n.T("snapSpeed");
+            snapName.ForeColor = Theme.Text;
+            snapName.AutoSize = false;
+            snapName.Location = new Point(Dpi.S(22), Dpi.S(174));
+            snapName.Size = new Size(Dpi.S(120), Dpi.S(24));
+            snapName.TextAlign = ContentAlignment.MiddleLeft;
+            c3.Controls.Add(snapName);
+
+            Label snapLab = new Label();
+            snapLab.Text = I18n.F("snapSpeedLabel", AppData.SnapMs);
+            snapLab.ForeColor = Theme.Hint;
+            snapLab.Font = new Font("Microsoft YaHei", 9f);
+            snapLab.Location = new Point(c3.Width - Dpi.S(132), Dpi.S(172));
+            snapLab.Size = new Size(Dpi.S(120), Dpi.S(26));
+            snapLab.TextAlign = ContentAlignment.MiddleRight;
+            c3.Controls.Add(snapLab);
+            TrackBar snap = new TrackBar();
+            snap.AutoSize = false;
+            snap.Minimum = 10; snap.Maximum = 100; snap.TickFrequency = 10;
+            snap.SmallChange = 10; snap.LargeChange = 10; snap.Value = AppData.SnapMs;
+            snap.SetBounds(Dpi.S(18), Dpi.S(202), c3.Width - Dpi.S(36), Dpi.S(32));
+            snap.ValueChanged += delegate
+            {
+                int v = (int)Math.Round(snap.Value / 10.0) * 10;
+                v = Math.Max(10, Math.Min(100, v));
+                if (snap.Value != v) snap.Value = v;
+                AppData.SnapMs = v;
+                snapLab.Text = I18n.F("snapSpeedLabel", v);
+                Save();
+            };
+            c3.Controls.Add(snap);
+
+            // 活动 / 喝水提醒：从壁纸挂件右键迁到设置页，关闭挂件不影响提醒
+            Panel cRem = Card(c3.Top + c3.Height + Dpi.S(18), Dpi.S(116));
+            CardLabel(cRem, I18n.T("remindSection"), 22, 16);
+
+            CheckBox actOn = new CheckBox();
+            actOn.Text = I18n.T("remindActivity");
+            actOn.ForeColor = Theme.Text;
+            actOn.BackColor = Color.Transparent;
+            actOn.AutoSize = true;
+            actOn.Location = new Point(Dpi.S(22), Dpi.S(46));
+            actOn.Checked = AppData.RemindActivity;
+            actOn.CheckedChanged += delegate { ReminderEngine.SetEnabled(true, actOn.Checked); };
+            cRem.Controls.Add(actOn);
+
+            Label actLab = new Label();
+            actLab.Text = I18n.T("remindInterval");
+            actLab.ForeColor = Theme.Hint;
+            actLab.Font = new Font("Microsoft YaHei", 8.5f);
+            actLab.Location = new Point(Dpi.S(150), Dpi.S(50));
+            actLab.Size = new Size(Dpi.S(110), Dpi.S(20));
+            cRem.Controls.Add(actLab);
+
+            NumericUpDown actMin = new NumericUpDown();
+            actMin.Minimum = 1; actMin.Maximum = 480;
+            actMin.Value = Math.Max(1, Math.Min(480, AppData.RemindActivityMin));
+            actMin.SetBounds(Dpi.S(264), Dpi.S(44), Dpi.S(64), Dpi.S(26));
+            actMin.BackColor = Theme.FieldBg; actMin.ForeColor = Theme.Text;
+            actMin.ValueChanged += delegate { ReminderEngine.SetMin(true, (int)actMin.Value); };
+            cRem.Controls.Add(actMin);
+
+            CheckBox watOn = new CheckBox();
+            watOn.Text = I18n.T("remindWater");
+            watOn.ForeColor = Theme.Text;
+            watOn.BackColor = Color.Transparent;
+            watOn.AutoSize = true;
+            watOn.Location = new Point(Dpi.S(22), Dpi.S(82));
+            watOn.Checked = AppData.RemindWater;
+            watOn.CheckedChanged += delegate { ReminderEngine.SetEnabled(false, watOn.Checked); };
+            cRem.Controls.Add(watOn);
+
+            Label watLab = new Label();
+            watLab.Text = I18n.T("remindInterval");
+            watLab.ForeColor = Theme.Hint;
+            watLab.Font = new Font("Microsoft YaHei", 8.5f);
+            watLab.Location = new Point(Dpi.S(150), Dpi.S(86));
+            watLab.Size = new Size(Dpi.S(110), Dpi.S(20));
+            cRem.Controls.Add(watLab);
+
+            NumericUpDown watMin = new NumericUpDown();
+            watMin.Minimum = 1; watMin.Maximum = 480;
+            watMin.Value = Math.Max(1, Math.Min(480, AppData.RemindWaterMin));
+            watMin.SetBounds(Dpi.S(264), Dpi.S(80), Dpi.S(64), Dpi.S(26));
+            watMin.BackColor = Theme.FieldBg; watMin.ForeColor = Theme.Text;
+            watMin.ValueChanged += delegate { ReminderEngine.SetMin(false, (int)watMin.Value); };
+            cRem.Controls.Add(watMin);
+
+            // 挂件图标：默认 logo + 二十四节气（5 列 × 5 行）
+            Panel c4 = Card(cRem.Top + cRem.Height + Dpi.S(18), Dpi.S(660));
+            CardLabel(c4, I18n.T("widgetIcon"), 22, 20);
+            // 图标风格切换：国风 / 卡通 / 国漫 / 影视 / 游戏（植物水果位图，不再单列“植物”）
+            string[] styleKeys = { "guofeng", "cartoon", "guoman", "film", "game" };
+            string[] styleLabels = { I18n.T("styleGuofeng"), I18n.T("styleCartoon"), I18n.T("styleGuoman"), I18n.T("styleFilm"), I18n.T("styleGame") };
+            List<Button> styleBtns = new List<Button>();
+            for (int i = 0; i < styleKeys.Length; i++)
+            {
+                string key = styleKeys[i];
+                Button b = SegButton(c4, styleLabels[i], AppData.WidgetStyle == key, 22 + i * 84, 52, 78);
+                string k = key;
+                b.Click += delegate
+                {
+                    AppData.WidgetStyle = k;
+                    Save();
+                    TrayApp.Current.RefreshWidgetIcon();
+                    for (int j = 0; j < styleKeys.Length; j++)
+                    {
+                        bool on = styleKeys[j] == k;
+                        styleBtns[j].BackColor = on ? Theme.Accent : Theme.FieldBg;
+                        styleBtns[j].ForeColor = on ? Color.White : Theme.Text;
+                    }
+                    RefreshItems(c4);
+                };
+                styleBtns.Add(b);
+            }
+            int cols = 5, tw = Dpi.S(88), th = Dpi.S(88), tg = Dpi.S(10);
+            BuildWidgetItem(c4, Dpi.S(22), Dpi.S(96), "", I18n.T("widgetDefault"));
+            for (int i = 0; i < Skin.TermKeys.Length; i++)
+            {
+                int col = (i + 1) % cols, row = (i + 1) / cols;
+                BuildWidgetItem(c4, Dpi.S(22) + col * (tw + tg), Dpi.S(96) + row * (th + Dpi.S(18)), Skin.TermKeys[i], Skin.TermName(i));
+            }
+
+            Panel cBg = DialogBgCard(c4.Top + c4.Height + Dpi.S(18));
+            // 增强配置（位置记忆/阴影/时钟/天气/自愈/圆角/快捷键/更新源/联动规则）低频专业，收进「高级 ▸」
+            int enhTop = AdvSection(cBg.Top + cBg.Height + Dpi.S(16), "general.adv",
+                en0 ? "Advanced settings" : "高级设置",
+                en0 ? "position · shadow · clock · weather · self-heal · radius · hotkeys · update · rules"
+                    : "位置记忆 · 阴影 · 时钟 · 天气 · 自愈 · 圆角 · 快捷键 · 更新源 · 联动规则");
+            if (AdvOn("general.adv")) BuildEnhance(enhTop);
+        }
+
+        // ---- 借鉴轻语桌面的增强配置（外观细节 / 组件 / 自愈 / 快捷键 / 规则 / 更新源）----
+        void BuildEnhance(int top)
+        {
+            Panel c = Card(top, Dpi.S(560));
+            CardLabel(c, I18n.T("appearanceEx"), 22, 16);
+
+            int cy = 46;
+            // 窗口位置记忆
+            CheckBox cbPos = EnhCheck(c, I18n.T("rememberPos"), AppData.RememberWindowPos, 22, cy);
+            cbPos.CheckedChanged += delegate { AppData.RememberWindowPos = cbPos.Checked; Save(); };
+            cy += 30;
+            // 卡片阴影
+            CheckBox cbShadow = EnhCheck(c, I18n.T("cardShadow"), AppData.CardShadow, 22, cy);
+            cbShadow.CheckedChanged += delegate { AppData.CardShadow = cbShadow.Checked; Save(); TrayApp.Current.RefreshAll(); };
+            cy += 30;
+            // 时间/农历组件
+            CheckBox cbClock = EnhCheck(c, I18n.T("showClock"), AppData.ShowClock, 22, cy);
+            cbClock.CheckedChanged += delegate { AppData.ShowClock = cbClock.Checked; Save(); TrayApp.Current.RefreshWidgetIcon(); };
+            cy += 30;
+            // 天气组件
+            CheckBox cbWeather = EnhCheck(c, I18n.T("showWeather"), AppData.ShowWeather, 22, cy);
+            cbWeather.CheckedChanged += delegate { AppData.ShowWeather = cbWeather.Checked; Save(); TrayApp.Current.RefreshWidgetIcon(); };
+            cy += 30;
+            // 自愈
+            CheckBox cbHeal = EnhCheck(c, I18n.T("selfHeal"), AppData.SelfHeal, 22, cy);
+            cbHeal.CheckedChanged += delegate { AppData.SelfHeal = cbHeal.Checked; Save(); };
+            Label healTip = new Label(); healTip.Text = I18n.T("selfHealTip"); healTip.ForeColor = Theme.Hint;
+            healTip.Location = new Point(Dpi.S(40), Dpi.S(cy + 22)); healTip.Size = new Size(c.Width - Dpi.S(60), Dpi.S(22));
+            c.Controls.Add(healTip); cy += 58;
+
+            // 卡片圆角
+            CardLabel(c, I18n.T("cardRadius"), 22, cy);
+            Label rlab = new Label(); rlab.Text = AppData.CardRadius.ToString(); rlab.ForeColor = Theme.Hint;
+            rlab.Location = new Point(c.Width - Dpi.S(60), Dpi.S(cy)); rlab.Size = new Size(Dpi.S(40), Dpi.S(24)); rlab.TextAlign = ContentAlignment.MiddleRight;
+            c.Controls.Add(rlab);
+            TrackBar rt = new TrackBar(); rt.Minimum = 4; rt.Maximum = 28; rt.Value = AppData.CardRadius;
+            rt.SetBounds(Dpi.S(18), Dpi.S(cy + 22), c.Width - Dpi.S(36), Dpi.S(34));
+            rt.ValueChanged += delegate { AppData.CardRadius = rt.Value; rlab.Text = rt.Value.ToString(); Save(); TrayApp.Current.RefreshAll(); };
+            c.Controls.Add(rt); cy += 66;
+
+            // 快捷键
+            CardLabel(c, I18n.T("hotkeyCustom"), 22, cy);
+            TextBox hkNew = EnhText(c, AppData.HotkeyNew, 22, cy + 24, Dpi.S(180));
+            TextBox hkSearch = EnhText(c, AppData.HotkeySearch, 220, cy + 24, Dpi.S(180));
+            hkNew.Leave += delegate { AppData.HotkeyNew = hkNew.Text.Trim(); Save(); };
+            hkSearch.Leave += delegate { AppData.HotkeySearch = hkSearch.Text.Trim(); Save(); };
+            Label hkTip = new Label(); hkTip.Text = I18n.T("hotkeyTip") + "  " + I18n.T("hotkeyNew") + " / " + I18n.T("hotkeySearch");
+            hkTip.ForeColor = Theme.Hint; hkTip.Location = new Point(Dpi.S(22), Dpi.S(cy + 54)); hkTip.Size = new Size(c.Width - Dpi.S(44), Dpi.S(24));
+            c.Controls.Add(hkTip); cy += 80;
+
+            // 更新源
+            CardLabel(c, I18n.T("updateSource"), 22, cy);
+            TextBox urlBox = EnhText(c, AppData.UpdateUrl, 22, cy + 24, c.Width - Dpi.S(44));
+            urlBox.Leave += delegate { AppData.UpdateUrl = urlBox.Text.Trim(); Save(); };
+            cy += 58;
+
+            // 条件联动规则
+            CardLabel(c, I18n.T("rulesEngine"), 22, cy);
+            TextBox rulesBox = EnhText(c, AppData.Rules, 22, cy + 24, c.Width - Dpi.S(44));
+            rulesBox.Leave += delegate
+            {
+                AppData.Rules = rulesBox.Text.Trim();
+                RulesEngine.Reload();
+                Save();
+            };
+            Label rTip = new Label(); rTip.Text = I18n.T("rulesTip"); rTip.ForeColor = Theme.Hint;
+            rTip.Location = new Point(Dpi.S(22), Dpi.S(cy + 52)); rTip.Width = c.Width - Dpi.S(44); rTip.Height = Dpi.S(30);
+            c.Controls.Add(rTip);
+        }
+
+        CheckBox EnhCheck(Panel p, string text, bool on, int x, int y)
+        {
+            CheckBox cb = new CheckBox();
+            cb.Text = text; cb.Checked = on; cb.ForeColor = Theme.Text;
+            cb.FlatStyle = FlatStyle.Flat; cb.Cursor = Cursors.Hand;
+            cb.SetBounds(Dpi.S(x), Dpi.S(y), p.Width - Dpi.S(40), Dpi.S(26));
+            p.Controls.Add(cb); return cb;
+        }
+
+        TextBox EnhText(Panel p, string text, int x, int y, int w)
+        {
+            TextBox tb = new TextBox();
+            tb.Text = text; tb.ForeColor = Theme.Text; tb.BackColor = Theme.FieldBg;
+            tb.BorderStyle = BorderStyle.FixedSingle;
+            tb.SetBounds(Dpi.S(x), Dpi.S(y), w, Dpi.S(26));
+            p.Controls.Add(tb); return tb;
+        }
+
+        // 立即重绘同一组选择项：描边选中态要跟着最新点击走，不能只刷父面板
+        static void RefreshItems(Panel parent)
+        {
+            if (parent == null) return;
+            foreach (Control c in parent.Controls) c.Invalidate();
+        }
+
+        void BuildWidgetItem(Panel parent, int x, int y, string key, string label)
+        {
+            Panel p = new Panel();
+            p.Size = new Size(Dpi.S(88), Dpi.S(104));
+            p.Location = new Point(x, y);
+            p.Cursor = Cursors.Hand;
+            p.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                bool sel = key == "" ? string.IsNullOrEmpty(AppData.WidgetIcon) : AppData.WidgetIcon == key;
+                int isz = Dpi.S(70);
+                Rectangle r = new Rectangle(0, 0, Dpi.S(88), Dpi.S(88));
+                Bitmap img = Skin.WidgetBitmap(key, isz);
+                g.DrawImage(img, (r.Width - isz) / 2, (r.Height - isz) / 2, isz, isz);
+                using (Pen pn = new Pen(sel ? Theme.Accent : Theme.Border, sel ? 2 : 1))
+                    g.DrawEllipse(pn, (r.Width - isz) / 2 - 1, (r.Height - isz) / 2 - 1, isz + 2, isz + 2);
+                using (Font f = new Font("Microsoft YaHei", 8.5f))
+                    g.DrawString(label, f, new SolidBrush(Theme.Text), new Rectangle(0, r.Bottom + Dpi.S(2), r.Width, Dpi.S(16)), CenterFormat());
+            };
+            string k = key;
+            p.Click += delegate { AppData.WidgetIcon = k; Save(); TrayApp.Current.RefreshWidgetIcon(); RefreshItems(parent); };
+            parent.Controls.Add(p);
+        }
+
+        // ---------------- 外观与皮肤 ----------------
+        // 弹窗背景（全局）：通用页使用，所有弹窗/确认框共用
+        Panel DialogBgCard(int y)
+        {
+            Panel c4 = Card(y, Dpi.S(150));
+            Label dbLab = new Label(); dbLab.Text = I18n.T("dialogBg");
+            dbLab.AutoSize = true;
+            dbLab.Location = new Point(Dpi.S(20), Dpi.S(20)); c4.Controls.Add(dbLab);
+
+            List<string> bgKeys = new List<string> { "" };
+            List<string> bgNames = new List<string> { I18n.T("noneBg") };
+            for (int i = 0; i < Skin.SeasonKeys.Length; i++)
+            {
+                bgKeys.Add(Skin.SeasonKeys[i]);
+                bgNames.Add(AppData.Lang == "en" ? Skin.SeasonNamesEn[i] : Skin.SeasonNames[i]);
+            }
+
+            int stw = Dpi.S(72), sth = Dpi.S(50), stg = Dpi.S(12);
+            for (int i = 0; i < bgKeys.Count; i++)
+            {
+                string key = bgKeys[i];
+                string nm = bgNames[i];
+                Panel sp = new Panel();
+                sp.Size = new Size(stw, sth + Dpi.S(18));
+                sp.Location = new Point(Dpi.S(20) + i * (stw + stg), Dpi.S(52));
+                sp.Cursor = Cursors.Hand;
+                string k = key;
+                sp.Paint += delegate(object s, PaintEventArgs e)
+                {
+                    Graphics g = e.Graphics;
+                    bool sel = AppData.DialogBg == k;
+                    Rectangle ir = new Rectangle(0, 0, stw, sth);
+                    if (k == "") using (SolidBrush nb = new SolidBrush(Theme.RowBg)) g.FillRectangle(nb, ir);
+                    else
+                    {
+                        Bitmap img = Skin.SeasonImage(k);
+                        if (img != null) g.DrawImage(img, ir);
+                    }
+                    using (Pen pn = new Pen(sel ? Theme.Accent : Theme.Border, sel ? 2 : 1))
+                        g.DrawRectangle(pn, ir.X, ir.Y, ir.Width - 1, ir.Height - 1);
+                    using (Font f = new Font("Microsoft YaHei", 8.5f))
+                        g.DrawString(nm, f, new SolidBrush(Theme.Text), new RectangleF(0, sth + Dpi.S(2), stw, Dpi.S(16)), CenterFormat());
+                };
+                sp.Click += delegate
+                {
+                    AppData.DialogBg = k;
+                    Save();
+                    foreach (Control cc in c4.Controls) cc.Invalidate();
+                };
+                c4.Controls.Add(sp);
+            }
+            return c4;
+        }
+
+        void BuildAppearance()
+        {
+            int y = Dpi.S(20);
+            Title(I18n.T("pageAppearance"), y);
+
+            Panel c1 = Card(y + Dpi.S(28), Dpi.S(120));
+            CardLabel(c1, I18n.T("gridLookTitle"), 22, 18);
+
+            CheckBox uniform = new CheckBox();
+            uniform.Text = I18n.T("gridUniformSize");
+            uniform.ForeColor = Theme.Text; uniform.BackColor = Color.Transparent;
+            uniform.AutoSize = true; uniform.Checked = AppData.GridUniformSize;
+            uniform.Location = new Point(Dpi.S(22), Dpi.S(52));
+            uniform.CheckedChanged += delegate { AppData.GridUniformSize = uniform.Checked; Save(); if (TrayApp.Current != null) TrayApp.Current.ArrangeRight(true); };
+            c1.Controls.Add(uniform);
+
+            Label lkHint = new Label();
+            lkHint.Text = I18n.T("gridLookHint");
+            lkHint.ForeColor = Theme.Hint; lkHint.Font = new Font("Microsoft YaHei", 8f);
+            lkHint.AutoSize = false; lkHint.SetBounds(Dpi.S(22), Dpi.S(82), c1.Width - Dpi.S(44), Dpi.S(32));
+            c1.Controls.Add(lkHint);
+
+            int top = c1.Top + c1.Height + Dpi.S(18);
+
+#if DISABLE_GRID_SKIN   // 方格皮肤选择暂不启用：代码与素材保留在仓库，安装包不再内嵌皮肤资源
+            // 皮肤缩略图直选：无 → 12 生肖 → 12 星座 → 梅兰竹菊 → 7 张水彩花卉 → 自定义（紧随方格标题颜色卡片）
+            string[] skinKeys = new string[1 + Skin.BuiltinKeys.Length + 1];
+            skinKeys[0] = "";                                   // 无
+            Array.Copy(Skin.BuiltinKeys, 0, skinKeys, 1, Skin.BuiltinKeys.Length);
+            skinKeys[skinKeys.Length - 1] = "custom";
+
+            int cols = 6, tw = Dpi.S(76), th = Dpi.S(80), tg = Dpi.S(10);
+            int skinRows = (skinKeys.Length + cols - 1) / cols;
+            // 卡片高度按实际行数计算，避免星座皮肤被截断
+            int c2h = Dpi.S(52) + skinRows * (th + Dpi.S(26)) + Dpi.S(10);
+            Panel c2 = Card(c1.Top + c1.Height + Dpi.S(18), c2h);
+            CardLabel(c2, I18n.T("skin"), 22, 20);
+
+            Label scope = new Label();
+            scope.ForeColor = Theme.Hint;
+            scope.AutoSize = false;
+            scope.TextAlign = ContentAlignment.MiddleRight;
+            scope.Location = new Point(c2.Width - Dpi.S(280), Dpi.S(20));
+            scope.Size = new Size(Dpi.S(260), Dpi.S(20));
+            scope.Text = target != null
+                ? (AppData.Lang == "en" ? "This grid only: " + target.Cfg.Name : "仅作用于当前方格：" + target.Cfg.Name)
+                : (AppData.Lang == "en" ? "Applies to all grids" : "作用于全部方格");
+            c2.Controls.Add(scope);
+
+            for (int i = 0; i < skinKeys.Length; i++)
+            {
+                string key = skinKeys[i];
+                int col = i % cols, row = i / cols;
+                BuildSkinItem(c2, Dpi.S(22) + col * (tw + tg), Dpi.S(52) + row * (th + Dpi.S(26)), key,
+                    key == "" ? I18n.T("skinNone") : key == "custom" ? I18n.T("skinCustom") : Skin.BuiltinName(key));
+            }
+
+            int top = c2.Top + c2.Height + Dpi.S(18);
+
+            if (AppData.Skin == "custom")
+            {
+                Panel c3 = Card(top, Dpi.S(150));
+                Button pick = SegButton(c3, I18n.T("customSkin"), false, 20, 20, 120);
+                pick.Click += delegate
+                {
+                    using (OpenFileDialog of = new OpenFileDialog())
+                    {
+                        of.Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp";
+                        if (of.ShowDialog() == DialogResult.OK)
+                        {
+                            try { AppData.CustomSkin = Skin.ImportCustom(of.FileName); }
+                            catch { AppData.CustomSkin = of.FileName; }
+                            AppData.Skin = "custom";
+                            Save(); Switch("appearance");
+                        }
+                    }
+                };
+                c3.Controls.Add(pick);
+                Label path = new Label();
+                path.Text = string.IsNullOrEmpty(AppData.CustomSkin) ? "" : Path.GetFileName(AppData.CustomSkin);
+                path.ForeColor = Theme.Hint;
+                path.Location = new Point(Dpi.S(150), Dpi.S(24));
+                path.Size = new Size(c3.Width - Dpi.S(170), Dpi.S(24));
+                c3.Controls.Add(path);
+                string[] fNames = { I18n.T("fillTile"), I18n.T("fillStretch") };
+                string[] fVals = { "tile", "stretch" };
+                for (int i = 0; i < 2; i++)
+                {
+                    string val = fVals[i];
+                    Button fb = SegButton(c3, fNames[i], AppData.CustomFill == val, 20 + i * 96, 66, 86);
+                    fb.Click += delegate { AppData.CustomFill = val; Save(); Switch("appearance"); };
+                }
+                Label hint = new Label();
+                hint.Text = I18n.T("customSkinHint");
+                hint.ForeColor = Theme.Hint;
+                hint.Location = new Point(Dpi.S(150), Dpi.S(70));
+                hint.Size = new Size(c3.Width - Dpi.S(170), Dpi.S(24));
+                c3.Controls.Add(hint);
+                top = c3.Top + c3.Height + Dpi.S(16);
+            }
+#endif
+
+            // 液态玻璃材质：开关 + 材质两档（细项「自动文本 / 吸附」收进底部「高级 ▸」）
+            Panel c5 = Card(top, Dpi.S(300));
+            CardLabel(c5, I18n.T("glassTitle"), 22, 16);
+            Button gOn = SegButton(c5, I18n.T("glassOn"), AppData.Glass, 22, 44, 86);
+            gOn.Click += delegate { AppData.Glass = true; Save(); Switch("appearance"); };
+            Button gOff = SegButton(c5, I18n.T("glassOff"), !AppData.Glass, 116, 44, 120);
+            gOff.Click += delegate { AppData.Glass = false; Save(); Switch("appearance"); };
+
+            // 材质两档（轻 / 标准）；玻璃圆角固定 18px，不再暴露滑条
+            CardLabel(c5, I18n.T("glassMatTitle"), 22, 92);
+            Button mClear = SegButton(c5, I18n.T("glassMatClear"), AppData.GlassMaterial == 0, 22, 120, 110);
+            mClear.Click += delegate { AppData.GlassMaterial = 0; Save(); Switch("appearance"); };
+            Button mFrost = SegButton(c5, I18n.T("glassMatFrosted"), AppData.GlassMaterial == 1, 142, 120, 110);
+            mFrost.Click += delegate { AppData.GlassMaterial = 1; Save(); Switch("appearance"); };
+
+            Label ghint = new Label();
+            ghint.Text = I18n.T("glassHint");
+            ghint.ForeColor = Theme.Hint;
+            ghint.Font = new Font("Microsoft YaHei", 8.5f);
+            ghint.AutoSize = false;
+            ghint.SetBounds(Dpi.S(22), Dpi.S(164), c5.Width - Dpi.S(44), Dpi.S(40));
+            c5.Controls.Add(ghint);
+
+            // 灵动岛胶囊配色：与托盘/右键菜单共用 IslandPalette
+            CardLabel(c5, I18n.T("islandPaletteTitle"), 22, 204);
+            ComboBox islandPal = new ComboBox();
+            islandPal.DropDownStyle = ComboBoxStyle.DropDownList;
+            islandPal.FlatStyle = FlatStyle.Flat;
+            islandPal.BackColor = Theme.FieldBg; islandPal.ForeColor = Theme.Text;
+            islandPal.Font = new Font("Microsoft YaHei", 9f);
+            for (int ip = 0; ip < IslandPalette.Keys.Length; ip++) islandPal.Items.Add(IslandPalette.Name(IslandPalette.Keys[ip]));
+            int sel = Array.IndexOf(IslandPalette.Keys, AppData.IslandPalette);
+            islandPal.SelectedIndex = sel >= 0 ? sel : 0;
+            islandPal.SetBounds(Dpi.S(120), Dpi.S(204), Dpi.S(220), Dpi.S(26));
+            islandPal.SelectedIndexChanged += delegate { IslandPalette.Apply(IslandPalette.Keys[islandPal.SelectedIndex]); Switch("appearance"); };
+            c5.Controls.Add(islandPal);
+
+            CheckBox dockOn = new CheckBox();
+            dockOn.Text = I18n.T("dockEnable");
+            dockOn.ForeColor = Theme.Text; dockOn.BackColor = Color.Transparent;
+            dockOn.AutoSize = true; dockOn.Checked = AppData.GlassDock;
+            dockOn.Location = new Point(Dpi.S(22), Dpi.S(256));
+            dockOn.CheckedChanged += delegate { GlassDock.Toggle(); Switch("appearance"); };
+            c5.Controls.Add(dockOn);
+
+            // 独立组件开关：音乐播放器 / 待办提醒（关闭只隐藏托盘入口，不影响其它功能）
+            Panel c6 = Card(c5.Top + c5.Height + Dpi.S(18), Dpi.S(230));
+            CardLabel(c6, I18n.T("deskComponents"), 22, 14);
+
+            CheckBox mus = new CheckBox();
+            mus.Text = I18n.T("musicEnabled");
+            mus.ForeColor = Theme.Text;
+            mus.BackColor = Color.Transparent;
+            mus.AutoSize = true;
+            mus.Checked = AppData.MusicEnabled;
+            mus.Location = new Point(Dpi.S(22), Dpi.S(44));
+            mus.CheckedChanged += delegate
+            {
+                AppData.MusicEnabled = mus.Checked;
+                Save();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshMusicEntry();
+            };
+            c6.Controls.Add(mus);
+
+            CheckBox evt = new CheckBox();
+            evt.Text = I18n.T("eventEnabled");
+            evt.ForeColor = Theme.Text;
+            evt.BackColor = Color.Transparent;
+            evt.AutoSize = true;
+            evt.Checked = AppData.EventsEnabled;
+            evt.Location = new Point(Dpi.S(22), Dpi.S(72));
+            evt.CheckedChanged += delegate
+            {
+                AppData.EventsEnabled = evt.Checked;
+                Save();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshEventEntry();
+            };
+            c6.Controls.Add(evt);
+
+            CheckBox wx = new CheckBox();
+            wx.Text = I18n.T("weatherEnabled");
+            wx.ForeColor = Theme.Text; wx.BackColor = Color.Transparent; wx.AutoSize = true;
+            wx.Checked = AppData.WeatherEnabled;
+            wx.Location = new Point(Dpi.S(150), Dpi.S(72));
+            wx.CheckedChanged += delegate
+            {
+                AppData.WeatherEnabled = wx.Checked;
+                Save();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshWeatherEntry();
+                ChuanShu.RefreshWidgets();
+            };
+            c6.Controls.Add(wx);
+
+            Label compHint = new Label();
+            compHint.Text = I18n.T("deskCompHint");
+            compHint.ForeColor = Theme.Hint;
+            compHint.Font = new Font("Microsoft YaHei", 7.5f);
+            compHint.AutoSize = true;
+            compHint.Location = new Point(Dpi.S(240), Dpi.S(48));
+            c6.Controls.Add(compHint);
+
+            // 组件外观：日历皮肤 / 自定义背景图（音乐组件在自身窗口内切换皮肤）
+            CardLabel(c6, I18n.T("widgetLook"), 22, 100);
+            string[] wSkinKeys = { "vermilion", "cloud", "blue", "sand", "night" };
+            string[] wSkinNames = { I18n.T("skin_vermilion"), I18n.T("widgetSkinCloud"), I18n.T("widgetSkinBlue"), I18n.T("widgetSkinSand"), I18n.T("widgetSkinNight") };
+            for (int i = 0; i < wSkinKeys.Length; i++)
+            {
+                string key = wSkinKeys[i];
+                Button b = SegButton(c6, wSkinNames[i], AppData.WidgetSkin == key, 22 + i * 96, 126, 88);
+                b.Click += delegate
+                {
+                    AppData.WidgetSkin = key;
+                    AppData.SaveSettings();
+                    WidgetTheme.RefreshOpen();
+                    Switch("appearance");
+                };
+            }
+            Button pickBg = Ui.ModernButton(I18n.T("widgetPickBg"), false);
+            pickBg.SetBounds(Dpi.S(22), Dpi.S(166), Dpi.S(110), Dpi.S(30));
+            pickBg.Click += delegate
+            {
+                using (OpenFileDialog d = new OpenFileDialog())
+                {
+                    d.Title = I18n.T("widgetPickBg");
+                    d.Filter = "图片|*.jpg;*.jpeg;*.png;*.bmp";
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    AppData.WidgetBg = d.FileName;
+                    AppData.WidgetSkin = "image";
+                    AppData.SaveSettings();
+                    WidgetTheme.RefreshOpen();
+                    Switch("appearance");
+                }
+            };
+            c6.Controls.Add(pickBg);
+
+            Button clearBg = Ui.ModernButton(I18n.T("widgetClearBg"), false);
+            clearBg.SetBounds(Dpi.S(140), Dpi.S(166), Dpi.S(96), Dpi.S(30));
+            clearBg.Click += delegate
+            {
+                AppData.WidgetBg = "";
+                AppData.WidgetSkin = "vermilion";
+                AppData.SaveSettings();
+                WidgetTheme.RefreshOpen();
+                Switch("appearance");
+            };
+            c6.Controls.Add(clearBg);
+
+            CheckBox glass = new CheckBox();
+            glass.Text = I18n.T("widgetGlass");
+            glass.ForeColor = Theme.Text;
+            glass.AutoSize = true;
+            glass.Checked = AppData.WidgetGlass;
+            glass.Location = new Point(Dpi.S(252), Dpi.S(172));
+            glass.CheckedChanged += delegate
+            {
+                AppData.WidgetGlass = glass.Checked;
+                AppData.SaveSettings();
+                WidgetTheme.RefreshOpen();
+            };
+            c6.Controls.Add(glass);
+
+            Label lookHint = new Label();
+            lookHint.Text = I18n.T("widgetLookHint");
+            lookHint.ForeColor = Theme.Hint;
+            lookHint.Font = new Font("Microsoft YaHei", 7.5f);
+            lookHint.AutoSize = true;
+            lookHint.Location = new Point(Dpi.S(22), Dpi.S(204));
+            c6.Controls.Add(lookHint);
+
+            // 高级：标题常显 / 玻璃自动字色 / 磁吸对齐（低频细项）
+            bool apAdv = AdvOn("appearance.adv");
+            int apTop = AdvSection(c6.Top + c6.Height + Dpi.S(16), "appearance.adv",
+                AppData.Lang == "en" ? "Advanced" : "高级设置",
+                AppData.Lang == "en" ? "always-show title · auto text color · snap align"
+                                     : "标题常显 · 自动字色 · 磁吸对齐");
+            Panel apc = new Panel();
+            apc.BackColor = Theme.FieldBg;
+            apc.SetBounds(Dpi.S(24), apTop, body.Width - Dpi.S(48), Dpi.S(128));
+            apc.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Theme.Border, 1)) e.Graphics.DrawRectangle(p, 0, 0, apc.Width - 1, apc.Height - 1);
+            };
+            CheckBox titleAlways = new CheckBox();
+            titleAlways.Text = I18n.T("gridTitleAlways");
+            titleAlways.ForeColor = Theme.Text; titleAlways.BackColor = Color.Transparent;
+            titleAlways.AutoSize = true; titleAlways.Checked = AppData.GridTitleAlways;
+            titleAlways.Location = new Point(Dpi.S(22), Dpi.S(20));
+            titleAlways.CheckedChanged += delegate { AppData.GridTitleAlways = titleAlways.Checked; Save(); if (TrayApp.Current != null) TrayApp.Current.RefreshAll(); };
+            apc.Controls.Add(titleAlways);
+
+            CheckBox autoText = new CheckBox();
+            autoText.Text = I18n.T("glassAutoText");
+            autoText.ForeColor = Theme.Text; autoText.BackColor = Color.Transparent;
+            autoText.AutoSize = true; autoText.Checked = AppData.GlassAutoText;
+            autoText.Location = new Point(Dpi.S(22), Dpi.S(54));
+            autoText.CheckedChanged += delegate { AppData.GlassAutoText = autoText.Checked; Save(); };
+            apc.Controls.Add(autoText);
+
+            CheckBox snap = new CheckBox();
+            snap.Text = I18n.T("glassSnap");
+            snap.ForeColor = Theme.Text; snap.BackColor = Color.Transparent;
+            snap.AutoSize = true; snap.Checked = AppData.GlassSnap;
+            snap.Location = new Point(Dpi.S(22), Dpi.S(88));
+            snap.CheckedChanged += delegate { AppData.GlassSnap = snap.Checked; Save(); };
+            apc.Controls.Add(snap);
+            if (apAdv) body.Controls.Add(apc);
+        }
+
+        // 背景选中态：目标为单格时读本格配置，否则读全局配置
+        bool SkinSelected(string key)
+        {
+            if (target != null)
+            {
+                if (key == "") return string.IsNullOrEmpty(target.Cfg.BgImage) && string.IsNullOrEmpty(target.Cfg.BgKey);
+                if (key == "custom") return !string.IsNullOrEmpty(target.Cfg.BgImage);
+                return target.Cfg.BgKey == key;
+            }
+            return key == "" ? AppData.Skin == "none"
+                 : key == "custom" ? AppData.Skin == "custom"
+                 : AppData.Skin == "image" && AppData.SkinKey == key;
+        }
+
+        void BuildSkinItem(Panel parent, int x, int y, string key, string label)
+        {
+            Panel p = new Panel();
+            p.Size = new Size(Dpi.S(80), Dpi.S(106));
+            p.Location = new Point(x, y);
+            p.Cursor = Cursors.Hand;
+            p.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                bool sel = SkinSelected(key);
+                Rectangle r = new Rectangle(0, 0, Dpi.S(80), Dpi.S(80));
+                if (key == "")
+                {
+                    using (SolidBrush br = new SolidBrush(Theme.RowBg)) g.FillRectangle(br, r);
+                }
+                else if (key == "custom")
+                {
+                    Bitmap img = Skin.CustomImage();
+                    if (img != null) g.DrawImage(img, r);
+                    else
+                    {
+                        using (SolidBrush br = new SolidBrush(Theme.FieldBg)) g.FillRectangle(br, r);
+                        g.DrawString("图", new Font("Microsoft YaHei", 12f), new SolidBrush(Theme.Hint), r, CenterFormat());
+                    }
+                }
+                else
+                {
+                    Bitmap img = Skin.BuiltinScenePreview(key);
+                    if (img != null)
+                    {
+                        float sc = Math.Max((float)r.Width / img.Width, (float)r.Height / img.Height);
+                        int w = (int)(img.Width * sc), h = (int)(img.Height * sc);
+                        g.DrawImage(img, r.X + (r.Width - w) / 2, r.Y + (r.Height - h) / 2, w, h);
+                    }
+                    else using (SolidBrush br = new SolidBrush(Theme.FieldBg)) g.FillRectangle(br, r);
+                }
+                using (Pen pn = new Pen(sel ? Theme.Accent : Theme.Border, sel ? 2 : 1))
+                    g.DrawRectangle(pn, r.X, r.Y, r.Width - 1, r.Height - 1);
+                using (Font f = new Font("Microsoft YaHei", 8.5f))
+                    g.DrawString(label, f, new SolidBrush(Theme.Text), new Rectangle(0, r.Bottom + Dpi.S(4), r.Width, Dpi.S(18)), CenterFormat());
+            };
+            string k = key;
+            p.Click += delegate
+            {
+                if (target != null)
+                {
+                    // 单格目标：背景只作用当前方格
+                    if (k == "") target.ClearGridBg();
+                    else if (k == "custom") target.PickGridBg();
+                    else target.ApplyGridBuiltin(k);
+                    RefreshItems(parent);
+                    return;
+                }
+                if (k == "") AppData.Skin = "none";
+                else if (k == "custom") AppData.Skin = "custom";
+                else { AppData.Skin = "image"; AppData.SkinKey = k; if (Skin.IsZodiac(k)) AppData.Animal = k; }
+                Save();
+                if (k == "custom") Switch("appearance"); else RefreshItems(parent);
+            };
+            parent.Controls.Add(p);
+        }
+
+        // ---------------- 格格传书（新版资料 / 可视化外观） ----------------
+        // IPv4 校验/规范化：必须四段、每段 0-255；allowEmpty=true 时空串返回空
+        static string NormIp(string text, bool allowEmpty)
+        {
+            string s = (text ?? "").Trim();
+            if (s.Length == 0) return allowEmpty ? "" : null;
+            string[] p = s.Split('.');
+            if (p.Length != 4) return null;
+            string[] np = new string[4];
+            for (int i = 0; i < 4; i++)
+            {
+                string seg = p[i].Trim();
+                int v;
+                if (seg.Length == 0 || seg.Length > 3 || !int.TryParse(seg, out v) || v < 0 || v > 255) return null;
+                np[i] = v.ToString();
+            }
+            return string.Join(".", np);
+        }
+
+        // 网段限制校验：192.168.1.* / 10.0.*.*，多个用分号或逗号分隔
+        static string NormSubnet(string text)
+        {
+            string s = (text ?? "").Trim();
+            if (s.Length == 0) return "";
+            string[] parts = s.Split(new char[] { ';', ',', '，', '；', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+            List<string> result = new List<string>();
+            foreach (string part in parts)
+            {
+                string[] p = part.Trim().Split('.');
+                if (p.Length != 4) return null;
+                string[] np = new string[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    string seg = p[i].Trim();
+                    if (seg == "*") { np[i] = "*"; continue; }
+                    int v;
+                    if (seg.Length == 0 || seg.Length > 3 || !int.TryParse(seg, out v) || v < 0 || v > 255) return null;
+                    np[i] = v.ToString();
+                }
+                result.Add(string.Join(".", np));
+            }
+            return string.Join(";", result.ToArray());
+        }
+
+        // ---------------- 格格极磁（借鉴开源功能思路、独立实现）----------------
+        void BuildDownload()
+        {
+            Title(I18n.T("pageDownload"), Dpi.S(22));
+            int y = Dpi.S(50);
+
+            Panel cOn = Card(y, Dpi.S(76));
+            CheckBox dmOn = new CheckBox();
+            dmOn.Text = I18n.T("dmEnable");
+            dmOn.ForeColor = Theme.Text;
+            dmOn.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            dmOn.AutoSize = true;
+            dmOn.Checked = AppData.DmEnabled;
+            dmOn.Location = new Point(Dpi.S(22), Dpi.S(22));
+            dmOn.CheckedChanged += delegate
+            {
+                AppData.DmEnabled = dmOn.Checked;
+                DmEngine.SetEnabled(dmOn.Checked);
+                if (!dmOn.Checked) DmForm.CloseAll();
+                Save();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshDmEntry();
+            };
+            cOn.Controls.Add(dmOn);
+            Button openDm = Ui.ModernButton(I18n.T("dmOpenPanelBtn"), false);
+            openDm.SetBounds(cOn.Width - Dpi.S(118), Dpi.S(20), Dpi.S(96), Dpi.S(32));
+            openDm.Click += delegate { DmForm.Open(); };
+            cOn.Controls.Add(openDm);
+            y += Dpi.S(76 + 24 + 8);
+
+            // 基础卡片：下载目录 + 默认并发（直显）
+            Panel cSet = Card(y, Dpi.S(150));
+            Action applyAll = null;   // 即时生效：所有控件改动后调用（下方赋值）
+            CardLabel(cSet, I18n.T("dmSaveDir"), 22, 16);
+            TextBox dir = DmTextBox(cSet, Dpi.S(22), Dpi.S(40), cSet.Width - Dpi.S(150), DmData.SaveDir);
+            dir.ReadOnly = true;
+            Button browse = Ui.ModernButton(I18n.T("changeBtn"), false);
+            browse.SetBounds(cSet.Width - Dpi.S(120), Dpi.S(38), Dpi.S(96), Dpi.S(32));
+            browse.Click += delegate
+            {
+                using (FolderBrowserDialog d = new FolderBrowserDialog())
+                {
+                    d.SelectedPath = dir.Text;
+                    if (d.ShowDialog(this) == DialogResult.OK) { dir.Text = d.SelectedPath; if (applyAll != null) applyAll(); }
+                }
+            };
+            cSet.Controls.Add(browse);
+            CardLabel(cSet, I18n.T("dmMaxTasks"), 22, 84);
+            ComboBox maxT = DmCombo(cSet, Dpi.S(22), Dpi.S(108), 1, 8, DmData.MaxTasks);
+            maxT.SelectedIndexChanged += delegate { applyAll(); };
+            y += Dpi.S(150 + 24 + 8);
+
+            // 高级：连接数 / 限速 / 定时 / UPnP / BT 端口（低频专业，收进「高级 ▸」）
+            bool dlAdv = AdvOn("download.adv");
+            int advTop = AdvSection(y, "download.adv",
+                AppData.Lang == "en" ? "Advanced" : "高级设置",
+                AppData.Lang == "en" ? "connections · speed limit · schedule · UPnP · BT port"
+                   : "连接数 · 限速 · 定时下载 · UPnP · BT 端口");
+            Panel cAdv = new Panel();
+            cAdv.BackColor = Theme.FieldBg;
+            cAdv.SetBounds(Dpi.S(24), advTop, body.Width - Dpi.S(48), Dpi.S(300));
+            cAdv.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Theme.Border, 1)) e.Graphics.DrawRectangle(p, 0, 0, cAdv.Width - 1, cAdv.Height - 1);
+            };
+            CardLabel(cAdv, I18n.T("dmConn"), 22, 16);
+            ComboBox conn = DmCombo(cAdv, Dpi.S(22), Dpi.S(40), 1, 16, DmData.Connections);
+            CardLabel(cAdv, I18n.T("dmLimit"), 190, 16);
+            TextBox limit = DmTextBox(cAdv, Dpi.S(190), Dpi.S(40), Dpi.S(120), DmData.LimitKBs.ToString());
+
+            CheckBox sched = new CheckBox();
+            sched.Text = I18n.T("dmScheduleChk");
+            sched.ForeColor = Theme.Text; sched.AutoSize = true;
+            sched.Font = new Font("Microsoft YaHei", 9.5f);
+            sched.Checked = DmData.ScheduleOn;
+            sched.Location = new Point(Dpi.S(22), Dpi.S(84));
+            cAdv.Controls.Add(sched);
+            TextBox st = DmTextBox(cAdv, Dpi.S(22), Dpi.S(116), Dpi.S(70), DmData.SchedStart);
+            Label dash = new Label(); dash.Text = "—"; dash.ForeColor = Theme.Hint;
+            dash.SetBounds(Dpi.S(96), Dpi.S(118), Dpi.S(24), Dpi.S(24)); cAdv.Controls.Add(dash);
+            TextBox enBox = DmTextBox(cAdv, Dpi.S(116), Dpi.S(116), Dpi.S(70), DmData.SchedEnd);
+            Label tmHint = new Label(); tmHint.Text = I18n.T("dmTimeHint");
+            tmHint.ForeColor = Theme.Hint; tmHint.Font = new Font("Microsoft YaHei", 8.5f);
+            tmHint.SetBounds(Dpi.S(196), Dpi.S(120), Dpi.S(180), Dpi.S(20)); cAdv.Controls.Add(tmHint);
+
+            CheckBox upnp = new CheckBox();
+            upnp.Text = I18n.T("dmUpnpChk");
+            upnp.ForeColor = Theme.Text; upnp.AutoSize = true;
+            upnp.Font = new Font("Microsoft YaHei", 9.5f);
+            upnp.Checked = DmData.UpnpOn;
+            upnp.Location = new Point(Dpi.S(22), Dpi.S(152));
+            cAdv.Controls.Add(upnp);
+            CardLabel(cAdv, I18n.T("dmBtPort"), 22, 188);
+            TextBox btPort = DmTextBox(cAdv, Dpi.S(22), Dpi.S(212), Dpi.S(120), DmData.BtPort.ToString());
+            if (dlAdv) body.Controls.Add(cAdv);
+
+            // 去掉「应用设置」按钮，改为任一控件改动即时保存生效
+            applyAll = delegate
+            {
+                int c = conn.SelectedIndex + 1; if (c < 1) c = DmData.Connections;
+                int mt = maxT.SelectedIndex + 1; if (mt < 1) mt = DmData.MaxTasks;
+                int lb; if (!int.TryParse(limit.Text.Trim(), out lb) || lb < 0) lb = 0;
+                DmData.SaveDir = dir.Text.Trim();
+                DmData.Connections = c;
+                DmData.MaxTasks = mt;
+                DmData.LimitKBs = Math.Min(102400, lb);
+                DmData.ScheduleOn = sched.Checked;
+                DmData.SchedStart = st.Text.Trim();
+                DmData.SchedEnd = enBox.Text.Trim();
+                int bp; if (!int.TryParse(btPort.Text.Trim(), out bp) || bp < 1024 || bp > 65535) bp = DmData.BtPort;
+                bool portChanged = bp != DmData.BtPort || upnp.Checked != DmData.UpnpOn;
+                DmData.BtPort = bp;
+                DmData.UpnpOn = upnp.Checked;
+                if (portChanged) DmEngine.ReleaseUpnp();
+                DmData.EnsureDirs();
+                DmData.Save();
+            };
+            conn.SelectedIndexChanged += delegate { applyAll(); };
+            limit.Leave += delegate { applyAll(); };
+            sched.CheckedChanged += delegate { applyAll(); };
+            st.Leave += delegate { applyAll(); };
+            enBox.Leave += delegate { applyAll(); };
+            upnp.CheckedChanged += delegate { applyAll(); };
+            btPort.Leave += delegate { applyAll(); };
+            y = advTop + (dlAdv ? Dpi.S(300) : 0) + Dpi.S(8);
+
+            // 卡片：浏览器扩展接管（应用侧同意开关 + 配对码 + 安装入口；扩展侧另有独立同意）
+            Panel cExt = Card(y, Dpi.S(156));
+            CheckBox extOn = new CheckBox();
+            extOn.Text = I18n.T("dmExtOn");
+            extOn.ForeColor = Theme.Text;
+            extOn.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+            extOn.AutoSize = false;
+            extOn.Checked = DmData.BrowserOn;
+            extOn.SetBounds(Dpi.S(22), Dpi.S(10), cExt.Width - Dpi.S(44), Dpi.S(38));
+            extOn.CheckedChanged += delegate
+            {
+                DmData.BrowserOn = extOn.Checked;
+                DmData.Save();
+                DmBrowserBridge.Restart();
+            };
+            cExt.Controls.Add(extOn);
+
+            Label extHint = new Label();
+            extHint.Text = I18n.T("dmExtHint");
+            extHint.ForeColor = Theme.Hint;
+            extHint.Font = new Font("Microsoft YaHei", 8.5f);
+            extHint.SetBounds(Dpi.S(22), Dpi.S(44), cExt.Width - Dpi.S(44), Dpi.S(30));
+            cExt.Controls.Add(extHint);
+
+            Label extCode = new Label();
+            extCode.Text = I18n.T("dmExtCode") + DmData.BrowserKey;
+            extCode.ForeColor = Theme.Text;
+            extCode.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            extCode.SetBounds(Dpi.S(22), Dpi.S(86), Dpi.S(200), Dpi.S(24));
+            cExt.Controls.Add(extCode);
+
+            Button extCopy = Ui.ModernButton(I18n.T("dmExtCopy"), false);
+            int extCopyW = Math.Max(Dpi.S(100), TextRenderer.MeasureText(I18n.T("dmExtCopy"), extCopy.Font, new Size(0, 0), TextFormatFlags.NoPadding).Width + Dpi.S(34));
+            extCopy.SetBounds(cExt.Width - Dpi.S(232) - extCopyW, Dpi.S(82), extCopyW, Dpi.S(30));
+            extCopy.Click += delegate
+            {
+                try { Clipboard.SetText(DmData.BrowserKey); } catch { }
+                MsgBox.Show(this, I18n.T("dmExtCopied"), I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
+            cExt.Controls.Add(extCopy);
+
+            Button extFolder = Ui.ModernButton(I18n.T("dmExtFolder"), false);
+            int extFolderW = Math.Max(Dpi.S(132), TextRenderer.MeasureText(I18n.T("dmExtFolder"), extFolder.Font, new Size(0, 0), TextFormatFlags.NoPadding).Width + Dpi.S(34));
+            extFolder.SetBounds(cExt.Width - Dpi.S(22) - extFolderW, Dpi.S(82), extFolderW, Dpi.S(30));
+            extFolder.Click += delegate
+            {
+                string extDirPath = ExtensionDir();
+                try
+                {
+                    if (!Directory.Exists(extDirPath))
+                    {
+                        MsgBox.Show(this, I18n.F("dmExtMissing", extDirPath), I18n.T("dmExtGuide"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    Process.Start("explorer.exe", "\"" + extDirPath + "\"");
+                }
+                catch { }
+            };
+            cExt.Controls.Add(extFolder);
+
+            Button extGuide = Ui.ModernButton(I18n.T("dmExtGuide"), false);
+            int extGuideW = Math.Max(Dpi.S(120), TextRenderer.MeasureText(I18n.T("dmExtGuide"), extGuide.Font, new Size(0, 0), TextFormatFlags.NoPadding).Width + Dpi.S(34));
+            extGuide.SetBounds(Dpi.S(22), Dpi.S(116), extGuideW, Dpi.S(30));
+            extGuide.Click += delegate
+            {
+                MsgBox.Show(this, I18n.F("dmExtGuideText", ExtensionDir()), I18n.T("dmExtGuide"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
+            cExt.Controls.Add(extGuide);
+            y += Dpi.S(156 + 24 + 8);
+        }
+
+        static string ExtensionDir()
+        {
+            string d = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "browser-extension\\gege-magnet");
+            if (Directory.Exists(d)) return d;
+            string alt = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GeGeWu"), "browser-extension\\gege-magnet");
+            if (Directory.Exists(alt)) return alt;
+            return d;
+        }
+
+        TextBox DmTextBox(Panel parent, int x, int y, int w, string v)
+        {
+            TextBox t = new TextBox();
+            t.Text = v; t.BorderStyle = BorderStyle.FixedSingle;
+            t.BackColor = Theme.FieldBg; t.ForeColor = Theme.Text;
+            t.Font = new Font("Microsoft YaHei", 9f);
+            t.SetBounds(x, y, w, Dpi.S(28));
+            parent.Controls.Add(t);
+            return t;
+        }
+
+        ComboBox DmCombo(Panel parent, int x, int y, int lo, int hi, int value)
+        {
+            ComboBox c = new ComboBox();
+            c.DropDownStyle = ComboBoxStyle.DropDownList;
+            c.FlatStyle = FlatStyle.Flat;
+            c.BackColor = Theme.FieldBg; c.ForeColor = Theme.Text;
+            c.Font = new Font("Microsoft YaHei", 9f);
+            c.SetBounds(0, 0, Dpi.S(110), Dpi.S(28));
+            for (int i = lo; i <= hi; i++) c.Items.Add(i.ToString());
+            c.SelectedIndex = Math.Max(0, Math.Min(hi - lo, value - lo));
+
+            // Flat 下拉框本身没有边框，外面套一层 1px 描边容器，观感与 FixedSingle 输入框一致
+            int ch = c.Height;
+            Panel wrap = new Panel();
+            wrap.BackColor = Theme.Light ? Color.FromArgb(172, 178, 188) : Color.FromArgb(88, 94, 108);
+            wrap.SetBounds(x, y, Dpi.S(110), ch + 2);
+            c.SetBounds(1, 1, wrap.Width - 2, ch);
+            wrap.Controls.Add(c);
+            parent.Controls.Add(wrap);
+            return c;
+        }
+
+        void BuildBox()
+        {
+            Title(I18n.T("pageBox"), Dpi.S(22));
+            int y = Dpi.S(50);
+
+            Panel c = Card(y, Dpi.S(196));
+            y += Dpi.S(196 + 24 + 8);
+
+            Label intro = new Label();
+            intro.Text = I18n.T("boxIntro");
+            intro.ForeColor = Theme.Hint;
+            intro.Font = new Font("Microsoft YaHei", 9f);
+            intro.SetBounds(Dpi.S(22), Dpi.S(18), Dpi.S(660), Dpi.S(36));
+            c.Controls.Add(intro);
+
+            CheckBox on = new CheckBox();
+            on.Text = I18n.T("boxEnable");
+            on.ForeColor = Theme.Text;
+            on.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            on.AutoSize = true;
+            on.Checked = AppData.BoxEnabled;
+            on.Location = new Point(Dpi.S(22), Dpi.S(64));
+            c.Controls.Add(on);
+
+            Label hint = new Label();
+            hint.Text = I18n.T("boxEnableHint");
+            hint.ForeColor = Theme.Hint;
+            hint.Font = new Font("Microsoft YaHei", 8f);
+            hint.SetBounds(Dpi.S(22), Dpi.S(94), Dpi.S(660), Dpi.S(34));
+            c.Controls.Add(hint);
+
+            Button open = Ui.ModernButton(I18n.T("boxOpenSite"), true);
+            open.SetBounds(Dpi.S(22), Dpi.S(138), Dpi.S(112), Dpi.S(32));
+            open.Click += delegate
+            {
+                if (!AppData.BoxEnabled) return;
+                if (TrayApp.Current != null) TrayApp.Current.OpenBox();
+            };
+            c.Controls.Add(open);
+
+            Label dataHint = new Label();
+            dataHint.Text = I18n.T("boxDataHint");
+            dataHint.ForeColor = Theme.Hint;
+            dataHint.Font = new Font("Microsoft YaHei", 7.5f);
+            dataHint.SetBounds(Dpi.S(148), Dpi.S(146), Dpi.S(520), Dpi.S(20));
+            c.Controls.Add(dataHint);
+
+            on.CheckedChanged += delegate
+            {
+                AppData.BoxEnabled = on.Checked;
+                Save();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshBoxEntry();
+            };
+        }
+
+        void BuildChuanshu()
+        {
+            Title(I18n.T("pageChuanshu"), Dpi.S(22));
+            int y = Dpi.S(50);
+
+            // 卡片 1：总开关
+            Panel cOn = Card(y, Dpi.S(64));
+            y += Dpi.S(64 + 24 + 8);
+            CheckBox csOn = new CheckBox();
+            csOn.Text = I18n.T("csEnable");
+            csOn.ForeColor = Theme.Text;
+            csOn.AutoSize = true;
+            csOn.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            csOn.Checked = AppData.CsEnabled;
+            csOn.Location = new Point(Dpi.S(22), Dpi.S(22));
+            csOn.CheckedChanged += delegate
+            {
+                AppData.CsEnabled = csOn.Checked;
+                ChuanShu.SetEnabled(csOn.Checked);
+                Save();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshCsEntry();
+            };
+            cOn.Controls.Add(csOn);
+
+            // 卡片 2：个人资料
+            Panel cMe = Card(y, Dpi.S(524));
+            y += Dpi.S(524 + 24 + 8);
+            CsLabel(cMe, I18n.T("csNickname"), 22);
+            TextBox nick = CsBox(cMe, AppData.CsNick, 18);
+            CsUi.HookNickBox(nick);
+            Label nickLimit = new Label();
+            nickLimit.Text = I18n.T("csNickLimit");
+            nickLimit.ForeColor = Theme.Hint; nickLimit.AutoSize = true;
+            nickLimit.Font = new Font("Microsoft YaHei", 8f);
+            nickLimit.Location = new Point(Dpi.S(22), Dpi.S(44));
+            cMe.Controls.Add(nickLimit);
+            nick.Leave += delegate
+            {
+                AppData.CsNick = CsUi.ClipNick(nick.Text.Trim());
+                nick.Text = AppData.CsNick;
+                Save(); ChuanShu.RefreshProfile();
+            };
+
+            CsLabel(cMe, I18n.T("csStatus"), 70);
+            StatusPicker status = new StatusPicker();
+            status.Selected = AppData.CsStatus;
+            status.SetBounds(Dpi.S(150), Dpi.S(56), Dpi.S(300), Dpi.S(54));
+            status.SelectedChanged += delegate
+            {
+                AppData.CsAutoAway = false;
+                ChuanShu.SetStatus(status.Selected);   // 内部会 Save + 重播 + 刷新，手动设置优先
+            };
+            cMe.Controls.Add(status);
+
+            CsLabel(cMe, I18n.T("csSign"), 126);
+            TextBox sign = new TextBox();
+            sign.Multiline = true;
+            sign.ScrollBars = ScrollBars.Vertical;
+            sign.MaxLength = 150;
+            sign.Text = AppData.CsSign == null ? "" : AppData.CsSign;
+            sign.BackColor = Theme.FieldBg; sign.ForeColor = Theme.Text;
+            sign.BorderStyle = BorderStyle.FixedSingle;
+            sign.Font = new Font("Microsoft YaHei", 9f);
+            sign.SetBounds(Dpi.S(150), Dpi.S(112), Dpi.S(300), Dpi.S(64));
+            cMe.Controls.Add(sign);
+            Label signHint = new Label();
+            signHint.ForeColor = Theme.Hint; signHint.AutoSize = true;
+            signHint.Font = new Font("Microsoft YaHei", 8f);
+            signHint.Location = new Point(Dpi.S(150), Dpi.S(178));
+            signHint.Text = I18n.F("csSignHint", sign.TextLength);
+            cMe.Controls.Add(signHint);
+            sign.TextChanged += delegate { signHint.Text = I18n.F("csSignHint", sign.TextLength); };
+            sign.Leave += delegate
+            {
+                AppData.CsSign = sign.Text.Trim();
+                Save(); ChuanShu.RefreshProfile();
+            };
+
+            CsLabel(cMe, I18n.T("csBindIp"), 208);
+            TextBox ip = CsBox(cMe, AppData.CsIP, 204);
+            ip.Leave += delegate
+            {
+                string v = NormIp(ip.Text, true);
+                if (v == null)
+                {
+                    MsgBox.Show(this, I18n.T("csIpBad"), I18n.T("pageChuanshu"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    ip.Text = AppData.CsIP;
+                    return;
+                }
+                ip.Text = v;
+                AppData.CsIP = v;
+                Save();
+            };
+
+            CsLabel(cMe, I18n.T("csAvatar"), 250);
+            PictureBox av = new PictureBox();
+            av.SizeMode = PictureBoxSizeMode.Zoom;
+            av.SetBounds(Dpi.S(150), Dpi.S(248), Dpi.S(88), Dpi.S(88));
+            av.BackColor = Color.Transparent;
+            cMe.Controls.Add(av);
+            Action refreshAvatar = delegate
+            {
+                if (av.Image != null) { Image old = av.Image; av.Image = null; old.Dispose(); }
+                av.Image = CsUi.AvatarByKey(CsNet.DisplayName(), AppData.CsAvatar, AppData.CsAvatarKey, Dpi.S(88));
+            };
+            refreshSelfAvatar = refreshAvatar;
+            Button bAv = CsAction(cMe, I18n.T("csChangeAvatar"), 252, 252);
+            bAv.Click += delegate
+            {
+                using (AvatarPickerForm p = new AvatarPickerForm())
+                {
+                    if (p.ShowDialog(this) != DialogResult.OK) return;
+                    refreshAvatar(); ChuanShu.RefreshProfile();
+                }
+            };
+            Button bReset = CsAction(cMe, I18n.T("csResetDefault"), 252, 288);
+            bReset.Click += delegate
+            {
+                AppData.CsAvatar = ""; AppData.CsAvatarKey = "default";
+                Save();
+                try { CsService.Reannounce(); } catch { }
+                refreshAvatar(); ChuanShu.RefreshProfile();
+            };
+            Label avHint = new Label();
+            avHint.ForeColor = Theme.Hint; avHint.AutoSize = true;
+            avHint.Font = new Font("Microsoft YaHei", 8f);
+            avHint.Location = new Point(Dpi.S(252), Dpi.S(322));
+            avHint.Text = I18n.T("csAvatarHint");
+            cMe.Controls.Add(avHint);
+            refreshAvatar();
+
+            // 个人形象：图片直选，与「我的资料」保持一致
+            Label figLab = new Label();
+            figLab.Text = I18n.T("csFigure");
+            figLab.ForeColor = Theme.Text;
+            figLab.AutoSize = true;
+            figLab.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+            figLab.Location = new Point(Dpi.S(24), Dpi.S(368));
+            cMe.Controls.Add(figLab);
+
+            setMale = new FigureTile();
+            setMale.Caption = I18n.T("csFigureMale");
+            setMale.SetBounds(Dpi.S(24), Dpi.S(392), Dpi.S(108), Dpi.S(96));
+            setMale.Picked += delegate { CsUi.SetSelfFigure(false); RefreshFigure(); };
+            cMe.Controls.Add(setMale);
+
+            setFemale = new FigureTile();
+            setFemale.Female = true;
+            setFemale.Caption = I18n.T("csFigureFemale");
+            setFemale.SetBounds(Dpi.S(142), Dpi.S(392), Dpi.S(108), Dpi.S(96));
+            setFemale.Picked += delegate { CsUi.SetSelfFigure(true); RefreshFigure(); };
+            cMe.Controls.Add(setFemale);
+
+            setCustom = new FigureTile();
+            setCustom.IsCustom = true;
+            setCustom.Caption = I18n.T("csFigureCustom");
+            setCustom.SetBounds(Dpi.S(260), Dpi.S(392), Dpi.S(108), Dpi.S(96));
+            setCustom.Picked += delegate { CsUi.PickCustomFigure(this); RefreshFigure(); };
+            cMe.Controls.Add(setCustom);
+            RefreshFigure();
+
+            // 卡片 3：收发
+            Panel cFile = Card(y, Dpi.S(150));
+            y += Dpi.S(150 + 24 + 8);
+            // C：接收文件三态（免确认 / 需确认 / 拒收）
+            CardLabel(cFile, I18n.T("csFilePolicyTitle"), 22, 18);
+            string fp = AppData.CsFilePolicy;
+            if (string.IsNullOrEmpty(fp)) fp = AppData.CsAutoReceive ? "auto" : "confirm";
+            string[] fpN = { I18n.T("csFileAuto"), I18n.T("csFileConfirm"), I18n.T("csFileRefuse") };
+            string[] fpV = { "auto", "confirm", "refuse" };
+            for (int fi = 0; fi < 3; fi++)
+            {
+                string val = fpV[fi];
+                Button fb = SegButton(cFile, fpN[fi], fp == val, 22 + fi * 104, 44, 96);
+                fb.Click += delegate { AppData.CsFilePolicy = val; Save(); Switch("chuanshu"); };
+            }
+            CsLabel(cFile, I18n.T("csSaveDir"), 96);
+            TextBox dir = CsBox(cFile, string.IsNullOrEmpty(AppData.CsSavePath) ? CsNet.SaveDir() : AppData.CsSavePath, 92);
+            dir.ReadOnly = true; dir.BackColor = Theme.FieldBg;   // 只读展示，避免手输错路径
+            Button bDir = CsBrowse(cFile, I18n.T("changeBtn"), 470, 88);
+            bDir.Click += delegate
+            {
+                FolderBrowserDialog f = new FolderBrowserDialog();
+                if (dir.Text.Trim().Length > 0) f.SelectedPath = dir.Text.Trim();
+                if (f.ShowDialog(this) == DialogResult.OK) { dir.Text = f.SelectedPath; AppData.CsSavePath = f.SelectedPath; Save(); }
+            };
+
+            // 卡片 4：功能
+            Panel cFunc = Card(y, Dpi.S(250));
+            y += Dpi.S(250 + 24 + 8);
+            CheckBox notify = CsCheck(cFunc, I18n.T("csNotify"), AppData.CsNotify, 18);
+            CheckBox sound = CsCheck(cFunc, I18n.T("csSoundChk"), AppData.CsSound, 48);
+            ComboBox snd = new ComboBox();
+            snd.DropDownStyle = ComboBoxStyle.DropDownList;
+            foreach (string k in CsSound.Keys) snd.Items.Add(CsSound.Name(k));
+            int si = Array.IndexOf(CsSound.Keys, AppData.CsSoundKey);
+            snd.SelectedIndex = si >= 0 ? si : 0;
+            // 提示音下拉框从复选框实际右边界起排：英文 "Message sound" 比中文宽，固定 150 会压到复选框
+            int sndX = Math.Max(Dpi.S(150), sound.Right + Dpi.S(10));
+            snd.SetBounds(sndX, Dpi.S(44), Dpi.S(130), Dpi.S(26));
+            cFunc.Controls.Add(snd);
+            Button listen = CsBrowse(cFunc, I18n.T("csPreview"), 290, 42);
+            listen.Left = snd.Right + Dpi.S(10);
+            Label sndHint = new Label();
+            sndHint.ForeColor = Theme.Hint; sndHint.AutoSize = true;
+            sndHint.Font = new Font("Microsoft YaHei", 8f);
+            sndHint.Location = new Point(sndX, Dpi.S(70));
+            sndHint.Text = I18n.T("csSoundHint");
+            cFunc.Controls.Add(sndHint);
+            // 窗口抖动动效改为默认开启，不再暴露开关（CsShakeFx 仍保留配置项）
+            CheckBox autoInv = CsCheck(cFunc, I18n.T("csGroupInvite"), AppData.CsGroupAutoInvite, 94);
+            CheckBox readReceipt = CsCheck(cFunc, I18n.T("csReadReceipt"), AppData.CsReadReceipt, 122);
+            notify.CheckedChanged += delegate { AppData.CsNotify = notify.Checked; Save(); };
+            readReceipt.CheckedChanged += delegate { AppData.CsReadReceipt = readReceipt.Checked; Save(); };
+            sound.CheckedChanged += delegate { AppData.CsSound = sound.Checked; Save(); };
+            snd.SelectedIndexChanged += delegate
+            {
+                if (snd.SelectedIndex < 0) return;
+                AppData.CsSoundKey = CsSound.Keys[snd.SelectedIndex];
+                Save();
+            };
+            listen.Click += delegate { CsSound.Preview(AppData.CsSoundKey); };
+            autoInv.CheckedChanged += delegate { AppData.CsGroupAutoInvite = autoInv.Checked; Save(); };
+
+            // A：新消息到达方式（自动弹出 / 任务栏闪烁 / 仅计未读）
+            CardLabel(cFunc, I18n.T("csArriveTitle"), 22, 150);
+            string[] amN = { I18n.T("csArrivePopup"), I18n.T("csArriveFlash"), I18n.T("csArriveSilent") };
+            string[] amV = { "popup", "flash", "silent" };
+            for (int ai = 0; ai < 3; ai++)
+            {
+                string val = amV[ai];
+                Button ab = SegButton(cFunc, amN[ai], (AppData.CsArriveMode ?? "flash") == val, 150 + ai * 104, 146, 96);
+                ab.Click += delegate { AppData.CsArriveMode = val; Save(); Switch("chuanshu"); };
+            }
+            // B：群消息提示音策略（仅@我 / 每条都响 / 不响）
+            CardLabel(cFunc, I18n.T("csGroupSoundTitle"), 22, 196);
+            string[] gsN = { I18n.T("csGsMention"), I18n.T("csGsAll"), I18n.T("csGsOff") };
+            string[] gsV = { "mention", "all", "off" };
+            for (int gi = 0; gi < 3; gi++)
+            {
+                string val = gsV[gi];
+                Button gb = SegButton(cFunc, gsN[gi], (AppData.CsGroupSound ?? "mention") == val, 150 + gi * 104, 192, 96);
+                gb.Click += delegate { AppData.CsGroupSound = val; Save(); Switch("chuanshu"); };
+            }
+
+            // 卡片 6：显示（皮肤 / 表情包）
+            Panel cDisp = Card(y, Dpi.S(352));
+            y += Dpi.S(352 + 24 + 8);
+            CsLabel(cDisp, I18n.T("csChatSkin"), 24);
+            SkinPicker skin = new SkinPicker();
+            skin.Selected = ChatSkin.Get(AppData.CsSkin).Key;
+            skin.SetBounds(Dpi.S(150), Dpi.S(8), Dpi.S(300), Dpi.S(204));
+            skin.SelectedChanged += delegate
+            {
+                AppData.CsSkin = skin.Selected;
+                Save(); ChuanShu.ApplySkin();
+            };
+            cDisp.Controls.Add(skin);
+            CsLabel(cDisp, I18n.T("csEmotePack"), 254);
+            EmotePackPicker pack = new EmotePackPicker();
+            pack.Selected = CsEmoji.Get(AppData.CsEmotePack).Key;
+            pack.SetBounds(Dpi.S(150), Dpi.S(240), Dpi.S(300), Dpi.S(86));
+            pack.SelectedChanged += delegate
+            {
+                AppData.CsEmotePack = pack.Selected;
+                Save();
+            };
+            cDisp.Controls.Add(pack);
+            Label dispHint = new Label();
+            dispHint.ForeColor = Theme.Hint; dispHint.AutoSize = false;
+            dispHint.Font = new Font("Microsoft YaHei", 8f);
+            // 固定宽度并允许折行：英文文案比中文长很多，AutoSize 会顶出卡片右边界
+            dispHint.SetBounds(Dpi.S(22), Dpi.S(326), Math.Max(Dpi.S(200), cDisp.Width - Dpi.S(44)), Dpi.S(40));
+            dispHint.Text = I18n.T("csDisplayHint");
+            cDisp.Controls.Add(dispHint);
+
+            // 卡片 9：我的群聊
+            Panel cGroup = Card(y, Dpi.S(150));
+            y += Dpi.S(150 + 24 + 8);
+            CsLabel(cGroup, I18n.T("csMyGroups"), 18);
+            ListBox lbG = new ListBox();
+            lbG.SetBounds(Dpi.S(22), Dpi.S(48), Dpi.S(330), Dpi.S(90));
+            lbG.BackColor = Theme.FieldBg; lbG.ForeColor = Theme.Text;
+            foreach (KeyValuePair<string, CsGroup> g in CsStore.Groups)
+                lbG.Items.Add(g.Value.Name + "  (" + g.Key + ")");
+            cGroup.Controls.Add(lbG);
+            Button bLeave = CsAction(cGroup, I18n.T("csLeaveGroup"), 370, 48);
+            Button bDismiss = CsAction(cGroup, I18n.T("csDismissGroup"), 370, 82);
+            bLeave.Click += delegate
+            {
+                if (lbG.SelectedIndex < 0) return;
+                string gid = lbG.SelectedItem.ToString().Split(' ')[1].Trim('(', ')');
+                CsService.LeaveGroup(gid);
+                Switch("chuanshu");
+            };
+            bDismiss.Click += delegate
+            {
+                if (lbG.SelectedIndex < 0) return;
+                string gid = lbG.SelectedItem.ToString().Split(' ')[1].Trim('(', ')');
+                CsService.DismissGroup(gid);
+                Switch("chuanshu");
+            };
+
+            // 卡片 10：屏蔽名单
+            Panel cBlock = Card(y, Dpi.S(150));
+            CsLabel(cBlock, I18n.T("csBlocked"), 18);
+            ListBox lbB = new ListBox();
+            lbB.SetBounds(Dpi.S(22), Dpi.S(48), Dpi.S(330), Dpi.S(90));
+            lbB.BackColor = Theme.FieldBg; lbB.ForeColor = Theme.Text;
+            if (CsStore.Blocked.Count == 0)
+            {
+                lbB.Items.Add(I18n.T("csBlockedEmpty"));
+                lbB.Enabled = false;
+            }
+            else foreach (string uid in CsStore.Blocked)
+            {
+                string nm = uid;
+                CsPeer p;
+                lock (CsStore.Peers) if (CsStore.Peers.TryGetValue(uid, out p)) nm = p.Name;
+                lbB.Items.Add(nm + "  " + uid);
+            }
+            cBlock.Controls.Add(lbB);
+            Button bUnblock = CsAction(cBlock, I18n.T("csUnblock"), 370, 48);
+            bUnblock.Click += delegate
+            {
+                if (lbB.SelectedIndex < 0 || lbB.SelectedItem == null) return;
+                string[] parts = lbB.SelectedItem.ToString().Split(' ');
+                string uid = parts[parts.Length - 1];
+                CsStore.Blocked.Remove(uid);
+                CsStore.SaveBlocked();
+                Switch("chuanshu");
+            };
+
+            // 高级：端口 / 本地 IP / IPMsg 兼容 / 网段限制（低频专业，收进「高级 ▸」）
+            bool csAdv = AdvOn("chuanshu.adv");
+            int csAdvTop = AdvSection(y, "chuanshu.adv",
+                AppData.Lang == "en" ? "Advanced" : "高级设置",
+                AppData.Lang == "en" ? "ports · IPMsg compat · subnet · auto-refresh · archiving · hotkey"
+                                     : "端口 · IPMsg 兼容 · 网段 · 自动刷新 · 归档 · 热键");
+            Panel cAdv = new Panel();
+            cAdv.BackColor = Theme.FieldBg;
+            cAdv.SetBounds(Dpi.S(24), csAdvTop, body.Width - Dpi.S(48), Dpi.S(470));
+            cAdv.Paint += delegate(object s2, PaintEventArgs e2)
+            {
+                using (Pen p = new Pen(Theme.Border, 1)) e2.Graphics.DrawRectangle(p, 0, 0, cAdv.Width - 1, cAdv.Height - 1);
+            };
+            CsLabel(cAdv, I18n.T("csTcpPort"), 22);
+            TextBox tcp = CsBox(cAdv, AppData.CsTcpPort > 0 ? AppData.CsTcpPort.ToString() : "2425", 18);
+            tcp.Leave += delegate { int pv; AppData.CsTcpPort = (int.TryParse(tcp.Text.Trim(), out pv) && pv >= 1 && pv <= 65535) ? pv : 0; Save(); };
+            CsLabel(cAdv, I18n.T("csUdpPort"), 58);
+            TextBox udp = CsBox(cAdv, AppData.CsUdpPort > 0 ? AppData.CsUdpPort.ToString() : "2426", 54);
+            udp.Leave += delegate { int pv; AppData.CsUdpPort = (int.TryParse(udp.Text.Trim(), out pv) && pv >= 1 && pv <= 65535) ? pv : 0; Save(); };
+            CsLabel(cAdv, I18n.T("csLocalIp"), 94);
+            TextBox lip = CsBox(cAdv, ChuanShu.CsNetLocalIp(), 90);
+            lip.ReadOnly = true; lip.BackColor = Theme.BarBg;
+            Label netHint = new Label();
+            netHint.ForeColor = Theme.Hint; netHint.AutoSize = true;
+            netHint.Location = new Point(Dpi.S(22), Dpi.S(120));
+            netHint.Text = I18n.T("csLanHint");
+            cAdv.Controls.Add(netHint);
+            CheckBox compat = CsCheck(cAdv, I18n.T("csCompat"), AppData.CsCompatEnabled, 148);
+            compat.CheckedChanged += delegate
+            {
+                AppData.CsCompatEnabled = compat.Checked; Save();
+                MsgBox.Show(this, I18n.T("csCompatRestart"), I18n.T("pageChuanshu"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
+            Button bCompat = CsAction(cAdv, I18n.T("csCompatAdvanced"), 22, 176);
+            int compatW = Math.Max(Dpi.S(150), TextRenderer.MeasureText(I18n.T("csCompatAdvanced"), bCompat.Font, new Size(0, 0), TextFormatFlags.NoPadding).Width + Dpi.S(24));
+            bCompat.SetBounds(Dpi.S(22), Dpi.S(176), compatW, Dpi.S(28));
+            bCompat.Click += delegate { using (CsCompatForm f = new CsCompatForm()) f.ShowDialog(this); };
+            Label compatHint = new Label();
+            compatHint.ForeColor = Theme.Hint; compatHint.AutoSize = false;
+            int hintX = Dpi.S(22) + compatW + Dpi.S(12);
+            compatHint.SetBounds(hintX, Dpi.S(170), Math.Max(Dpi.S(80), cAdv.Width - hintX - Dpi.S(22)), Dpi.S(36));
+            compatHint.TextAlign = ContentAlignment.MiddleLeft;
+            compatHint.Text = I18n.T("csCompatHint");
+            cAdv.Controls.Add(compatHint);
+            CsLabel(cAdv, I18n.T("csSubnet"), 210);
+            TextBox sub = CsBox(cAdv, AppData.CsSubnet, 206);
+            sub.Leave += delegate
+            {
+                string v = NormSubnet(sub.Text);
+                if (v == null)
+                {
+                    MsgBox.Show(this, I18n.T("csSubnetBad"), I18n.T("pageChuanshu"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    sub.Text = AppData.CsSubnet;
+                    return;
+                }
+                sub.Text = v;
+                AppData.CsSubnet = v;
+                Save();
+            };
+            // D：定时自动重扫在线好友 + 间隔
+            CheckBox arf = CsCheck(cAdv, I18n.T("csAutoRefresh"), AppData.CsAutoRefresh, 248);
+            arf.CheckedChanged += delegate { AppData.CsAutoRefresh = arf.Checked; Save(); };
+            CardLabel(cAdv, I18n.T("csRefreshEvery"), 300, 250);
+            ComboBox rmin = new ComboBox();
+            rmin.DropDownStyle = ComboBoxStyle.DropDownList;
+            rmin.FlatStyle = FlatStyle.Flat;
+            rmin.BackColor = Theme.FieldBg; rmin.ForeColor = Theme.Text;
+            string[] rmOpts = { "1", "2", "5", "10", "15", "30" };
+            foreach (string o in rmOpts) rmin.Items.Add(o + (AppData.Lang == "en" ? " min" : " 分钟"));
+            int rmi = Array.IndexOf(rmOpts, AppData.CsRefreshMin.ToString());
+            rmin.SelectedIndex = rmi < 0 ? 2 : rmi;
+            rmin.SetBounds(380, Dpi.S(246), Dpi.S(110), Dpi.S(26));
+            rmin.SelectedIndexChanged += delegate
+            {
+                if (rmin.SelectedIndex < 0) return;
+                int mv; if (int.TryParse(rmOpts[rmin.SelectedIndex], out mv)) { AppData.CsRefreshMin = mv; Save(); }
+            };
+            cAdv.Controls.Add(rmin);
+            // 归档模式（none / sender / date / both）——「文件按发送者子目录」在此
+            CardLabel(cAdv, I18n.T("csArchiveTitle"), 22, 288);
+            string[] arN = { I18n.T("csArchNone"), I18n.T("csArchSender"), I18n.T("csArchDate"), I18n.T("csArchBoth") };
+            string[] arV = { "none", "sender", "date", "both" };
+            for (int ri = 0; ri < 4; ri++)
+            {
+                string val = arV[ri];
+                Button rb = SegButton(cAdv, arN[ri], (AppData.CsArchive ?? "none") == val, 22 + ri * 104, 314, 96);
+                rb.Click += delegate { AppData.CsArchive = val; Save(); Switch("chuanshu"); };
+            }
+            // E：主窗显隐全局热键
+            CardLabel(cAdv, I18n.T("csHotkeyToggleTitle"), 22, 360);
+            TextBox hk = CsBox(cAdv, string.IsNullOrEmpty(AppData.CsHotkeyToggle) ? "Ctrl+Alt+I" : AppData.CsHotkeyToggle, 386);
+            hk.Leave += delegate
+            {
+                string v = hk.Text.Trim();
+                if (v.Length == 0) { hk.Text = AppData.CsHotkeyToggle; return; }
+                AppData.CsHotkeyToggle = v; Save();
+                MsgBox.Show(this, I18n.T("csCompatRestart"), I18n.T("pageChuanshu"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
+            Label hkHint = new Label();
+            hkHint.ForeColor = Theme.Hint; hkHint.AutoSize = true;
+            hkHint.Font = new Font("Microsoft YaHei", 8f);
+            hkHint.Location = new Point(Dpi.S(200), Dpi.S(392));
+            hkHint.Text = AppData.Lang == "en" ? "Format: Ctrl+Alt+I (restart to take effect)" : "格式：Ctrl+Alt+I，改后重启生效";
+            cAdv.Controls.Add(hkHint);
+            if (csAdv) body.Controls.Add(cAdv);
+        }
+
+        // ---------------- 格格传书（旧版面板，保留兼容） ----------------
+        void BuildChuanshuOld()
+        {
+            Title(I18n.T("pageChuanshu"), Dpi.S(22));
+
+            // 卡片 1：总开关
+            Panel cOn = Card(Dpi.S(50), Dpi.S(64));
+            CheckBox csOn = new CheckBox();
+            csOn.Text = I18n.T("csEnable");
+            csOn.ForeColor = Theme.Text;
+            csOn.AutoSize = true;
+            csOn.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            csOn.Checked = AppData.CsEnabled;
+            csOn.Location = new Point(Dpi.S(22), Dpi.S(22));
+            csOn.CheckedChanged += delegate
+            {
+                AppData.CsEnabled = csOn.Checked;
+                ChuanShu.SetEnabled(csOn.Checked);
+                Save();
+                if (TrayApp.Current != null) TrayApp.Current.RefreshCsEntry();
+            };
+            cOn.Controls.Add(csOn);
+
+            // 卡片 2：个人资料
+            Panel cMe = Card(Dpi.S(132), Dpi.S(196));
+            CsLabel(cMe, I18n.T("csNickname"), 22);
+            TextBox nick = CsBox(cMe, AppData.CsNick, 50);
+            CsUi.HookNickBox(nick);
+            nick.Leave += delegate { AppData.CsNick = CsUi.ClipNick(nick.Text.Trim()); nick.Text = AppData.CsNick; Save(); };
+
+            CsLabel(cMe, I18n.T("csStatus"), 86);
+            ComboBox status = new ComboBox();
+            status.DropDownStyle = ComboBoxStyle.DropDownList;
+            status.Items.AddRange(new object[] { "online", "away", "busy", "dnd", "invisible", "offline" });
+            status.Text = AppData.CsStatus;
+            status.SetBounds(Dpi.S(150), Dpi.S(82), Dpi.S(170), Dpi.S(26));
+            status.SelectedIndexChanged += delegate { AppData.CsAutoAway = false; AppData.CsStatus = status.Text; Save(); };
+            cMe.Controls.Add(status);
+
+            CsLabel(cMe, I18n.T("csSign"), 122);
+            TextBox sign = CsBox(cMe, AppData.CsSign, 118);
+            sign.Leave += delegate { AppData.CsSign = sign.Text.Trim(); Save(); };
+
+            CsLabel(cMe, I18n.T("csBindIp"), 158);
+            TextBox ip = CsBox(cMe, AppData.CsIP, 154);
+            ip.Leave += delegate { AppData.CsIP = ip.Text.Trim(); Save(); };
+
+            CsLabel(cMe, I18n.T("csAvatarImage"), 194);
+            TextBox avatar = CsBox(cMe, AppData.CsAvatar, 190);
+            avatar.Leave += delegate { AppData.CsAvatar = avatar.Text.Trim(); Save(); };
+            Button bAv = CsBrowse(cMe, I18n.T("dmBrowse"), 470, 186);
+            bAv.Click += delegate
+            {
+                OpenFileDialog d = new OpenFileDialog();
+                d.Filter = "图片|*.jpg;*.jpeg;*.png;*.gif;*.bmp";
+                if (d.ShowDialog(this) == DialogResult.OK) { avatar.Text = d.FileName; AppData.CsAvatar = d.FileName; Save(); }
+            };
+
+            // 卡片 3：收发
+            Panel cFile = Card(Dpi.S(346), Dpi.S(124));
+            CheckBox auto = CsCheck(cFile, I18n.T("csAutoReceive"), AppData.CsAutoReceive, 22);
+            auto.CheckedChanged += delegate { AppData.CsAutoReceive = auto.Checked; Save(); };
+            CsLabel(cFile, I18n.T("csSaveDir"), 58);
+            TextBox dir = CsBox(cFile, string.IsNullOrEmpty(AppData.CsSavePath) ? CsNet.SaveDir() : AppData.CsSavePath, 54);
+            dir.ReadOnly = true; dir.BackColor = Theme.FieldBg;   // 只读展示，避免手输错路径
+            dir.Leave += delegate
+            {
+                if (dir.Text.Trim().Length == 0) dir.Text = CsNet.SaveDir();
+                AppData.CsSavePath = dir.Text.Trim(); Save();
+            };
+            Button bDir = CsBrowse(cFile, I18n.T("changeBtn"), 470, 50);
+            bDir.Click += delegate
+            {
+                FolderBrowserDialog f = new FolderBrowserDialog();
+                if (dir.Text.Trim().Length > 0) f.SelectedPath = dir.Text.Trim();
+                if (f.ShowDialog(this) == DialogResult.OK) { dir.Text = f.SelectedPath; AppData.CsSavePath = f.SelectedPath; Save(); }
+            };
+            CheckBox arch = CsCheck(cFile, I18n.T("csArchiveChk"), AppData.CsArchive == "both", 86);
+            arch.CheckedChanged += delegate { AppData.CsArchive = arch.Checked ? "both" : "none"; Save(); };
+
+            // 卡片 4：功能
+            Panel cFunc = Card(Dpi.S(486), Dpi.S(116));
+            CheckBox notify = CsCheck(cFunc, I18n.T("csNotify"), AppData.CsNotify, 18);
+            CheckBox sound = CsCheck(cFunc, "消息提示音", AppData.CsSound, 46);
+            CheckBox shakeFx = CsCheck(cFunc, "抖一动窗口动效", AppData.CsShakeFx, 74);
+            CheckBox autoInv = CsCheck(cFunc, "新建群自动邀请在线好友", AppData.CsGroupAutoInvite, 102);
+            notify.CheckedChanged += delegate { AppData.CsNotify = notify.Checked; Save(); };
+            sound.CheckedChanged += delegate { AppData.CsSound = sound.Checked; Save(); };
+            shakeFx.CheckedChanged += delegate { AppData.CsShakeFx = shakeFx.Checked; Save(); };
+            autoInv.CheckedChanged += delegate { AppData.CsGroupAutoInvite = autoInv.Checked; Save(); };
+
+            // 卡片 5：网络
+            Panel cNet = Card(Dpi.S(618), Dpi.S(116));
+            CsLabel(cNet, I18n.T("csTcpPort"), 22);
+            TextBox tcp = CsBox(cNet, AppData.CsTcpPort > 0 ? AppData.CsTcpPort.ToString() : "2425", 18);
+            tcp.Leave += delegate { int pv; AppData.CsTcpPort = (int.TryParse(tcp.Text.Trim(), out pv) && pv >= 1 && pv <= 65535) ? pv : 0; Save(); };
+            CsLabel(cNet, I18n.T("csUdpPort"), 58);
+            TextBox udp = CsBox(cNet, AppData.CsUdpPort > 0 ? AppData.CsUdpPort.ToString() : "2426", 54);
+            udp.Leave += delegate { int pv; AppData.CsUdpPort = (int.TryParse(udp.Text.Trim(), out pv) && pv >= 1 && pv <= 65535) ? pv : 0; Save(); };
+            CsLabel(cNet, I18n.T("csLocalIp"), 94);
+            TextBox lip = CsBox(cNet, ChuanShu.CsNetLocalIp(), 90);
+            lip.ReadOnly = true; lip.BackColor = Theme.BarBg;
+            Label netHint = new Label();
+            netHint.ForeColor = Theme.Hint; netHint.AutoSize = true;
+            netHint.Location = new Point(Dpi.S(22), Dpi.S(120));
+            netHint.Text = I18n.T("csLanHint");
+            cNet.Controls.Add(netHint);
+
+            // 卡片 6：显示
+            Panel cDisp = Card(Dpi.S(748), Dpi.S(72));
+            CsLabel(cDisp, "皮肤", 22);
+            ComboBox skin = CsCombo(cDisp, new string[] { "default" }, AppData.CsSkin, 18);
+            skin.SelectedIndexChanged += delegate { AppData.CsSkin = skin.Text; Save(); };
+            CsLabel(cDisp, "表情包", 56);
+            string[] packNames = new string[CsEmoji.Packs.Length];
+            for (int pi0 = 0; pi0 < packNames.Length; pi0++) packNames[pi0] = CsEmoji.Label(CsEmoji.Packs[pi0]);
+            ComboBox pack = CsCombo(cDisp, packNames, CsEmoji.Get(AppData.CsEmotePack).Name, 52);
+            pack.SelectedIndexChanged += delegate
+            {
+                int pi = pack.SelectedIndex;
+                if (pi >= 0 && pi < CsEmoji.Packs.Length) { AppData.CsEmotePack = CsEmoji.Packs[pi].Key; Save(); }
+            };
+
+            // 卡片 7：个性与网段
+            Panel cPer = Card(Dpi.S(836), Dpi.S(120));
+            CsLabel(cPer, "网段限制", 58);
+            TextBox sub = CsBox(cPer, AppData.CsSubnet, 54);
+            sub.Leave += delegate { AppData.CsSubnet = sub.Text.Trim(); Save(); };
+            Label hint = new Label();
+            hint.ForeColor = Theme.Hint; hint.AutoSize = true;
+            hint.Location = new Point(Dpi.S(150), Dpi.S(88));
+            hint.Text = I18n.T("csSubnetHint");
+            cPer.Controls.Add(hint);
+
+            // 卡片 9：我的群聊
+            Panel cGroup = Card(Dpi.S(1140), Dpi.S(150));
+            CsLabel(cGroup, I18n.T("csMyGroups"), 18);
+            ListBox lbG = new ListBox();
+            lbG.SetBounds(Dpi.S(22), Dpi.S(48), Dpi.S(330), Dpi.S(90));
+            lbG.BackColor = Theme.FieldBg; lbG.ForeColor = Theme.Text;
+            foreach (KeyValuePair<string, CsGroup> g in CsStore.Groups)
+                lbG.Items.Add(g.Value.Name + "  (" + g.Key + ")");
+            cGroup.Controls.Add(lbG);
+            Button bLeave = CsAction(cGroup, I18n.T("csLeaveGroup"), 370, 48);
+            Button bDismiss = CsAction(cGroup, I18n.T("csDismissGroup"), 370, 82);
+            bLeave.Click += delegate
+            {
+                if (lbG.SelectedIndex < 0) return;
+                string gid = lbG.SelectedItem.ToString().Split(' ')[1].Trim('(', ')');
+                CsService.LeaveGroup(gid);
+                Switch("chuanshu");
+            };
+            bDismiss.Click += delegate
+            {
+                if (lbG.SelectedIndex < 0) return;
+                string gid = lbG.SelectedItem.ToString().Split(' ')[1].Trim('(', ')');
+                CsService.DismissGroup(gid);
+                Switch("chuanshu");
+            };
+
+            // 卡片 10：屏蔽名单
+            Panel cBlock = Card(Dpi.S(1306), Dpi.S(150));
+            CsLabel(cBlock, I18n.T("csBlocked"), 18);
+            ListBox lbB = new ListBox();
+            lbB.SetBounds(Dpi.S(22), Dpi.S(48), Dpi.S(330), Dpi.S(90));
+            lbB.BackColor = Theme.FieldBg; lbB.ForeColor = Theme.Text;
+            if (CsStore.Blocked.Count == 0)
+            {
+                lbB.Items.Add(I18n.T("csBlockedEmpty"));
+                lbB.Enabled = false;
+            }
+            else foreach (string uid in CsStore.Blocked)
+            {
+                string nm = uid;
+                CsPeer p;
+                lock (CsStore.Peers) if (CsStore.Peers.TryGetValue(uid, out p)) nm = p.Name;
+                lbB.Items.Add(nm + "  " + uid);
+            }
+            cBlock.Controls.Add(lbB);
+            Button bUnblock = CsAction(cBlock, I18n.T("csUnblock"), 370, 48);
+            bUnblock.Click += delegate
+            {
+                if (lbB.SelectedIndex < 0 || lbB.SelectedItem == null) return;
+                string[] parts = lbB.SelectedItem.ToString().Split(' ');
+                string uid = parts[parts.Length - 1];
+                CsStore.Blocked.Remove(uid);
+                CsStore.SaveBlocked();
+                Switch("chuanshu");
+            };
+        }
+
+        CheckBox CsCheck(Panel parent, string text, bool val, int y)
+        {
+            CheckBox c = new CheckBox();
+            c.Text = text; c.ForeColor = Theme.Text; c.AutoSize = true;
+            c.Location = new Point(Dpi.S(22), Dpi.S(y));
+            c.Checked = val;
+            parent.Controls.Add(c);
+            return c;
+        }
+
+        ComboBox CsCombo(Panel parent, string[] items, string val, int y)
+        {
+            ComboBox c = new ComboBox();
+            c.DropDownStyle = ComboBoxStyle.DropDownList;
+            c.Items.AddRange(items);
+            c.Text = val;
+            c.SetBounds(Dpi.S(150), Dpi.S(y), Dpi.S(170), Dpi.S(26));
+            parent.Controls.Add(c);
+            return c;
+        }
+
+        Label CsLabel(Panel parent, string text, int y)
+        {
+            Label l = new Label();
+            l.Text = text; l.ForeColor = Theme.Text; l.AutoSize = true;
+            l.Location = new Point(Dpi.S(22), Dpi.S(y));
+            parent.Controls.Add(l); return l;
+        }
+
+        TextBox CsBox(Panel parent, string val, int y)
+        {
+            TextBox t = new TextBox();
+            t.Text = val;
+            t.BackColor = Theme.FieldBg; t.ForeColor = Theme.Text;
+            t.BorderStyle = BorderStyle.FixedSingle;
+            t.SetBounds(Dpi.S(150), Dpi.S(y), Dpi.S(300), Dpi.S(26));
+            parent.Controls.Add(t); return t;
+        }
+
+        Button CsBrowse(Panel parent, string text, int x, int y)
+        {
+            Button b = new Button();
+            b.Text = text; b.FlatStyle = FlatStyle.Flat; b.Cursor = Cursors.Hand;
+            b.ForeColor = Theme.Text; b.BackColor = Theme.FieldBg;
+            b.FlatAppearance.BorderColor = Theme.Border; b.FlatAppearance.BorderSize = 1;
+            b.SetBounds(Dpi.S(x), Dpi.S(y), Dpi.S(64), Dpi.S(26));
+            parent.Controls.Add(b); return b;
+        }
+
+        Button CsAction(Panel parent, string text, int x, int y)
+        {
+            Button b = new Button();
+            b.Text = text; b.FlatStyle = FlatStyle.Flat; b.Cursor = Cursors.Hand;
+            b.ForeColor = Theme.Text; b.BackColor = Theme.FieldBg;
+            b.FlatAppearance.BorderColor = Theme.Border; b.FlatAppearance.BorderSize = 1;
+            b.SetBounds(Dpi.S(x), Dpi.S(y), Dpi.S(100), Dpi.S(26));
+            parent.Controls.Add(b); return b;
+        }
+
+        // ---------------- 关于 ----------------
+        void BuildAbout()
+        {
+            Panel card = Card(Dpi.S(22), Dpi.S(344));
+
+            // 图标 + 名称同一行，水平居中
+            int logoSize = Dpi.S(56), gap = Dpi.S(14), nameW = Dpi.S(130);
+            int groupW = logoSize + gap + nameW;
+            int startX = (card.Width - groupW) / 2;
+            PictureBox logo = new PictureBox();
+            logo.Tag = "appLogo";
+            logo.Image = Ui.AppIconBitmap(logoSize);
+            logo.SizeMode = PictureBoxSizeMode.Zoom;
+            logo.Size = new Size(logoSize, logoSize);
+            logo.Location = new Point(startX, Dpi.S(40));
+            card.Controls.Add(logo);
+
+            Label name = new Label();
+            name.Text = I18n.T("appName");
+            name.Font = new Font("Microsoft YaHei", 18f, FontStyle.Bold);
+            name.TextAlign = ContentAlignment.MiddleLeft;
+            name.ForeColor = Theme.Text;
+            name.Location = new Point(startX + logoSize + gap, Dpi.S(40));
+            name.Size = new Size(nameW, logoSize);
+            card.Controls.Add(name);
+
+            Label ver = new Label();
+            ver.Text = I18n.T("version") + " " + AppData.AppVersion;
+            ver.ForeColor = Theme.Hint;
+            ver.TextAlign = ContentAlignment.MiddleCenter;
+            ver.Location = new Point(0, Dpi.S(116));
+            ver.Size = new Size(card.Width, Dpi.S(24));
+            card.Controls.Add(ver);
+
+            Label sl = new Label();
+            sl.Text = I18n.T("slogan");
+            sl.ForeColor = Theme.Accent;
+            sl.TextAlign = ContentAlignment.MiddleCenter;
+            sl.Location = new Point(0, Dpi.S(156));
+            sl.Size = new Size(card.Width, Dpi.S(24));
+            card.Controls.Add(sl);
+
+            Label feat = new Label();
+            feat.Text = I18n.T("aboutFeature");
+            feat.ForeColor = Theme.Hint;
+            feat.TextAlign = ContentAlignment.MiddleCenter;
+            feat.Location = new Point(0, Dpi.S(192));
+            feat.Size = new Size(card.Width, Dpi.S(24));
+            card.Controls.Add(feat);
+
+            // P0-2 检查更新：手动触发、短超时后台线程
+            Button chk = Ui.ModernButton(I18n.T("checkUpdate"), true);
+            chk.Size = new Size(Dpi.S(150), Dpi.S(38));
+            chk.Location = new Point((card.Width - chk.Width) / 2, Dpi.S(226));
+            chk.Click += delegate
+            {
+                chk.Enabled = false;
+                chk.Text = I18n.T("checkUpdate") + "…";
+                UpdateChecker.Check(delegate(UpdateChecker.Result r)
+                {
+                    try
+                    {
+                        if (InvokeRequired) { BeginInvoke(new MethodInvoker(delegate { ShowUpdateResult(this, r, chk); })); }
+                        else ShowUpdateResult(this, r, chk);
+                    }
+                    catch { }
+                });
+            };
+            card.Controls.Add(chk);
+
+            // 使用指引 + 卸载 并排居中，按钮文字居中、样式统一
+            int bw = Dpi.S(150), bg = Dpi.S(18);
+            int bx = (card.Width - (bw * 2 + bg)) / 2;
+            Button guide = Ui.ModernButton(I18n.T("guide"), false);
+            guide.Size = new Size(bw, Dpi.S(38));
+            guide.Location = new Point(bx, Dpi.S(276));
+            guide.Click += delegate { TrayApp.Current.ShowGuide(); };
+            card.Controls.Add(guide);
+
+            Button uninstall = Ui.ModernButton(I18n.T("uninstall"), false);
+            uninstall.Size = new Size(bw, Dpi.S(38));
+            uninstall.Location = new Point(bx + bw + bg, Dpi.S(276));
+            uninstall.Click += delegate { TrayApp.Current.UninstallNow(); };
+            card.Controls.Add(uninstall);
+        }
+
+        // 显示检查结果（在 UI 线程调用）
+        void ShowUpdateResult(Form owner, UpdateChecker.Result r, Button chk)
+        {
+            if (chk != null && !chk.IsDisposed) { chk.Enabled = true; chk.Text = I18n.T("checkUpdate"); }
+            if (r == null) return;
+            if (!r.Ok)
+            {
+                MsgBox.Show(owner, I18n.F("updateFail", r.Error), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            int cmp = UpdateChecker.Compare(r.Version, AppData.AppVersion);
+            if (cmp <= 0)
+            {
+                MsgBox.Show(owner, I18n.T("updateLatest") + "  v" + AppData.AppVersion, I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string msg = I18n.F("updateFound", "v" + r.Version);
+            if (!string.IsNullOrEmpty(r.Notes)) msg += "\n\n" + r.Notes;
+            if (string.IsNullOrEmpty(r.Url))
+                MsgBox.Show(owner, msg, I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else if (MsgBox.Show(owner, msg + "\n\n" + I18n.T("updateGo") + "?", I18n.T("appName"),
+                     MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            {
+                try { System.Diagnostics.Process.Start(r.Url); } catch { }
+            }
+        }
+    }
+
+    // ===================== 借鉴飞秋的「兼容与高级设置」=====================
+    // 五个分页与飞秋设置一一对应：个人资料 / 网络 / 显示 / 个性 / 网段好友 IP
+    class CsCompatForm : Form
+    {
+        // 标签列加宽到 254（CX-LX-8），最长项「发送文件网速限制（0 不限，值越大越慢）」不再被截断
+        const int LX = 22, CX = 284, CW = 212, LW = 254;
+        TabControl tabs;
+        ToolTip tips;
+        class P
+        {
+            public TabPage T;
+            public int Y;
+            public P(TabControl tc, string name)
+            {
+                T = new TabPage(name);
+                T.BackColor = Theme.FieldBg;
+                T.AutoScroll = true;
+                tc.TabPages.Add(T);
+                Y = 16;   // 逻辑坐标，控件定位时统一 Dpi.S
+            }
+            public void Next(int step) { Y += step; }
+        }
+
+        public CsCompatForm()
+        {
+            Text = "兼容与高级设置";
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MinimizeBox = false; MaximizeBox = false; ShowInTaskbar = false;
+            Font = new Font("Microsoft YaHei", 9f);
+            BackColor = Theme.WindowBg;
+            Ui.ApplyDialogStyle(this);
+            ForeColor = Theme.Text;
+            ClientSize = new Size(Dpi.S(660), Dpi.S(600));
+
+            tabs = new TabControl();
+            tabs.SetBounds(Dpi.S(12), Dpi.S(12), ClientSize.Width - Dpi.S(24), ClientSize.Height - Dpi.S(64));
+            Controls.Add(tabs);
+
+            BuildProfile();
+            BuildNetwork();
+            BuildDisplay();
+            BuildPersonality();
+            BuildSegments();
+            BuildIpmsgStatus();
+
+            Button ok = new Button();
+            ok.Text = "确定"; ok.FlatStyle = FlatStyle.Flat; ok.Cursor = Cursors.Hand;
+            ok.BackColor = Theme.FieldBg; ok.ForeColor = Theme.Text;
+            ok.FlatAppearance.BorderColor = Theme.Border;
+            ok.SetBounds(ClientSize.Width - Dpi.S(196), ClientSize.Height - Dpi.S(42), Dpi.S(84), Dpi.S(30));
+            ok.Click += delegate { Apply(); DialogResult = DialogResult.OK; Close(); };
+            Controls.Add(ok);
+            Button cancel = new Button();
+            cancel.Text = "取消"; cancel.FlatStyle = FlatStyle.Flat; cancel.Cursor = Cursors.Hand;
+            cancel.BackColor = Theme.FieldBg; cancel.ForeColor = Theme.Text;
+            cancel.FlatAppearance.BorderColor = Theme.Border;
+            cancel.SetBounds(ClientSize.Width - Dpi.S(104), ClientSize.Height - Dpi.S(42), Dpi.S(84), Dpi.S(30));
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+            Controls.Add(cancel);
+            Label hint = new Label();
+            hint.AutoSize = true; hint.ForeColor = Theme.Hint;
+            hint.Location = new Point(Dpi.S(14), ClientSize.Height - Dpi.S(36));
+            hint.Text = "端口 / 兼容开关 / 组播地址修改后需重启格格坞生效，其余即时生效。";
+            Controls.Add(hint);
+        }
+
+        // IPMsg 状态页：兼容开关 / 绑定端口 / 已发现对端 / 收包计数 / 自检广播
+        void BuildIpmsgStatus()
+        {
+            P p = new P(tabs, "IPMsg 状态");
+            Label status = new Label();
+            status.AutoSize = false; status.ForeColor = Theme.Text;
+            status.SetBounds(Dpi.S(LX), Dpi.S(p.Y), Dpi.S(600), Dpi.S(78));
+            p.T.Controls.Add(status); p.Next(86);
+
+            Label cap = new Label();
+            cap.Text = "已发现的 IPMsg 对端（内网通 / 飞秋）：";
+            cap.AutoSize = true; cap.ForeColor = Theme.Hint;
+            cap.Location = new Point(Dpi.S(LX), Dpi.S(p.Y)); p.T.Controls.Add(cap); p.Next(24);
+
+            ListBox lb = new ListBox();
+            lb.SetBounds(Dpi.S(LX), Dpi.S(p.Y), Dpi.S(600), Dpi.S(200));
+            lb.BackColor = Theme.FieldBg; lb.ForeColor = Theme.Text;
+            lb.BorderStyle = BorderStyle.FixedSingle;
+            p.T.Controls.Add(lb); p.Next(212);
+
+            Action reload = delegate
+            {
+                bool en = AppData.CsCompatEnabled;
+                string bind = !en
+                    ? "兼容开关已关闭——开启后才能与内网通/飞秋互通。"
+                    : (CsIpmsg.BoundOk
+                        ? ("已绑定标准端口 " + CsIpmsg.Port + "，可向同网段内网通/飞秋发起握手。")
+                        : ("2425 被占用，已降级到随机端口 " + CsIpmsg.BoundPort + "（同机独占时收不到其广播；建议两台设备实测）。"));
+                status.Text = "兼容开关：" + (en ? "开" : "关") + "    运行：" + (CsIpmsg.Running ? "是" : "否")
+                    + "    已收到 IPMsg 报文：" + CsIpmsg.RecvCount + " 个\r\n" + bind;
+                lb.Items.Clear();
+                foreach (string s in CsIpmsg.PeerStatus()) lb.Items.Add(s);
+                if (lb.Items.Count == 0)
+                    lb.Items.Add("（暂无对端。若本机内网通独占 2425，请在第二台设备运行内网通/飞秋后点「自检广播」再看。）");
+            };
+
+            Button refresh = new Button();
+            refresh.Text = "刷新 / 自检广播"; refresh.FlatStyle = FlatStyle.Flat; refresh.Cursor = Cursors.Hand;
+            refresh.BackColor = Theme.FieldBg; refresh.ForeColor = Theme.Text;
+            refresh.FlatAppearance.BorderColor = Theme.Border;
+            refresh.SetBounds(Dpi.S(LX), Dpi.S(p.Y), Dpi.S(160), Dpi.S(30));
+            refresh.Click += delegate { try { CsIpmsg.AnnounceNow(); } catch { } reload(); };
+            p.T.Controls.Add(refresh);
+
+            reload();
+            System.Windows.Forms.Timer tm = new System.Windows.Forms.Timer();
+            tm.Interval = 3000;
+            tm.Tick += delegate { if (tabs.SelectedTab == p.T) reload(); };
+            tm.Start();
+            FormClosed += delegate { try { tm.Stop(); tm.Dispose(); } catch { } };
+        }
+
+        // ---------- 控件助手 ----------
+        Label Lb(P p, string text, int y, int x, int w)
+        {
+            Label l = new Label();
+            l.Text = text; l.ForeColor = Theme.Text; l.AutoSize = false;
+            l.SetBounds(Dpi.S(x), Dpi.S(y), Dpi.S(w), Dpi.S(24));
+            l.TextAlign = ContentAlignment.MiddleLeft;
+            p.T.Controls.Add(l);
+            // 极端字体 / 高缩放下文字仍超出标签宽时，悬停可看完整文案
+            Size need = TextRenderer.MeasureText(l.Text, l.Font, new Size(0, 0), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            if (need.Width > Dpi.S(w))
+            {
+                if (tips == null) tips = new ToolTip();
+                tips.SetToolTip(l, l.Text);
+            }
+            return l;
+        }
+        Label Group(P p, string text)
+        {
+            Label l = new Label();
+            l.Text = text; l.ForeColor = Theme.Accent; l.AutoSize = false;
+            l.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+            l.SetBounds(Dpi.S(LX), Dpi.S(p.Y), Dpi.S(560), Dpi.S(24));
+            p.T.Controls.Add(l);
+            p.Next(30);
+            return l;
+        }
+        TextBox Tb(P p, string label, string val, int y)
+        {
+            Lb(p, label, y + 3, LX, LW);
+            TextBox t = new TextBox();
+            t.Text = val ?? ""; t.BackColor = Theme.FieldBg; t.ForeColor = Theme.Text;
+            t.BorderStyle = BorderStyle.FixedSingle;
+            t.SetBounds(Dpi.S(CX), Dpi.S(y), Dpi.S(CW), Dpi.S(26));
+            p.T.Controls.Add(t);
+            p.Y = y + 34;
+            return t;
+        }
+        NumericUpDown Num(P p, string label, int val, int min, int max, int y)
+        {
+            Lb(p, label, y + 3, LX, LW);
+            NumericUpDown n = new NumericUpDown();
+            n.Minimum = min; n.Maximum = max;
+            n.Value = Math.Max(min, Math.Min(max, val));
+            n.BackColor = Theme.FieldBg; n.ForeColor = Theme.Text;
+            n.BorderStyle = BorderStyle.FixedSingle;
+            n.SetBounds(Dpi.S(CX), Dpi.S(y), Dpi.S(120), Dpi.S(26));
+            p.T.Controls.Add(n);
+            p.Y = y + 34;
+            return n;
+        }
+        CheckBox Ck(P p, string text, bool val, int y)
+        {
+            CheckBox c = new CheckBox();
+            c.Text = text; c.ForeColor = Theme.Text; c.AutoSize = false; c.Checked = val;
+            c.SetBounds(Dpi.S(LX), Dpi.S(y), Dpi.S(560), Dpi.S(24));
+            p.T.Controls.Add(c);
+            p.Y = y + 30;
+            return c;
+        }
+        ComboBox Cb(P p, string label, string[] items, string val, int y)
+        {
+            Lb(p, label, y + 3, LX, LW);
+            ComboBox c = new ComboBox();
+            c.DropDownStyle = ComboBoxStyle.DropDownList;
+            c.Items.AddRange(items);
+            int idx = Array.IndexOf(items, val);
+            c.SelectedIndex = idx >= 0 ? idx : 0;
+            c.BackColor = Theme.FieldBg; c.ForeColor = Theme.Text;
+            c.SetBounds(Dpi.S(CX), Dpi.S(y), Dpi.S(CW), Dpi.S(26));
+            p.T.Controls.Add(c);
+            p.Y = y + 34;
+            return c;
+        }
+        Label Note(P p, string text)
+        {
+            Label l = new Label();
+            l.Text = text; l.ForeColor = Theme.Hint; l.AutoSize = false;
+            l.SetBounds(Dpi.S(LX), Dpi.S(p.Y), Dpi.S(560), Dpi.S(40));
+            p.T.Controls.Add(l);
+            p.Next(46);
+            return l;
+        }
+        static int Yi(P p) { return p.Y; }
+
+        // ---------- 五个分页 ----------
+        CheckBox share;
+        TextBox mobile, mail, addr, other;
+        void BuildProfile()
+        {
+            P p = new P(tabs, "个人资料");
+            Group(p, "以下个人信息共享（飞秋「查看用户信息资料」可见）");
+            share = Ck(p, "向好友共享以下个人信息", AppData.CsShareInfo, Yi(p));
+            int y = Yi(p) + 6;
+            mobile = Tb(p, "手机", AppData.CsMobile, y); y = Yi(p);
+            mail = Tb(p, "邮箱", AppData.CsEmail, y); y = Yi(p);
+            addr = Tb(p, "地址", AppData.CsAddress, y); y = Yi(p);
+            other = Tb(p, "QQ / 其他", AppData.CsOther, y);
+            Note(p, "不勾选共享时，上述信息只保存在本机，不会随广播或资料应答外发。");
+        }
+
+        // 「我的资料」弹窗就地修改联系方式后，同步本页输入框（正在编辑的不覆盖）
+        public void RefreshContacts()
+        {
+            if (mobile == null || mobile.IsDisposed) return;
+            if (!mobile.Focused) mobile.Text = AppData.CsMobile ?? "";
+            if (!mail.Focused) mail.Text = AppData.CsEmail ?? "";
+            if (!addr.Focused) addr.Text = AppData.CsAddress ?? "";
+            if (!other.Focused) other.Text = AppData.CsOther ?? "";
+        }
+
+        NumericUpDown compatPort, resumeKB, sendBuf, recvBuf, imageSeg, imageRetry, speedLimit;
+        ComboBox bcMode;
+        TextBox groupCast;
+        CheckBox macEnc, resumeOn;
+        void BuildNetwork()
+        {
+            P p = new P(tabs, "网络设置");
+            Group(p, "自定义端口和群聊组播地址（重启程序后生效）");
+            compatPort = Num(p, "兼容端口（飞秋默认 2425）", AppData.CsCompatPort, 1, 65535, Yi(p));
+            bcMode = Cb(p, "获取好友广播模式", new string[] { "定向广播", "广播" },
+                AppData.CsBroadcastMode == "broadcast" ? "广播" : "定向广播", Yi(p));
+            groupCast = Tb(p, "群聊组播地址", AppData.CsGroupCast, Yi(p));
+            macEnc = Ck(p, "广播包中隐藏本机主机名 / MAC，防止看到真实信息", AppData.CsMacEncrypt, Yi(p));
+            Group(p, "文件断点续传与缓冲区");
+            resumeOn = Ck(p, "启用文件断点续传功能", AppData.CsResumeEnabled, Yi(p));
+            resumeKB = Num(p, "文件大于（KB）时启用", AppData.CsResumeKB, 0, 1024000, Yi(p));
+            sendBuf = Num(p, "发送文件缓冲区（字节）", AppData.CsSendBuf, 1024, 1048576, Yi(p));
+            recvBuf = Num(p, "接收文件缓冲区（字节）", AppData.CsRecvBuf, 1024, 1048576, Yi(p));
+            Group(p, "UDP 发送图片时的分段与重试");
+            imageSeg = Num(p, "图片分段大小（字节）", AppData.CsImageSeg, 64, 8192, Yi(p));
+            imageRetry = Num(p, "通告重试次数", AppData.CsImageRetry, 0, 100, Yi(p));
+            speedLimit = Num(p, "发送文件网速限制（0 不限，值越大越慢）", AppData.CsSpeedLimit, 0, 10000, Yi(p));
+            Note(p, "飞秋 / 内网通采用 IP Messenger 协议：UDP 2425 发现与文字，文件走 TCP 直连；图片按附件文件互通。");
+        }
+
+        CheckBox showIp, hideHost, onlineNotify;
+        NumericUpDown tipSec;
+        void BuildDisplay()
+        {
+            P p = new P(tabs, "显示设置");
+            Group(p, "主界面用户列表显示内容");
+            showIp = Ck(p, "主界面用户列表中显示 IP 地址", AppData.CsShowIpInList, Yi(p));
+            hideHost = Ck(p, "有备注名称时不显示主机名 / IP", AppData.CsHideHostOnRemark, Yi(p));
+            Group(p, "信息提示停留时间设置（单位：秒）");
+            tipSec = Num(p, "上线 / 下线 / 消息提示停留", AppData.CsTipSeconds, 1, 60, Yi(p));
+            onlineNotify = Ck(p, "上线 / 下线通知提示", AppData.CsOnlineNotify, Yi(p));
+            Note(p, "上线 / 消息提示与列表显示项按当前界面设定，修改后立即生效。");
+        }
+
+        CheckBox saveChat, dragDirect;
+        NumericUpDown hideMs;
+        void BuildPersonality()
+        {
+            P p = new P(tabs, "个性设置");
+            Group(p, "聊天与文件常用行为");
+            saveChat = Ck(p, "保存聊天对话框大小", AppData.CsSaveChatSize, Yi(p));
+            dragDirect = Ck(p, "拖拽文件发送时，无需点发送按钮，直接发送", AppData.CsDragDirectSend, Yi(p));
+            hideMs = Num(p, "截图时隐藏当前窗口等待时间（毫秒）", AppData.CsHideWindowMs, 0, 5000, Yi(p));
+            Note(p, "未勾选直接发送时，拖入的文件路径会填入输入框，可编辑后再点发送。");
+        }
+
+        ListBox segList;
+        TextBox segFrom, segTo;
+        NumericUpDown segBatch, segInterval;
+        void BuildSegments()
+        {
+            P p = new P(tabs, "网段好友 IP 设置");
+            Group(p, "多网段、不同网关或广域网广播设置");
+            Lb(p, "从", p.Y, LX, 40);
+            segFrom = new TextBox();
+            segFrom.Text = "0.0.0.0"; segFrom.BackColor = Theme.FieldBg; segFrom.ForeColor = Theme.Text;
+            segFrom.BorderStyle = BorderStyle.FixedSingle;
+            segFrom.SetBounds(Dpi.S(62), Dpi.S(p.Y), Dpi.S(140), Dpi.S(26));
+            p.T.Controls.Add(segFrom);
+            Lb(p, "到", p.Y, 210, 30);
+            segTo = new TextBox();
+            segTo.Text = "0.0.0.0"; segTo.BackColor = Theme.FieldBg; segTo.ForeColor = Theme.Text;
+            segTo.BorderStyle = BorderStyle.FixedSingle;
+            segTo.SetBounds(Dpi.S(240), Dpi.S(p.Y), Dpi.S(140), Dpi.S(26));
+            p.T.Controls.Add(segTo);
+            p.Next(34);
+
+            segList = new ListBox();
+            segList.BackColor = Theme.FieldBg; segList.ForeColor = Theme.Text;
+            segList.BorderStyle = BorderStyle.FixedSingle;
+            segList.SetBounds(Dpi.S(LX), Dpi.S(p.Y), Dpi.S(360), Dpi.S(150));
+            foreach (string s in AppData.CsSegmentRanges.Split(';'))
+                if (s.Trim().Length > 0) segList.Items.Add(s.Trim());
+            p.T.Controls.Add(segList);
+            int by = Dpi.S(p.Y);
+            Button add = new Button();
+            add.Text = "增加 >>"; add.FlatStyle = FlatStyle.Flat; add.Cursor = Cursors.Hand;
+            add.BackColor = Theme.FieldBg; add.ForeColor = Theme.Text;
+            add.FlatAppearance.BorderColor = Theme.Border;
+            add.SetBounds(Dpi.S(396), by, Dpi.S(100), Dpi.S(28));
+            add.Click += delegate
+            {
+                string s = segFrom.Text.Trim() + "-" + segTo.Text.Trim();
+                System.Net.IPAddress a, b;
+                if (!System.Net.IPAddress.TryParse(segFrom.Text.Trim(), out a) || !System.Net.IPAddress.TryParse(segTo.Text.Trim(), out b))
+                { MsgBox.Show(this, "请输入合法的起止 IP（四个 0-255 号段，用点隔开）。", "网段好友 IP", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (!segList.Items.Contains(s)) segList.Items.Add(s);
+            };
+            p.T.Controls.Add(add);
+            Button del = new Button();
+            del.Text = "移除 <<"; del.FlatStyle = FlatStyle.Flat; del.Cursor = Cursors.Hand;
+            del.BackColor = Theme.FieldBg; del.ForeColor = Theme.Text;
+            del.FlatAppearance.BorderColor = Theme.Border;
+            del.SetBounds(Dpi.S(396), by + Dpi.S(36), Dpi.S(100), Dpi.S(28));
+            del.Click += delegate { if (segList.SelectedIndex >= 0) segList.Items.RemoveAt(segList.SelectedIndex); };
+            p.T.Controls.Add(del);
+            Button clr = new Button();
+            clr.Text = "清空"; clr.FlatStyle = FlatStyle.Flat; clr.Cursor = Cursors.Hand;
+            clr.BackColor = Theme.FieldBg; clr.ForeColor = Theme.Text;
+            clr.FlatAppearance.BorderColor = Theme.Border;
+            clr.SetBounds(Dpi.S(396), by + Dpi.S(72), Dpi.S(100), Dpi.S(28));
+            clr.Click += delegate { segList.Items.Clear(); };
+            p.T.Controls.Add(clr);
+            p.Next(164);
+
+            segBatch = Num(p, "每次发送的 IP 数", AppData.CsSegBatchIps, 1, 65535, Yi(p));
+            segInterval = Num(p, "每次发送间隔时间（秒）", AppData.CsSegInterval, 1, 60, Yi(p));
+            Note(p, "留空列表时只向本网段广播；填写后按批次向其它网段定向发送上线通告，用于跨网段发现飞秋 / 内网通好友。");
+        }
+
+        void Apply()
+        {
+            AppData.CsShareInfo = share.Checked;
+            AppData.CsMobile = mobile.Text.Trim();
+            AppData.CsEmail = mail.Text.Trim();
+            AppData.CsAddress = addr.Text.Trim();
+            AppData.CsOther = other.Text.Trim();
+
+            AppData.CsCompatPort = (int)compatPort.Value;
+            AppData.CsBroadcastMode = bcMode.SelectedIndex == 1 ? "broadcast" : "directed";
+            AppData.CsGroupCast = groupCast.Text.Trim();
+            AppData.CsMacEncrypt = macEnc.Checked;
+            AppData.CsResumeEnabled = resumeOn.Checked;
+            AppData.CsResumeKB = (int)resumeKB.Value;
+            AppData.CsSendBuf = (int)sendBuf.Value;
+            AppData.CsRecvBuf = (int)recvBuf.Value;
+            AppData.CsImageSeg = (int)imageSeg.Value;
+            AppData.CsImageRetry = (int)imageRetry.Value;
+            AppData.CsSpeedLimit = (int)speedLimit.Value;
+
+            AppData.CsShowIpInList = showIp.Checked;
+            AppData.CsHideHostOnRemark = hideHost.Checked;
+            AppData.CsTipSeconds = (int)tipSec.Value;
+            AppData.CsOnlineNotify = onlineNotify.Checked;
+
+            AppData.CsSaveChatSize = saveChat.Checked;
+            AppData.CsDragDirectSend = dragDirect.Checked;
+            AppData.CsHideWindowMs = (int)hideMs.Value;
+
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            foreach (object o in segList.Items)
+            {
+                if (sb.Length > 0) sb.Append(';');
+                sb.Append(o.ToString());
+            }
+            AppData.CsSegmentRanges = sb.ToString();
+            AppData.CsSegBatchIps = (int)segBatch.Value;
+            AppData.CsSegInterval = (int)segInterval.Value;
+            AppData.SaveSettings();
+            try { ChuanShu.SyncProfileContacts(); } catch { }
+        }
+    }
+}

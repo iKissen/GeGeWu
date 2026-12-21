@@ -1,0 +1,35 @@
+# 编译产物
+DesktopTidy.exe
+Setup.exe
+Uninstall.exe
+安装程序.exe
+*.exe
+*.exe.config.bak
+*.pdb
+
+# 日志与临时文件
+*.log
+_build_*.log
+*.tmp
+*.bak
+*.bak_*
+Thumbs.db
+.DS_Store
+
+# 打包 / 发布物
+*.zip
+*.msi
+_pkg/
+_repo/
+_layout_probe/
+_test/
+_backup_*/
+
+# 本地环境
+.vs/
+.idea/
+*.user
+*.suo
+.workbuddy/
+.sheet-materials/
+*.ref/

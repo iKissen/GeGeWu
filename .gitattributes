@@ -1,0 +1,14 @@
+# 默认不做换行转换，保留 Windows 源码与资源文件的原始字节
+* -text
+
+# 批处理必须保持 CRLF
+*.bat text eol=crlf
+
+# 文档统一 LF
+*.md text eol=lf
+
+# 二进制资源
+*.png binary
+*.jpg binary
+*.ico binary
+*.wav binary

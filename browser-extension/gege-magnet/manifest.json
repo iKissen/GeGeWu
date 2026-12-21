@@ -1,0 +1,21 @@
+﻿{
+  "manifest_version": 3,
+  "name": "格格极磁 · 下载接管",
+  "short_name": "GeGe Magnet",
+  "version": "1.0.0",
+  "description": "将浏览器下载任务转发给格格极磁（GeGe Magnet）。默认关闭，必须由用户明确同意后才会接管默认下载。",
+  "permissions": ["downloads", "storage", "webRequest", "tabs", "contextMenus"],
+  "host_permissions": ["http://127.0.0.1/*", "<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "格格极磁 · 下载接管"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
