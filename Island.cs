@@ -1072,7 +1072,7 @@ class IslandForm : HubForm
 
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
-    const int ExpW = 720, ExpH = 210, ExpHCompact = 136, ExpHWeather = 316;
+    const int ExpW = 720, ExpH = 210, ExpHCompact = 136, ExpHWeather = 244;
     const int RailW = 64, RailBarW = 11, RailBarX = 0, RailDockX = 19, RailSlotW = 38;
     const int RailTileSz = 22, RailGlyphSz = 18, RailInsetY = 12;
     const int RailViewSlots = 4;
@@ -4636,7 +4636,86 @@ void ShowItemMenu(HitItem h)
         finally { g.SmoothingMode = old; }
     }
 
-    void DrawWeatherOutfit(Graphics g, Rectangle card, CsWeatherInfo w, double temp, int band, IslandPalette.Spec pal, bool light)
+    void DrawOutfitSummary(Graphics g, Rectangle seg, CsWeatherInfo w, double temp, int band, IslandPalette.Spec pal, bool light, Color tint)
+    {
+        int badgeD = S(26);
+        int badgeX = seg.X + S(9), badgeY = seg.Y + (seg.Height - badgeD) / 2;
+        using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(badgeX, badgeY, badgeD, badgeD), S(13)))
+        using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(badgeX, badgeY, badgeD, badgeD + 1),
+            MixColor(tint, Color.White, 0.34f), MixColor(tint, Color.Black, 0.12f), 90f))
+            g.FillPath(bg, bp);
+        using (SolidBrush ring = new SolidBrush(Color.FromArgb(48, 255, 255, 255))) g.FillEllipse(ring, badgeX + S(1), badgeY + S(1), badgeD - S(2), badgeD - S(2));
+        using (SolidBrush core = new SolidBrush(MixColor(tint, Color.White, 0.18f))) g.FillEllipse(core, badgeX + S(3), badgeY + S(3), badgeD - S(6), badgeD - S(6));
+        DrawOutfitThermo(g, new RectangleF(badgeX, badgeY, badgeD, badgeD), band, temp, tint);
+
+        int tx = badgeX + badgeD + S(6);
+        string title = I18n.T("islandOutfitTitle") + " · " + Math.Round(temp).ToString("0") + "°";
+        string label = I18n.T("islandOutfitLabel_" + OutfitBandKeys[band]);
+        Color labelCol = light ? MixColor(tint, Color.Black, 0.28f) : MixColor(tint, Color.White, 0.34f);
+        using (Font ft = F(8.2f, FontStyle.Regular))
+        using (Font fl = F(13.2f, FontStyle.Bold))
+        {
+            float titleW = MW(g, title, ft), labelW = MW(g, label, fl);
+            float blockH = ft.GetHeight() + S(1) + fl.GetHeight();
+            float ty = seg.Y + (seg.Height - blockH) / 2f;
+            Txt(g, title, ft, pal.Sub, tx, ty);
+            Txt(g, label, fl, labelCol, tx, ty + ft.GetHeight() + S(1));
+            int textW = (int)Math.Ceiling(Math.Max(titleW, labelW)) + S(3);
+
+            List<string> items = new List<string>(OutfitItems[band]);
+            bool rainy = OutfitRainy(w);
+            if (rainy)
+            {
+                if (items.Count < 4) items.Add("umbrella");
+                else items[items.Count - 1] = "umbrella";
+            }
+            int iconsStart = tx + textW + S(5);
+            int iconsEnd = seg.Right - S(5);
+            int avail = iconsEnd - iconsStart, n = items.Count;
+            int gap = S(3);
+            if (avail >= S(36) && n > 0)
+            {
+                int tw = Math.Min(S(27), (avail - (n - 1) * gap) / n);
+                if (tw < S(20)) tw = Math.Max(S(18), (avail - (n - 1) * gap) / n);
+                if (tw >= S(18))
+                {
+                    int total = n * tw + (n - 1) * gap;
+                    int sx = iconsStart + (iconsEnd - iconsStart - total) / 2;
+                    int tileH = S(38), tileY = seg.Y + (seg.Height - tileH) / 2;
+                    Color iconFill = light ? MixColor(tint, Color.White, 0.18f) : MixColor(tint, pal.Text, 0.16f);
+                    Color iconStroke = MixColor(tint, Color.Black, light ? 0.30f : 0.38f);
+                    for (int i = 0; i < n; i++)
+                    {
+                        Rectangle tr = new Rectangle(sx + i * (tw + gap), tileY, tw, tileH);
+                        using (GraphicsPath tp = HubForm.RoundedPath(tr, S(8)))
+                        {
+                            using (SolidBrush tb = new SolidBrush(light ? Color.FromArgb(168, 255, 255, 255) : Color.FromArgb(26, 255, 255, 255)))
+                                g.FillPath(tb, tp);
+                            using (Pen tpen = new Pen(Color.FromArgb(light ? 46 : 42, tint), Math.Max(1f, Sf(1f)))) g.DrawPath(tpen, tp);
+                        }
+                        float isz = S(16.5f);
+                        RectangleF ib = new RectangleF(tr.X + (tr.Width - isz) / 2f, tr.Y + S(3.5f), isz, isz);
+                        DrawOutfitItem(g, ib, items[i], iconFill, iconStroke);
+                        string cap = I18n.T("islandOutfitItem_" + items[i]);
+                        float cs = 6.8f;
+                        using (Font fcm = F(cs, FontStyle.Regular))
+                        {
+                            float cw0 = MW(g, cap, fcm);
+                            if (cw0 > tw - S(2)) cs = Math.Max(5.2f, cs * (tw - S(2)) / cw0 - 0.1f);
+                        }
+                        using (Font fc = F(cs, FontStyle.Regular))
+                        {
+                            float cw = MW(g, cap, fc);
+                            Txt(g, cap, fc, pal.Sub, tr.X + (tr.Width - cw) / 2f, tr.Y + S(22));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 合并成一行：着装建议 + 带伞建议 + 紫外线 + 空气质量
+    void DrawWeatherSummary(Graphics g, Rectangle card, CsWeatherInfo w, double temp, int band, IslandPalette.Spec pal, bool light)
     {
         Color tint = OutfitAccent(band);
         SmoothingMode old = g.SmoothingMode;
@@ -4651,86 +4730,13 @@ void ShowItemMenu(HitItem h)
                     g.FillPath(bg, cp);
                 using (Pen pen = new Pen(Color.FromArgb(light ? 74 : 64, tint), Math.Max(1f, Sf(1f)))) g.DrawPath(pen, cp);
             }
-
-            // 左：温度计圆徽 + 标题 / 档位
-            int badgeD = S(32);
-            int badgeX = card.X + S(12), badgeY = card.Y + (card.Height - badgeD) / 2;
-            using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(badgeX, badgeY, badgeD, badgeD), S(16)))
-            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(badgeX, badgeY, badgeD, badgeD + 1),
-                MixColor(tint, Color.White, 0.34f), MixColor(tint, Color.Black, 0.12f), 90f))
-                g.FillPath(bg, bp);
-            using (SolidBrush ring = new SolidBrush(Color.FromArgb(48, 255, 255, 255))) g.FillEllipse(ring, badgeX + S(1), badgeY + S(1), badgeD - S(2), badgeD - S(2));
-            using (SolidBrush core = new SolidBrush(MixColor(tint, Color.White, 0.18f))) g.FillEllipse(core, badgeX + S(3), badgeY + S(3), badgeD - S(6), badgeD - S(6));
-            DrawOutfitThermo(g, new RectangleF(badgeX, badgeY, badgeD, badgeD), band, temp, tint);
-
-            int tx = badgeX + badgeD + S(8);
-            using (Font ft = F(9.2f, FontStyle.Regular))
-                Txt(g, I18n.T("islandOutfitTitle") + " · " + Math.Round(temp).ToString("0") + "°", ft, pal.Sub, tx, card.Y + S(8));
-            Color labelCol = light ? MixColor(tint, Color.Black, 0.28f) : MixColor(tint, Color.White, 0.34f);
-            using (Font fl = F(15.2f, FontStyle.Bold))
-                Txt(g, I18n.T("islandOutfitLabel_" + OutfitBandKeys[band]), fl, labelCol, tx, card.Y + S(24));
-
-            // 中：3–4 个服饰图形小卡
-            List<string> items = new List<string>(OutfitItems[band]);
-            bool rainy = OutfitRainy(w);
-            if (rainy)
-            {
-                if (items.Count < 4) items.Add("umbrella");
-                else items[items.Count - 1] = "umbrella";
-            }
-            int midL = card.X + S(138), midR = card.X + S(324);
-            int tw = S(40), gap = S(5), n = items.Count;
-            int total = n * tw + (n - 1) * gap;
-            int sx = midL + (midR - midL - total) / 2;
-            int tileH = card.Height - S(12), tileY = card.Y + S(6);
-            Color iconFill = light ? MixColor(tint, Color.White, 0.18f) : MixColor(tint, pal.Text, 0.16f);
-            Color iconStroke = MixColor(tint, Color.Black, light ? 0.30f : 0.38f);
-            for (int i = 0; i < n; i++)
-            {
-                Rectangle tr = new Rectangle(sx + i * (tw + gap), tileY, tw, tileH);
-                using (GraphicsPath tp = HubForm.RoundedPath(tr, S(10)))
-                {
-                    using (SolidBrush tb = new SolidBrush(light ? Color.FromArgb(168, 255, 255, 255) : Color.FromArgb(26, 255, 255, 255)))
-                        g.FillPath(tb, tp);
-                    using (Pen tpen = new Pen(Color.FromArgb(light ? 46 : 42, tint), Math.Max(1f, Sf(1f)))) g.DrawPath(tpen, tp);
-                }
-                float isz = S(23);
-                RectangleF ib = new RectangleF(tr.X + (tr.Width - isz) / 2f, tr.Y + S(4), isz, isz);
-                DrawOutfitItem(g, ib, items[i], iconFill, iconStroke);
-                using (Font fc = F(8.6f, FontStyle.Regular))
-                {
-                    string cap = I18n.T("islandOutfitItem_" + items[i]);
-                    float cw = MW(g, cap, fc);
-                    Txt(g, cap, fc, pal.Sub, tr.X + (tr.Width - cw) / 2f, tr.Y + S(30));
-                }
-            }
-
-            // 细分隔线
-            int divX = card.X + S(330);
-            using (Pen dv = new Pen(light ? Color.FromArgb(22, pal.Text) : Color.FromArgb(26, 255, 255, 255), Math.Max(1f, Sf(1f))))
-                g.DrawLine(dv, divX, card.Y + S(11), divX, card.Bottom - S(11));
-
-            // 右：穿搭公式 + 一句提示
-            int ax = card.X + S(342), avail = card.Right - ax - S(14);
-            if (avail < S(120)) return;
-            string line = I18n.T("islandOutfitLine_" + OutfitBandKeys[band]);
-            string tip = I18n.T(rainy ? "islandOutfitRainTip" : "islandOutfitTip_" + OutfitBandKeys[band]);
-            float size = 12.4f;
-            using (Font fm = F(size, FontStyle.Bold))
-            {
-                float lw = MW(g, line, fm);
-                if (lw > avail) size = Math.Max(9.6f, size * avail / lw - 0.2f);
-            }
-            using (Font f1 = F(size, FontStyle.Bold))
-                Txt(g, line, f1, pal.Text, ax, card.Y + S(10));
-            float tipSize = 9.4f;
-            using (Font tm = F(tipSize, FontStyle.Regular))
-            {
-                float twd = MW(g, tip, tm);
-                if (twd > avail) tipSize = Math.Max(7.6f, tipSize * avail / twd - 0.2f);
-            }
-            using (Font f2 = F(tipSize, FontStyle.Regular))
-                Txt(g, tip, f2, rainy ? (light ? MixColor(tint, Color.Black, 0.25f) : MixColor(tint, Color.White, 0.38f)) : pal.Sub, ax, card.Y + S(30));
+            int outfitW = (int)Math.Round(card.Width * 0.385f);
+            Rectangle outfitSeg = new Rectangle(card.X, card.Y, outfitW, card.Height);
+            Rectangle adviceSeg = new Rectangle(card.X + outfitW, card.Y, card.Right - card.X - outfitW, card.Height);
+            DrawOutfitSummary(g, outfitSeg, w, temp, band, pal, light, tint);
+            DrawWeatherAdviceInto(g, adviceSeg, w, pal, light);
+            using (Pen dv = new Pen(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(26, 255, 255, 255), Math.Max(1f, Sf(1f))))
+                g.DrawLine(dv, adviceSeg.X, card.Y + S(11), adviceSeg.X, card.Bottom - S(11));
         }
         finally { g.SmoothingMode = old; }
     }
@@ -4800,70 +4806,54 @@ void ShowItemMenu(HitItem h)
 
     void DrawWeatherAdviceSeg(Graphics g, Rectangle seg, string kind, Color tint, string title, string val, string sub, IslandPalette.Spec pal, bool light)
     {
-        int badgeD = S(30);
-        int bx = seg.X + S(10), by = seg.Y + (seg.Height - badgeD) / 2;
+        int badgeD = S(26);
+        int bx = seg.X + S(8), by = seg.Y + (seg.Height - badgeD) / 2;
         DrawAdviceBadge(g, new Rectangle(bx, by, badgeD, badgeD), tint, kind);
-        int tx = bx + badgeD + S(8);
-        int maxW = seg.Right - tx - S(8);
-        if (maxW < S(30)) return;
+        int tx = bx + badgeD + S(6);
+        int maxW = seg.Right - tx - S(4);
+        if (maxW < S(24)) return;
         Color valCol = light ? MixColor(tint, Color.Black, 0.25f) : MixColor(tint, Color.White, 0.42f);
-        DrawAdviceText(g, title, FontStyle.Regular, pal.Sub, tx, seg.Y + S(5), maxW, 8.4f, 7.2f);
-        DrawAdviceText(g, val, FontStyle.Bold, valCol, tx, seg.Y + S(17), maxW, 11.8f, 8.6f);
-        DrawAdviceText(g, sub, FontStyle.Regular, pal.Sub, tx, seg.Y + S(34), maxW, 8.2f, 7.0f);
+        DrawAdviceText(g, title, FontStyle.Regular, pal.Sub, tx, seg.Y + S(9), maxW, 8.0f, 6.8f);
+        DrawAdviceText(g, val, FontStyle.Bold, valCol, tx, seg.Y + S(21), maxW, 11.4f, 8.2f);
+        DrawAdviceText(g, sub, FontStyle.Regular, pal.Sub, tx, seg.Y + S(38), maxW, 7.8f, 6.6f);
     }
 
-    void DrawWeatherAdvice(Graphics g, Rectangle card, CsWeatherInfo w, IslandPalette.Spec pal, bool light)
+    void DrawWeatherAdviceInto(Graphics g, Rectangle area, CsWeatherInfo w, IslandPalette.Spec pal, bool light)
     {
-        SmoothingMode old = g.SmoothingMode;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        try
+        bool rainy = WeatherRainLikely(w);
+        bool sunUmb = !rainy && SunUmbrellaRecommended(w);
+        Color uTint = rainy ? Color.FromArgb(58, 130, 220) : (sunUmb ? Color.FromArgb(238, 142, 48) : Color.FromArgb(64, 168, 136));
+        string uVal = I18n.T(rainy ? "islandAdviceUmbrellaRain" : (sunUmb ? "islandAdviceUmbrellaSun" : "islandAdviceUmbrellaNone"));
+        string uSub = I18n.T(rainy ? "islandAdviceUmbrellaRainSub" : (sunUmb ? "islandAdviceUmbrellaSunSub" : "islandAdviceUmbrellaNoneSub"));
+
+        bool hasUv = w != null && w.Uv >= 0;
+        string uvKey = hasUv ? UvLevelKey(w.Uv) : "";
+        Color uvTint = hasUv ? UvAccent(uvKey) : Color.FromArgb(120, 132, 152);
+        string uvVal = hasUv ? I18n.F("islandAdviceUvValueFmt", Math.Round(w.Uv).ToString("0"), I18n.T("islandAdviceUv_" + uvKey)) : I18n.T("islandAdviceNoData");
+        string uvSub = (hasUv && w.UvMax >= 0) ? I18n.F("islandAdviceUvMaxFmt", Math.Round(w.UvMax).ToString("0")) : "";
+
+        bool hasAqi = w != null && w.Aqi >= 0;
+        string aKey = hasAqi ? AqiLevelKey(w.Aqi) : "";
+        Color aTint = hasAqi ? AqiAccent(aKey) : Color.FromArgb(120, 132, 152);
+        string aVal = hasAqi ? I18n.F("islandAdviceAqiValueFmt", I18n.T("islandAdviceAqi_" + aKey), w.Aqi.ToString()) : I18n.T("islandAdviceNoData");
+        string aSub = (hasAqi && w.Pm25 >= 0) ? I18n.F("islandAdvicePmFmt", w.Pm25.ToString()) : "";
+
+        int segW = area.Width / 3;
+        string[] kinds = { "umbrella", "sun", "air" };
+        Color[] tints = { uTint, uvTint, aTint };
+        string[] titles = { I18n.T("islandAdviceUmbrellaTitle"), I18n.T("islandAdviceUvTitle"), I18n.T("islandAdviceAirTitle") };
+        string[] vals = { uVal, uvVal, aVal };
+        string[] subs = { uSub, uvSub, aSub };
+        for (int i = 0; i < 3; i++)
         {
-            using (GraphicsPath cp = HubForm.RoundedPath(card, S(14)))
+            Rectangle seg = new Rectangle(area.X + i * segW, area.Y, i == 2 ? area.Right - (area.X + i * segW) : segW, area.Height);
+            if (i > 0)
             {
-                Color c1 = light ? MixColor(pal.Bg1, Color.White, 0.42f) : MixColor(pal.Bg2, Color.White, 0.055f);
-                Color c2 = light ? MixColor(pal.Bg2, Color.White, 0.16f) : MixColor(pal.Bg1, pal.Accent, 0.04f);
-                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(card.X, card.Y, card.Width, card.Height + 1), c1, c2, 0f))
-                    g.FillPath(bg, cp);
-                Color bd = light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(24, 255, 255, 255);
-                using (Pen pen = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(pen, cp);
+                using (Pen dv = new Pen(light ? Color.FromArgb(24, pal.Text) : Color.FromArgb(24, 255, 255, 255), Math.Max(1f, Sf(1f))))
+                    g.DrawLine(dv, seg.X, area.Y + S(11), seg.X, area.Bottom - S(11));
             }
-
-            bool rainy = WeatherRainLikely(w);
-            bool sunUmb = !rainy && SunUmbrellaRecommended(w);
-            Color uTint = rainy ? Color.FromArgb(58, 130, 220) : (sunUmb ? Color.FromArgb(238, 142, 48) : Color.FromArgb(64, 168, 136));
-            string uVal = I18n.T(rainy ? "islandAdviceUmbrellaRain" : (sunUmb ? "islandAdviceUmbrellaSun" : "islandAdviceUmbrellaNone"));
-            string uSub = I18n.T(rainy ? "islandAdviceUmbrellaRainSub" : (sunUmb ? "islandAdviceUmbrellaSunSub" : "islandAdviceUmbrellaNoneSub"));
-
-            bool hasUv = w != null && w.Uv >= 0;
-            string uvKey = hasUv ? UvLevelKey(w.Uv) : "";
-            Color uvTint = hasUv ? UvAccent(uvKey) : Color.FromArgb(120, 132, 152);
-            string uvVal = hasUv ? I18n.F("islandAdviceUvValueFmt", Math.Round(w.Uv).ToString("0"), I18n.T("islandAdviceUv_" + uvKey)) : I18n.T("islandAdviceNoData");
-            string uvSub = (hasUv && w.UvMax >= 0) ? I18n.F("islandAdviceUvMaxFmt", Math.Round(w.UvMax).ToString("0")) : "";
-
-            bool hasAqi = w != null && w.Aqi >= 0;
-            string aKey = hasAqi ? AqiLevelKey(w.Aqi) : "";
-            Color aTint = hasAqi ? AqiAccent(aKey) : Color.FromArgb(120, 132, 152);
-            string aVal = hasAqi ? I18n.F("islandAdviceAqiValueFmt", I18n.T("islandAdviceAqi_" + aKey), w.Aqi.ToString()) : I18n.T("islandAdviceNoData");
-            string aSub = (hasAqi && w.Pm25 >= 0) ? I18n.F("islandAdvicePmFmt", w.Pm25.ToString()) : "";
-
-            int segW = card.Width / 3;
-            string[] kinds = { "umbrella", "sun", "air" };
-            Color[] tints = { uTint, uvTint, aTint };
-            string[] titles = { I18n.T("islandAdviceUmbrellaTitle"), I18n.T("islandAdviceUvTitle"), I18n.T("islandAdviceAirTitle") };
-            string[] vals = { uVal, uvVal, aVal };
-            string[] subs = { uSub, uvSub, aSub };
-            for (int i = 0; i < 3; i++)
-            {
-                Rectangle seg = new Rectangle(card.X + i * segW, card.Y, i == 2 ? card.Right - (card.X + i * segW) : segW, card.Height);
-                if (i > 0)
-                {
-                    using (Pen dv = new Pen(light ? Color.FromArgb(24, pal.Text) : Color.FromArgb(24, 255, 255, 255), Math.Max(1f, Sf(1f))))
-                        g.DrawLine(dv, seg.X, card.Y + S(10), seg.X, card.Bottom - S(10));
-                }
-                DrawWeatherAdviceSeg(g, seg, kinds[i], tints[i], titles[i], vals[i], subs[i], pal, light);
-            }
+            DrawWeatherAdviceSeg(g, seg, kinds[i], tints[i], titles[i], vals[i], subs[i], pal, light);
         }
-        finally { g.SmoothingMode = old; }
     }
 
     void PaintWeatherPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
@@ -4924,7 +4914,7 @@ void ShowItemMenu(HitItem h)
         string updatedH = (AppData.WeatherStamp > 0) ? new DateTime(AppData.WeatherStamp).ToString("HH:mm") : "--:--";
         string footL = I18n.F("islandPageWeatherUpdatedFmt", updatedH);
         int footY = r.Bottom - S(22);
-        int cyTop = top + S(35);
+        int cyTop = top + S(31);
 
         if (weatherTab == "hour")
         {
@@ -4952,7 +4942,7 @@ void ShowItemMenu(HitItem h)
             {
                 int gap = S(7);
                 int cellW = (right - left - gap * 5) / 6;
-                int cellH = Math.Min(S(121), footY - S(8) - cyTop);
+                int cellH = Math.Min(S(106), footY - S(8) - cyTop);
                 int start = baseIdx + weatherHourOffset;
                 DateTime nowH = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, 0, 0);
                 for (int i = 0; i < 6; i++)
@@ -4972,24 +4962,24 @@ void ShowItemMenu(HitItem h)
                             g.DrawPath(pen, cp);
                     }
                     int ccx = cr.X + cr.Width / 2;
-                    using (Font ft = F(10f, isNow ? FontStyle.Bold : FontStyle.Regular))
+                    using (Font ft = F(9.8f, isNow ? FontStyle.Bold : FontStyle.Regular))
                     {
                         string tl = isNow ? I18n.T("islandPageWeatherNow") : h.Time.ToString("HH:mm");
                         float tw = MW(g, tl, ft);
-                        Txt(g, tl, ft, isNow ? MixColor(pal.Accent, Color.White, light ? 0f : 0.45f) : pal.Sub, ccx - tw / 2f, cr.Y + S(9));
+                        Txt(g, tl, ft, isNow ? MixColor(pal.Accent, Color.White, light ? 0f : 0.45f) : pal.Sub, ccx - tw / 2f, cr.Y + S(7));
                     }
-                    float wisz = S(27);
-                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(28), wisz, wisz), h.Glyph, true, pal);
-                    using (Font ftt = F(16f, FontStyle.Bold))
+                    float wisz = S(25);
+                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(24), wisz, wisz), h.Glyph, true, pal);
+                    using (Font ftt = F(15.5f, FontStyle.Bold))
                     {
                         float tw = MW(g, h.Temp, ftt);
-                        Txt(g, h.Temp, ftt, pal.Text, ccx - tw / 2f, cr.Y + S(61));
+                        Txt(g, h.Temp, ftt, pal.Text, ccx - tw / 2f, cr.Y + S(51));
                     }
-                    using (Font fr = F(9f, FontStyle.Regular))
+                    using (Font fr = F(8.8f, FontStyle.Regular))
                     {
                         string rainTxt = I18n.F("islandPagePrecipFmt", h.Precip);
                         float tw = MW(g, rainTxt, fr);
-                        Txt(g, rainTxt, fr, pal.Sub, ccx - tw / 2f, cr.Y + cr.Height - S(22));
+                        Txt(g, rainTxt, fr, pal.Sub, ccx - tw / 2f, cr.Y + cr.Height - S(20));
                     }
                 }
             }
@@ -5010,7 +5000,7 @@ void ShowItemMenu(HitItem h)
             {
                 int gap = S(7);
                 int cellW = (right - left - gap * 6) / 7;
-                int cellH = Math.Min(S(123), footY - S(8) - cyTop);
+                int cellH = Math.Min(S(105), footY - S(8) - cyTop);
                 double mn = ds[0].Lo, mx = ds[0].Hi;
                 for (int i = 1; i < ds.Count; i++) { if (ds[i].Lo < mn) mn = ds[i].Lo; if (ds[i].Hi > mx) mx = ds[i].Hi; }
                 if (mx - mn < 1) mx = mn + 1;
@@ -5029,33 +5019,33 @@ void ShowItemMenu(HitItem h)
                             g.DrawPath(pen, cp);
                     }
                     int ccx = cr.X + cr.Width / 2;
-                    using (Font fd = F(11f, FontStyle.Bold))
+                    using (Font fd = F(10.6f, FontStyle.Bold))
                     {
                         string dn = WeekName(d.Date, true);
                         float tw = MW(g, dn, fd);
-                        Txt(g, dn, fd, isToday ? MixColor(pal.Accent, Color.White, light ? 0f : 0.5f) : pal.Text, ccx - tw / 2f, cr.Y + S(8));
+                        Txt(g, dn, fd, isToday ? MixColor(pal.Accent, Color.White, light ? 0f : 0.5f) : pal.Text, ccx - tw / 2f, cr.Y + S(6));
                     }
-                    using (Font fdt = F(8.5f, FontStyle.Regular))
+                    using (Font fdt = F(8.2f, FontStyle.Regular))
                     {
                         string dt = d.Date.ToString("MM/dd");
                         float tw = MW(g, dt, fdt);
-                        Txt(g, dt, fdt, pal.Sub, ccx - tw / 2f, cr.Y + S(23));
+                        Txt(g, dt, fdt, pal.Sub, ccx - tw / 2f, cr.Y + S(20));
                     }
-                    float wisz = S(25);
-                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(38), wisz, wisz), d.Glyph, true, pal);
-                    using (Font fh = F(13.5f, FontStyle.Bold))
-                    using (Font fl = F(10f, FontStyle.Regular))
+                    float wisz = S(23);
+                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(32), wisz, wisz), d.Glyph, true, pal);
+                    using (Font fh = F(13f, FontStyle.Bold))
+                    using (Font fl = F(9.6f, FontStyle.Regular))
                     {
                         string hi = Math.Round(d.Hi).ToString("0") + "°";
                         string lo = Math.Round(d.Lo).ToString("0") + "°";
                         float hw = MW(g, hi, fh), lw = MW(g, lo, fl);
                         float sx = ccx - (hw + S(5) + lw) / 2f;
-                        Txt(g, hi, fh, pal.Text, sx, cr.Y + S(66));
-                        Txt(g, lo, fl, pal.Sub, sx + hw + S(5), cr.Y + S(70));
+                        Txt(g, hi, fh, pal.Text, sx, cr.Y + S(57));
+                        Txt(g, lo, fl, pal.Sub, sx + hw + S(5), cr.Y + S(60));
                     }
                     // 温度区间条
                     int barW = Math.Min(S(44), Math.Max(S(20), cellW - S(24)));
-                    int barX = ccx - barW / 2, barY = cr.Y + S(92);
+                    int barX = ccx - barW / 2, barY = cr.Y + S(84);
                     Rectangle track = new Rectangle(barX, barY, barW, S(3));
                     using (GraphicsPath tp = HubForm.RoundedPath(track, S(2)))
                     using (SolidBrush tb = new SolidBrush(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(28, 255, 255, 255))) g.FillPath(tb, tp);
@@ -5079,16 +5069,15 @@ void ShowItemMenu(HitItem h)
             }
         }
 
-        // 着装建议（图形化）+ 带伞 / 紫外线 / 空气质量信息条：位于天气卡与页脚之间；天气页单独加高到 ExpHWeather 以留足空间
+        // 着装建议 + 带伞建议 + 紫外线 + 空气质量合并为一行；天气页高度相应收紧到 ExpHWeather
         double outfitTemp;
         bool hasOutfit = TryWeatherTemp(w, out outfitTemp);
-        int outfitH = S(56);
-        int outfitY = footY - S(8) - outfitH;
-        int adviceH = S(52);
-        int adviceY = outfitY - S(10) - adviceH;
-        DrawWeatherAdvice(g, new Rectangle(left, adviceY, right - left, adviceH), w, pal, light);
         if (hasOutfit)
-            DrawWeatherOutfit(g, new Rectangle(left, outfitY, right - left, outfitH), w, outfitTemp, OutfitBandIndex(outfitTemp), pal, light);
+        {
+            int summaryH = S(60);
+            int summaryY = footY - S(8) - summaryH;
+            DrawWeatherSummary(g, new Rectangle(left, summaryY, right - left, summaryH), w, outfitTemp, OutfitBandIndex(outfitTemp), pal, light);
+        }
 
         // 页脚
         using (Font ff = F(8.5f, FontStyle.Regular))
