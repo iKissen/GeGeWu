@@ -10555,6 +10555,17 @@ namespace DesktopGrids
             Island.ShowModule("todo");
         }
 
+        // 传书面板左栏/组件抽屉的「待办」：打开待办挂历（日历页），与灵动岛内喝水/活动提醒页区分开
+        public void OpenCalendar()
+        {
+            if (!AppData.EventsEnabled) return;
+            if (eventsForm == null || eventsForm.IsDisposed) eventsForm = new ReminderForm();
+            eventsForm.Show();
+            if (eventsForm.WindowState == FormWindowState.Minimized) eventsForm.WindowState = FormWindowState.Normal;
+            eventsForm.BringToFront();
+            eventsForm.Activate();
+        }
+
         // 极磁状态气泡（下载完成等），不受「收到消息桌面通知」开关影响
         public void ShowDmBalloon(string text)
         {

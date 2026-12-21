@@ -10357,7 +10357,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             }
             // 组件抽屉：待办 / 音乐 / 更多（常驻最左侧竖排，点击打开组件；显隐与偏好设置同步）
             railTodo = RailButton("📅");
-            railTodo.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenEvents(); if (railTodo != null) railTodo.Invalidate(); };
+            railTodo.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenCalendar(); if (railTodo != null) railTodo.Invalidate(); };
             railTodo.Paint += delegate(object s, PaintEventArgs pe)
             {
                 int c = 0; try { c = Reminders.TodayOpenCount(); } catch { }
@@ -17718,7 +17718,7 @@ class RailMoreForm : Form
         {
             switch (id)
             {
-                case "todo": if (TrayApp.Current != null) TrayApp.Current.OpenEvents(); break;
+                case "todo": if (TrayApp.Current != null) TrayApp.Current.OpenCalendar(); break;
                 case "weather": Weather.Open(); break;
                 case "music": if (TrayApp.Current != null) TrayApp.Current.OpenMusic(); break;
                 case "notes": Notes.ShowHub(); break;
