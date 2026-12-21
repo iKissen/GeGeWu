@@ -180,6 +180,14 @@ echo [1/3] GeGeWu.exe
 /resource:skins\figures\male_full.png,fig_male_full.png ^
 /resource:skins\figures\female_full.png,fig_female_full.png ^
 /resource:skins\figures\group.png,fig_group.png ^
+/resource:skins\figures\male_spring.png,fig_male_spring.png ^
+/resource:skins\figures\male_summer.png,fig_male_summer.png ^
+/resource:skins\figures\male_autumn.png,fig_male_autumn.png ^
+/resource:skins\figures\male_winter.png,fig_male_winter.png ^
+/resource:skins\figures\female_spring.png,fig_female_spring.png ^
+/resource:skins\figures\female_summer.png,fig_female_summer.png ^
+/resource:skins\figures\female_autumn.png,fig_female_autumn.png ^
+/resource:skins\figures\female_winter.png,fig_female_winter.png ^
 /resource:res\moli.wav,moli.wav ^
 /resource:res\medal_personal.png,medal_personal.png ^
 ChuanShu.cs DesktopGrids.cs DownloadManager.cs BtEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs

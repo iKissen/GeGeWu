@@ -227,9 +227,10 @@ namespace DesktopGrids
         public bool IsSelf;
         public string Group = "我的好友";   // 好友分组（好友管理器可改）
         public string Remark = "";          // 好友备注（好友管理器可改，peers.txt 第 9 字段）
-        // 个人形象（与头像分开）：对端是否设置过、选的是男/女、或自定义形象图片（base64）
+        // 个人形象（与头像分开）：对端是否设置过、选的是男/女、季节穿搭；FigureData 仅兼容旧版自定义图片
         public bool FigureSet;
         public string FigureGender = "";
+        public string FigureOutfit = "";
         public string FigureData = "";
         public int Level = -1;              // 对端格格坞等级索引（0-21）；-1=未知，随 Hello 广播同步
         public bool Pinned;                 // S1：置顶该好友（本地偏好，peers.txt 第 11 字段）
@@ -282,7 +283,8 @@ namespace DesktopGrids
         public bool Read;                  // 已读回执：对方是否已读我发出的这条消息（仅我发出的消息有意义）
         public bool FigureSet;             // 发送方的「个人形象」设置（与头像无关）
         public string FigureGender = "";   // male / female
-        public string FigureData = "";     // 自定义形象图片（base64，未自定义为空）
+        public string FigureOutfit = "";   // spring / summer / autumn / winter
+        public string FigureData = "";     // 旧版自定义形象图片（新版恒为空，仅兼容读取）
         public DateTime Time = DateTime.Now;
 
         public Dictionary<string, string> ToDict()
@@ -302,6 +304,7 @@ namespace DesktopGrids
             d["Read"] = Read ? "1" : "0";
             d["FigureSet"] = FigureSet ? "1" : "0";
             d["FigureGender"] = FigureGender ?? "";
+            d["FigureOutfit"] = FigureOutfit ?? "";
             d["FigureData"] = FigureData ?? "";
             d["TimeTicks"] = Time.Ticks.ToString();
             return d;
@@ -331,6 +334,7 @@ namespace DesktopGrids
             m.Read = CsNet.Get(d, "Read", "0") != "0";
             m.FigureSet = CsNet.Get(d, "FigureSet", "0") != "0";
             m.FigureGender = CsNet.Get(d, "FigureGender", "");
+            m.FigureOutfit = CsNet.Get(d, "FigureOutfit", "");
             m.FigureData = CsNet.Get(d, "FigureData", "");
             int tp; int.TryParse(CsNet.Get(d, "TcpPort", "0"), out tp); m.TcpPort = tp;
             long ticks;
@@ -455,7 +459,8 @@ namespace DesktopGrids
             p.Uid = CsNet.Uid(); p.IP = CsNet.LocalIP(); p.IsSelf = true;
             p.Name = CsNet.DisplayName(); p.Status = AppData.CsStatus;
             p.Sign = AppData.CsSign; p.AvatarKey = AppData.CsAvatarKey; p.Avatar = AppData.CsAvatar;
-            p.FigureSet = AppData.CsFigureSet; p.FigureGender = AppData.CsAvatarGender; p.FigureData = "";
+            p.FigureSet = AppData.CsFigureSet; p.FigureGender = AppData.CsAvatarGender;
+            p.FigureOutfit = FigureArt.OutfitOf(AppData.CsFigureOutfit); p.FigureData = "";
             return p;
         }
 
@@ -1267,7 +1272,8 @@ namespace DesktopGrids
             hello.AvatarData = CsUi.SelfAvatarData();
             hello.FigureSet = AppData.CsFigureSet;
             hello.FigureGender = AppData.CsAvatarGender;
-            hello.FigureData = CsUi.SelfFigureData();
+            hello.FigureOutfit = FigureArt.OutfitOf(AppData.CsFigureOutfit);
+            hello.FigureData = "";
             hello.TcpPort = CsNet.TcpPort;
             hello.Status = AppData.CsStatus;
             return hello;
@@ -1505,7 +1511,7 @@ namespace DesktopGrids
                     p.IP = ip ?? CsNet.IpOf(m.From); p.Name = m.Name; p.Status = st;
                     p.Sign = m.Sign; p.AvatarKey = m.AvatarKey; p.LastSeen = DateTime.Now.Ticks;
                     p.AvatarData = m.AvatarData ?? ""; p.TcpPort = m.TcpPort > 0 ? m.TcpPort : CsNet.TcpPort;
-                    p.FigureSet = m.FigureSet; p.FigureGender = m.FigureGender ?? ""; p.FigureData = m.FigureData ?? "";
+                    p.FigureSet = m.FigureSet; p.FigureGender = m.FigureGender ?? ""; p.FigureOutfit = m.FigureOutfit ?? ""; p.FigureData = m.FigureData ?? "";
                     int peerLv;                       // 对端等级随 Hello 广播，空值为旧版本对端（未知）
                     if (int.TryParse(m.Level, out peerLv) && peerLv >= 0 && peerLv < Level.Count) p.Level = peerLv;
                     becameOnline = nowOnline && !wasOnline;
@@ -6001,6 +6007,36 @@ namespace DesktopGrids
     static class FigureArt
     {
         public static readonly Dictionary<string, bool> Overrides = new Dictionary<string, bool>();
+        public static readonly string[] Outfits = { "spring", "summer", "autumn", "winter" };
+
+        public static bool IsOutfitKey(string key)
+        {
+            return key == "spring" || key == "summer" || key == "autumn" || key == "winter";
+        }
+
+        // 默认穿搭：3-5 春、6-8 夏、9-11 秋、12-2 冬
+        public static string CurrentSeasonKey()
+        {
+            int m = DateTime.Now.Month;
+            if (m >= 3 && m <= 5) return "spring";
+            if (m >= 6 && m <= 8) return "summer";
+            if (m >= 9 && m <= 11) return "autumn";
+            return "winter";
+        }
+
+        // 用户已选季节就用已选，否则跟随当前季节
+        public static string OutfitOf(string saved)
+        {
+            return IsOutfitKey(saved) ? saved : CurrentSeasonKey();
+        }
+
+        public static string OutfitNameKey(string outfit)
+        {
+            if (outfit == "summer") return "csFigureSummer";
+            if (outfit == "autumn") return "csFigureAutumn";
+            if (outfit == "winter") return "csFigureWinter";
+            return "csFigureSpring";
+        }
 
         public static bool IsDefaultKey(string key)
         {
@@ -6094,10 +6130,55 @@ namespace DesktopGrids
             return female ? fullFemale : fullMale;
         }
 
-        // 形象区专用：全身立绘按 contain 缩放到圆角卡片内、底部对齐；缺资源时退回半身插画
-        public static void DrawFull(Graphics g, Rectangle r, bool female)
+        static readonly Dictionary<string, Bitmap> seasonArts = new Dictionary<string, Bitmap>();
+        static readonly HashSet<string> seasonTried = new HashSet<string>();
+
+        // 季节穿搭全身立绘（skins/figures/{male|female}_{spring|summer|autumn|winter}.png）
+        static Bitmap SeasonalArt(bool female, string outfit)
         {
-            Bitmap art = FullArt(female);
+            if (!IsOutfitKey(outfit)) outfit = CurrentSeasonKey();
+            string tail = (female ? "female_" : "male_") + outfit;
+            if (seasonTried.Contains(tail))
+            {
+                Bitmap cached;
+                return seasonArts.TryGetValue(tail, out cached) ? cached : null;
+            }
+            seasonTried.Add(tail);
+            try
+            {
+                using (Stream st = typeof(FigureArt).Assembly.GetManifestResourceStream("fig_" + tail + ".png"))
+                {
+                    if (st != null)
+                    {
+                        using (Image img = Image.FromStream(st))
+                        {
+                            Bitmap bmp = new Bitmap(img);
+                            seasonArts[tail] = bmp;
+                            return bmp;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static bool HasAllSeasonArt
+        {
+            get
+            {
+                foreach (bool fem in new bool[] { false, true })
+                    foreach (string o in Outfits)
+                        if (SeasonalArt(fem, o) == null) return false;
+                return true;
+            }
+        }
+
+        // 形象区专用：季节穿搭全身立绘按 contain 缩放到圆角卡片内、底部对齐；缺资源时退回旧立绘/半身插画
+        public static void DrawFull(Graphics g, Rectangle r, bool female, string outfit)
+        {
+            Bitmap art = SeasonalArt(female, outfit);
+            if (art == null) art = FullArt(female);
             if (art == null) { Draw(g, r, female, 0, false); return; }
             GraphicsState st = g.Save();
             try
@@ -6116,6 +6197,24 @@ namespace DesktopGrids
                 }
             }
             finally { g.Restore(st); }
+        }
+
+        public static void DrawFull(Graphics g, Rectangle r, bool female)
+        {
+            DrawFull(g, r, female, CurrentSeasonKey());
+        }
+
+        // 方形预览：季节穿搭全身立绘居中显示
+        public static Bitmap RenderFull(bool female, string outfit, int side)
+        {
+            int s = Math.Max(16, side);
+            Bitmap bmp = new Bitmap(s, s, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                DrawFull(g, new Rectangle(0, 0, s, s), female, outfit);
+            }
+            return bmp;
         }
 
         const float ArtRim = 225f;
@@ -7064,56 +7163,45 @@ static class CsUi
             };
         }
 
-        // 设置自己的个人形象（男 / 女）：资料弹窗与偏好设置共用同一份配置，任一处理即生效
+        // 当前生效的季节穿搭：未手动选择时跟随当前季节
+        public static string FigureOutfitKey()
+        {
+            return FigureArt.OutfitOf(AppData.CsFigureOutfit);
+        }
+
+        public static bool IsAutoFigureOutfit()
+        {
+            return !FigureArt.IsOutfitKey(AppData.CsFigureOutfit);
+        }
+
+        // 设置自己的个人形象性别（男 / 女）：资料弹窗与偏好设置共用同一份配置，任一处理即生效
         public static void SetSelfFigure(bool female)
         {
             AppData.CsAvatarGender = female ? "female" : "male";
             AppData.CsFigureSet = true;
-            AppData.CsFigure = "";           // 选了男/女就取消自定义形象
-            AppData.SaveSettings();
-            RefreshFigureEverywhere();
-        }
-
-        // 自定义个人形象（裁剪后的图片路径）：与头像分开保存，随 Hello 广播给对端
-        public static void SetSelfFigureImage(string path)
-        {
-            AppData.CsFigure = path ?? "";
-            AppData.CsFigureSet = !string.IsNullOrEmpty(AppData.CsFigure);
-            AppData.SaveSettings();
-            RefreshFigureEverywhere();
-        }
-
-        // 清除自定义形象：回到男女形象（没选过男/女则继续轮播）
-        public static void ClearSelfFigure()
-        {
             AppData.CsFigure = "";
-            AppData.CsFigureSet = false;
             AppData.SaveSettings();
             RefreshFigureEverywhere();
         }
 
-        // 选择自定义形象：选图 → 微信式裁剪（拖动 / 缩放）→ 存到 data\figure.png
-        public static void PickCustomFigure(IWin32Window owner)
+        // 季节穿搭：spring / summer / autumn / winter（个人版仅限内置四季，不再支持自定义图片）
+        public static void SetSelfFigureOutfit(string outfit)
         {
-            using (OpenFileDialog d = new OpenFileDialog())
-            {
-                d.Title = I18n.T("csFigurePick");
-                d.Filter = "图片|*.png;*.jpg;*.jpeg;*.bmp;*.gif";
-                if (d.ShowDialog(owner) != DialogResult.OK) return;
-                using (AvatarCropForm c = new AvatarCropForm(d.FileName, I18n.T("csFigureCrop"), I18n.T("csFigureCropTip")))
-                {
-                    if (c.ShowDialog(owner) != DialogResult.OK || c.Result == null) return;
-                    string dir = CsNet.DataDir();
-                    string path = Path.Combine(dir, "figure.png");
-                    try
-                    {
-                        Directory.CreateDirectory(dir);
-                        using (Bitmap b = new Bitmap(c.Result)) b.Save(path, ImageFormat.Png);
-                    }
-                    catch { return; }
-                    SetSelfFigureImage(path);
-                }
-            }
+            if (!FigureArt.IsOutfitKey(outfit)) return;
+            AppData.CsFigureOutfit = outfit;
+            AppData.CsFigureSet = true;
+            AppData.CsFigure = "";
+            AppData.SaveSettings();
+            RefreshFigureEverywhere();
+        }
+
+        // 恢复默认：跟随当前季节穿搭
+        public static void ResetSelfFigureOutfit()
+        {
+            AppData.CsFigureOutfit = "";
+            AppData.CsFigureSet = true;
+            AppData.SaveSettings();
+            RefreshFigureEverywhere();
         }
 
         static void RefreshFigureEverywhere()
@@ -7269,28 +7357,10 @@ static class CsUi
             catch { return ""; }
         }
 
-        // 自己的自定义形象（160px PNG base64），随 Hello 广播；与头像数据互不影响
+        // 个人形象已改为内置四季穿搭，不再上传/广播自定义图片
         public static string SelfFigureData()
         {
-            try
-            {
-                if (string.IsNullOrEmpty(AppData.CsFigure) || !File.Exists(AppData.CsFigure)) return "";
-                using (Image img = Image.FromFile(AppData.CsFigure))
-                using (Bitmap bmp = new Bitmap(160, 160))
-                {
-                    using (Graphics g = Graphics.FromImage(bmp))
-                    {
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(img, 0, 0, 160, 160);
-                    }
-                    using (MemoryStream ms = new MemoryStream())
-                    {
-                        bmp.Save(ms, ImageFormat.Png);
-                        return Convert.ToBase64String(ms.ToArray());
-                    }
-                }
-            }
-            catch { return ""; }
+            return "";
         }
 
         // 用对端传来的头像数据解码绘制；无数据时回退内置头像键或默认首字圆底
@@ -7993,7 +8063,8 @@ static class CsUi
         Panel head, left, right, foot;
         Label stepTag, dots;
         Button prevBtn, nextBtn, skipBtn;
-        FigureTile tileMale, tileFemale, tileCustom;   // 第 1 步个人形象：全身立绘卡片
+        FigureTile[] seasonTiles = new FigureTile[4];   // 第 1 步个人形象：春夏秋冬穿搭卡片
+        FigurePick genderPick;
         bool en = AppData.Lang == "en";
 
         public CsOnboardForm()
@@ -8089,7 +8160,7 @@ static class CsUi
             nextBtn.Text = step == Steps - 1 ? (en ? "Done, open Chuanshu ✓" : "完成，打开传书 ✓") : (en ? "Next ›" : "下一步 ›");
 
             left.Controls.Clear(); right.Controls.Clear();
-            tileMale = tileFemale = tileCustom = null;   // 旧卡片已被移除，避免选中态刷到失效控件
+            seasonTiles = new FigureTile[4]; genderPick = null;   // 旧卡片已被移除，避免选中态刷到失效控件
             if (step == 0) StepProfile();
             else if (step == 1) StepDiscover();
             else if (step == 2) StepCompat();
@@ -8125,34 +8196,47 @@ static class CsUi
             sign.Leave += delegate { AppData.CsSign = sign.Text.Trim(); Save(); ChuanShu.RefreshProfile(); };
             y += 68;
             right.Controls.Add(Fld(en ? "形象 Figure" : "个人形象", y));
-            // 个人形象：全身立绘卡片点选（与「我的资料」「偏好设置」一致），不再用文字按钮
-            int fy = y + 24;
-            tileMale = new FigureTile();
-            tileMale.Caption = I18n.T("csFigureMale");
-            tileMale.SetBounds(Dpi.S(120), Dpi.S(fy), Dpi.S(92), Dpi.S(80));
-            tileMale.Picked += delegate { CsUi.SetSelfFigure(false); Save(); ChuanShu.RefreshProfile(); RefreshFigureTiles(); };
-            right.Controls.Add(tileMale);
-            tileFemale = new FigureTile();
-            tileFemale.Female = true;
-            tileFemale.Caption = I18n.T("csFigureFemale");
-            tileFemale.SetBounds(Dpi.S(220), Dpi.S(fy), Dpi.S(92), Dpi.S(80));
-            tileFemale.Picked += delegate { CsUi.SetSelfFigure(true); Save(); ChuanShu.RefreshProfile(); RefreshFigureTiles(); };
-            right.Controls.Add(tileFemale);
-            tileCustom = new FigureTile();
-            tileCustom.IsCustom = true;
-            tileCustom.Caption = I18n.T("csFigureCustom");
-            tileCustom.SetBounds(Dpi.S(320), Dpi.S(fy), Dpi.S(92), Dpi.S(80));
-            tileCustom.Picked += delegate { CsUi.PickCustomFigure(this); RefreshFigureTiles(); };
-            right.Controls.Add(tileCustom);
+            // 个人形象：内置四季穿搭点选（禁止自定义图片），上方切换男女
+            genderPick = new FigurePick();
+            genderPick.Female = AppData.CsAvatarGender == "female";
+            genderPick.SetBounds(Dpi.S(466), Dpi.S(y), Dpi.S(112), Dpi.S(24));
+            genderPick.Font = new Font("Microsoft YaHei", 8.5f);
+            genderPick.Changed += delegate { CsUi.SetSelfFigure(genderPick.Female); Save(); ChuanShu.RefreshProfile(); RefreshFigureTiles(); };
+            right.Controls.Add(genderPick);
+            int fy = y + 30;
+            for (int i = 0; i < 4; i++)
+            {
+                FigureTile tile = new FigureTile();
+                tile.Outfit = FigureArt.Outfits[i];
+                tile.Caption = I18n.T(FigureArt.OutfitNameKey(tile.Outfit));
+                tile.SetBounds(Dpi.S(120 + i * 112), Dpi.S(fy), Dpi.S(106), Dpi.S(94));
+                tile.Picked += delegate { CsUi.SetSelfFigureOutfit(tile.Outfit); Save(); ChuanShu.RefreshProfile(); RefreshFigureTiles(); };
+                seasonTiles[i] = tile;
+                right.Controls.Add(tile);
+            }
+            Label figHint = new Label();
+            figHint.Text = I18n.T("csFigureSeasonHint");
+            figHint.ForeColor = FQ.Hint; figHint.BackColor = Color.Transparent;
+            figHint.Font = new Font("Microsoft YaHei", 8f);
+            figHint.AutoEllipsis = true;
+            figHint.SetBounds(Dpi.S(120), Dpi.S(fy + 98), Dpi.S(458), Dpi.S(20));
+            right.Controls.Add(figHint);
             RefreshFigureTiles();
         }
 
         void RefreshFigureTiles()
         {
-            bool custom = !string.IsNullOrEmpty(AppData.CsFigure) && File.Exists(AppData.CsFigure);
-            if (tileMale != null) { tileMale.Selected = !custom && AppData.CsAvatarGender != "female"; tileMale.Invalidate(); }
-            if (tileFemale != null) { tileFemale.Selected = !custom && AppData.CsAvatarGender == "female"; tileFemale.Invalidate(); }
-            if (tileCustom != null) { tileCustom.CustomPath = custom ? AppData.CsFigure : ""; tileCustom.Selected = custom; tileCustom.Invalidate(); }
+            string key = CsUi.FigureOutfitKey();
+            bool female = AppData.CsAvatarGender == "female";
+            if (genderPick != null) { genderPick.Female = female; genderPick.Invalidate(); }
+            for (int i = 0; i < 4; i++)
+            {
+                FigureTile t = seasonTiles[i];
+                if (t == null) continue;
+                t.Female = female;
+                t.Selected = t.Outfit == key;
+                t.Invalidate();
+            }
         }
 
         void StepDiscover()
@@ -11945,6 +12029,7 @@ class CsGroupFilesForm : Form
         bool shapeFigure;                   // 当前形象是否为默认矢量人物（未设置头像）
         bool shapeRotate;                   // 未设置形象时男女轮播
         bool shapeFemale;                   // 轮播起点 / 显式性别
+        string shapeOutfit = "spring";      // 季节穿搭（spring/summer/autumn/winter）
         string shapeName = "";              // 轮播相位（与标题头像同一名字，保证同步）
         int shapeFrame;                     // 形象动画帧（呼吸、眨眼、轮播共用）
         System.Windows.Forms.Timer shapeTimer;
@@ -13289,7 +13374,7 @@ class CsGroupFilesForm : Form
                 if (shapeRotate) fem = FigureArt.RotationFemale(shapeName);
                 Rectangle fdst = new Rectangle(r.X + Dpi.S(4), r.Y + Dpi.S(2),
                     Math.Max(8, r.Width - Dpi.S(8)), Math.Max(8, r.Height - Dpi.S(4)));
-                FigureArt.DrawFull(g, fdst, fem);
+                FigureArt.DrawFull(g, fdst, fem, shapeOutfit);
                 return;
             }
             using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(8)))
@@ -13321,7 +13406,7 @@ class CsGroupFilesForm : Form
             {
                 bool fem = shapeFemale;
                 if (shapeRotate) fem = FigureArt.RotationFemale(shapeName);
-                bmp = FigureArt.Render(fem, Dpi.S(220), shapeFrame, false);
+                bmp = FigureArt.RenderFull(fem, shapeOutfit, Dpi.S(260));
                 temp = true;
             }
             if (bmp == null) return;
@@ -13463,7 +13548,7 @@ class CsGroupFilesForm : Form
             {
                 shapeCap.Text = selfCard ? I18n.T("csMyShape") : I18n.T("csPeerShape");
                 shapeName = nm;
-                string figFile = selfCard ? AppData.CsFigure : "";
+                string figFile = "";   // 个人形象已禁止自定义，自己始终使用内置四季穿搭
                 string figData = selfCard ? "" : (p != null ? (p.FigureData ?? "") : "");
                 bool hasFile = !string.IsNullOrEmpty(figFile) && File.Exists(figFile);
                 bool hasData = !string.IsNullOrEmpty(figData);
@@ -13490,6 +13575,9 @@ class CsGroupFilesForm : Form
                     shapeFemale = selfCard
                         ? (AppData.CsAvatarGender == "female")
                         : ((p != null && p.FigureSet) ? p.FigureGender == "female" : FigureArt.FemaleOf("", nm));
+                    shapeOutfit = selfCard
+                        ? CsUi.FigureOutfitKey()
+                        : FigureArt.OutfitOf(p != null ? p.FigureOutfit : "");
                     lastShapeKey = "";
                     if (shapeBmp != null) { try { shapeBmp.Dispose(); } catch { } shapeBmp = null; }
                 }
@@ -17676,11 +17764,12 @@ class RailMoreForm : Form
 class FigureTile : Control
 {
     public bool Female;
-    public bool IsCustom;        // 自定义卡片：未选图时显示占位，不画默认形象
-    public string CustomPath = "";
+    public string Outfit = "spring";   // spring / summer / autumn / winter
+    public bool Dark;                  // 深色偏好设置卡片内使用深色底
     public bool Selected;
     public string Caption = "";
     public event EventHandler Picked;
+    bool hovered;
 
     public FigureTile()
     {
@@ -17693,61 +17782,32 @@ class FigureTile : Control
 
     protected override void OnClick(EventArgs e) { if (Picked != null) Picked(this, EventArgs.Empty); base.OnClick(e); }
 
-    protected override void OnMouseEnter(EventArgs e) { Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+        Color fill;
+        if (Dark)
+            fill = Selected ? Color.FromArgb(72, Theme.Accent) : (hovered ? Color.FromArgb(42, 46, 56) : Color.FromArgb(34, 38, 47));
+        else
+            fill = Selected ? Color.FromArgb(48, FQ.Accent) : (hovered ? Color.FromArgb(250, 252, 255) : Color.FromArgb(210, 255, 255, 255));
+        Color border = Selected ? (Dark ? Theme.Accent : FQ.Accent) : (Dark ? Color.FromArgb(60, 66, 78) : FQ.Border);
         using (GraphicsPath path = BubblePanel.RoundRect(r, Dpi.S(10)))
         {
-            using (SolidBrush b = new SolidBrush(Selected ? Color.FromArgb(48, FQ.Accent) : Color.FromArgb(210, 255, 255, 255)))
-                g.FillPath(b, path);
-            using (Pen pen = new Pen(Selected ? FQ.Accent : FQ.Border, Selected ? Dpi.S(2) : 1f))
-                g.DrawPath(pen, path);
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
+            using (Pen pen = new Pen(border, Selected ? Dpi.S(2) : 1f)) g.DrawPath(pen, path);
         }
         Rectangle art = new Rectangle(Dpi.S(6), Dpi.S(4), Width - Dpi.S(12), Height - Dpi.S(26));
-        if (!string.IsNullOrEmpty(CustomPath) && File.Exists(CustomPath))
-        {
-            try
-            {
-                using (Image img = Image.FromFile(CustomPath))
-                {
-                    float sc = Math.Min((float)art.Width / img.Width, (float)art.Height / img.Height);
-                    int w = Math.Max(1, (int)(img.Width * sc)), h = Math.Max(1, (int)(img.Height * sc));
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(img, art.X + (art.Width - w) / 2, art.Y + (art.Height - h) / 2, w, h);
-                }
-            }
-            catch { }
-        }
-        else if (IsCustom)
-        {
-            // 自定义未选择：纯白底 + 加号占位，不画默认形象
-            using (GraphicsPath cp = BubblePanel.RoundRect(art, Dpi.S(8)))
-            using (SolidBrush wb = new SolidBrush(Color.FromArgb(252, 253, 254, 255)))
-                g.FillPath(wb, cp);
-            using (Pen pp = new Pen(Color.FromArgb(170, FQ.Accent), Math.Max(2f, (float)Dpi.S(3))))
-            {
-                pp.StartCap = System.Drawing.Drawing2D.LineCap.Round;
-                pp.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                int cx = art.X + art.Width / 2, cy = art.Y + art.Height / 2;
-                int s = Math.Max(Dpi.S(7), Math.Min(art.Width, art.Height) / 4);
-                g.DrawLine(pp, cx - s, cy, cx + s, cy);
-                g.DrawLine(pp, cx, cy - s, cx, cy + s);
-            }
-        }
-        else
-        {
-            try { FigureArt.DrawFull(g, art, Female); }
-            catch { }
-        }
-        using (SolidBrush tb = new SolidBrush(Selected ? FQ.Accent : FQ.Text))
+        try { FigureArt.DrawFull(g, art, Female, Outfit); } catch { }
+        Color capCol = Selected ? (Dark ? Color.FromArgb(255, 214, 102) : FQ.Accent) : (Dark ? Color.FromArgb(206, 213, 224) : FQ.Text);
+        using (SolidBrush tb = new SolidBrush(capCol))
         {
             StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString(Caption, Font, tb, new RectangleF(0, Height - Dpi.S(20), Width, Dpi.S(18)), sf);
+            g.DrawString(Caption, Font, tb, new RectangleF(0, Height - Dpi.S(22), Width, Dpi.S(19)), sf);
         }
     }
 }
@@ -17755,7 +17815,6 @@ class FigureTile : Control
 class FigurePick : Control
     {
         public bool Female;
-        public bool Custom;      // 已使用自定义形象时，男/女都不高亮
         public event EventHandler Changed;
         bool hotMale, hotFemale;
 
@@ -17805,8 +17864,8 @@ class FigurePick : Control
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            DrawPill(g, MaleRect, I18n.T("csFigureMale"), !Custom && !Female, hotMale);
-            DrawPill(g, FemaleRect, I18n.T("csFigureFemale"), !Custom && Female, hotFemale);
+            DrawPill(g, MaleRect, I18n.T("csFigureMale"), !Female, hotMale);
+            DrawPill(g, FemaleRect, I18n.T("csFigureFemale"), Female, hotFemale);
         }
 
         void DrawPill(Graphics g, Rectangle r, string text, bool on, bool hot)
@@ -17833,7 +17892,8 @@ class FigurePick : Control
         ToolTip tips = new ToolTip();
         LevelMeter lvMeter;
         List<CsContactCell> contactCells = new List<CsContactCell>();
-        FigureTile tileMale, tileFemale, tileCustom;   // 个人形象：图片直选
+        FigureTile[] seasonTiles = new FigureTile[4];   // 个人形象：春夏秋冬穿搭
+        FigurePick genderPick;
 
         public CsProfileForm()
         {
@@ -17843,7 +17903,7 @@ class FigurePick : Control
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false; MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(Dpi.S(400), Dpi.S(560));
+            ClientSize = new Size(Dpi.S(420), Dpi.S(604));
             BackColor = FQ.Card;
             ForeColor = FQ.Text;
             Font = new Font("Microsoft YaHei", 9.5f);
@@ -18023,33 +18083,40 @@ class FigurePick : Control
                 contactCells.Add(cell);
             }
 
-            // 个人形象：直接展示形象图片点选（男 / 女 / 自定义）
+            // 个人形象：内置春夏秋冬四季穿搭（禁止自定义图片），男女形象在右上切换
             Label figLab = new Label();
             figLab.Text = I18n.T("csFigure");
             figLab.ForeColor = FQ.Text;
             figLab.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
-            figLab.SetBounds(Dpi.S(22), Dpi.S(398), Dpi.S(90), Dpi.S(20));
+            figLab.SetBounds(Dpi.S(22), Dpi.S(398), Dpi.S(120), Dpi.S(20));
             Controls.Add(figLab);
 
-            tileMale = new FigureTile();
-            tileMale.Caption = I18n.T("csFigureMale");
-            tileMale.SetBounds(Dpi.S(22), Dpi.S(420), Dpi.S(112), Dpi.S(92));
-            tileMale.Picked += delegate { CsUi.SetSelfFigure(false); RefreshFigureTiles(); };
-            Controls.Add(tileMale);
+            genderPick = new FigurePick();
+            genderPick.Female = AppData.CsAvatarGender == "female";
+            genderPick.SetBounds(Dpi.S(290), Dpi.S(396), Dpi.S(108), Dpi.S(24));
+            genderPick.Font = new Font("Microsoft YaHei", 8.5f);
+            genderPick.Changed += delegate { CsUi.SetSelfFigure(genderPick.Female); RefreshFigureTiles(); };
+            Controls.Add(genderPick);
 
-            tileFemale = new FigureTile();
-            tileFemale.Female = true;
-            tileFemale.Caption = I18n.T("csFigureFemale");
-            tileFemale.SetBounds(Dpi.S(144), Dpi.S(420), Dpi.S(112), Dpi.S(92));
-            tileFemale.Picked += delegate { CsUi.SetSelfFigure(true); RefreshFigureTiles(); };
-            Controls.Add(tileFemale);
+            for (int i = 0; i < 4; i++)
+            {
+                FigureTile tile = new FigureTile();
+                tile.Outfit = FigureArt.Outfits[i];
+                tile.Caption = I18n.T(FigureArt.OutfitNameKey(tile.Outfit));
+                tile.SetBounds(Dpi.S(22 + i * 96), Dpi.S(424), Dpi.S(90), Dpi.S(106));
+                tile.Picked += delegate { CsUi.SetSelfFigureOutfit(tile.Outfit); RefreshFigureTiles(); };
+                seasonTiles[i] = tile;
+                Controls.Add(tile);
+            }
 
-            tileCustom = new FigureTile();
-            tileCustom.IsCustom = true;
-            tileCustom.Caption = I18n.T("csFigureCustom");
-            tileCustom.SetBounds(Dpi.S(266), Dpi.S(420), Dpi.S(112), Dpi.S(92));
-            tileCustom.Picked += delegate { CsUi.PickCustomFigure(this); RefreshFigureTiles(); };
-            Controls.Add(tileCustom);
+            Label figHint = new Label();
+            figHint.Text = I18n.T("csFigureSeasonHint");
+            figHint.ForeColor = FQ.Hint;
+            figHint.BackColor = Color.Transparent;
+            figHint.Font = new Font("Microsoft YaHei", 8f);
+            figHint.AutoEllipsis = true;
+            figHint.SetBounds(Dpi.S(22), Dpi.S(534), Dpi.S(376), Dpi.S(20));
+            Controls.Add(figHint);
             RefreshFigureTiles();
 
             Button done = new Button();
@@ -18059,7 +18126,7 @@ class FigurePick : Control
             done.FlatAppearance.MouseOverBackColor = Color.FromArgb(235, FQ.Accent);
             done.BackColor = FQ.Accent; done.ForeColor = Color.White;
             done.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
-            done.SetBounds(Dpi.S(296), Dpi.S(524), Dpi.S(82), Dpi.S(32));
+            done.SetBounds(Dpi.S(316), Dpi.S(560), Dpi.S(82), Dpi.S(32));
             done.Click += delegate { Close(); };
             Controls.Add(done);
 
@@ -18068,22 +18135,16 @@ class FigurePick : Control
 
         void RefreshFigureTiles()
         {
-            bool custom = !string.IsNullOrEmpty(AppData.CsFigure) && File.Exists(AppData.CsFigure);
-            if (tileMale != null)
+            string key = CsUi.FigureOutfitKey();
+            bool female = AppData.CsAvatarGender == "female";
+            if (genderPick != null) { genderPick.Female = female; genderPick.Invalidate(); }
+            for (int i = 0; i < 4; i++)
             {
-                tileMale.Selected = !custom && AppData.CsAvatarGender != "female";
-                tileMale.Invalidate();
-            }
-            if (tileFemale != null)
-            {
-                tileFemale.Selected = !custom && AppData.CsAvatarGender == "female";
-                tileFemale.Invalidate();
-            }
-            if (tileCustom != null)
-            {
-                tileCustom.CustomPath = custom ? AppData.CsFigure : "";
-                tileCustom.Selected = custom;
-                tileCustom.Invalidate();
+                FigureTile t = seasonTiles[i];
+                if (t == null) continue;
+                t.Female = female;
+                t.Selected = t.Outfit == key;
+                t.Invalidate();
             }
         }
 
