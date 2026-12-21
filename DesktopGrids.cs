@@ -4541,7 +4541,7 @@ namespace DesktopGrids
             return BrandLogo.Render(size);
         }
 
-        // 版本奖章（关于页 logo / 联系作者迷你奖章）：优先读取内嵌透明底奖章 PNG，缺失时回退应用图标
+        // 版本奖章（关于页 logo）：优先读取内嵌透明底奖章 PNG，缺失时回退应用图标
         public static Bitmap VersionMedalBitmap(int size)
         {
             try
@@ -13360,7 +13360,6 @@ static class DesktopGuard
         const string AboutAuthorBlogUrl = "https://www.jianshu.com/u/0004b33328fe";
         Panel aboutContactChip, aboutAuthorPop;
         System.Windows.Forms.Timer aboutAuthorTimer;
-        Bitmap aboutMiniMedal;
         bool aboutAuthorPinned;
         int aboutAuthorHotLink;
         int scrollY = 0, maxScroll = 0, contentH = 0;
@@ -13506,7 +13505,6 @@ static class DesktopGuard
                 clockTimer.Stop(); clockTimer.Dispose();
                 if (wheelFilter != null) { Application.RemoveMessageFilter(wheelFilter); wheelFilter = null; }
                 if (aboutAuthorTimer != null) { try { aboutAuthorTimer.Stop(); aboutAuthorTimer.Dispose(); } catch { } aboutAuthorTimer = null; }
-                if (aboutMiniMedal != null) { try { aboutMiniMedal.Dispose(); } catch { } aboutMiniMedal = null; }
             };
         }
 
@@ -15654,7 +15652,6 @@ static class DesktopGuard
             if (aboutAuthorTimer != null) { try { aboutAuthorTimer.Stop(); aboutAuthorTimer.Dispose(); } catch { } aboutAuthorTimer = null; }
             aboutAuthorPinned = false; aboutAuthorHotLink = 0;
             aboutAuthorPop = null; aboutContactChip = null;
-            if (aboutMiniMedal != null) { try { aboutMiniMedal.Dispose(); } catch { } aboutMiniMedal = null; }
 
             Panel card = Card(Dpi.S(22), Dpi.S(300));
 
@@ -15699,7 +15696,8 @@ static class DesktopGuard
             card.Controls.Add(edition);
 
             Label ver = new Label();
-            ver.Text = "DesktopTidy · " + I18n.T("version") + " " + AppData.AppVersion;
+            ver.Name = "aboutVersion";
+            ver.Text = "GeGeWu · " + I18n.T("version") + " " + AppData.AppVersion;
             ver.ForeColor = Theme.Hint;
             ver.Font = new Font("Microsoft YaHei", 9f, FontStyle.Regular);
             ver.TextAlign = ContentAlignment.MiddleLeft;
@@ -15727,7 +15725,7 @@ static class DesktopGuard
             feat.Size = new Size(card.Width, Dpi.S(24));
             card.Controls.Add(feat);
 
-            // 入口行：检查更新 + 联系作者（迷你奖章）；联系作者署名默认隐藏，悬停/点击迷你奖章才显示
+            // 入口行：检查更新 + 联系作者（纯文字按钮，不加 logo）；作者署名默认隐藏，悬停/点击联系作者才显示
             int chkW = Dpi.S(150), ctcW = Dpi.S(168), btnH = Dpi.S(36), btnGap = Dpi.S(12);
             int rowW = chkW + btnGap + ctcW;
             int rowX = (card.Width - rowW) / 2;
@@ -15752,7 +15750,6 @@ static class DesktopGuard
             };
             card.Controls.Add(chk);
 
-            aboutMiniMedal = Ui.VersionMedalBitmap(Dpi.S(22));
             Panel contact = new Panel();
             aboutContactChip = contact;
             contact.Name = "aboutContactChip";
@@ -15774,21 +15771,14 @@ static class DesktopGuard
                     using (Pen pen = new Pen(act || contactHover ? Theme.Accent : Theme.Border, Math.Max(1f, Dpi.F)))
                         g.DrawPath(pen, gp);
                 }
-                int isz = Dpi.S(22), ix = Dpi.S(12), iy = (contact.Height - isz) / 2;
-                if (aboutMiniMedal != null)
-                {
-                    using (ImageAttributes ia = new ImageAttributes())
-                    {
-                        ia.SetWrapMode(WrapMode.TileFlipXY);
-                        g.DrawImage(aboutMiniMedal, new Rectangle(ix, iy, isz, isz), 0, 0, aboutMiniMedal.Width, aboutMiniMedal.Height, GraphicsUnit.Pixel, ia);
-                    }
-                }
                 using (Font f = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold))
                 using (SolidBrush tb = new SolidBrush(act || contactHover ? Theme.Accent : Theme.Text))
+                using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
                 {
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
                     string txt = I18n.T("aboutContact");
-                    SizeF sz = g.MeasureString(txt, f);
-                    g.DrawString(txt, f, tb, ix + isz + Dpi.S(7), (contact.Height - sz.Height) / 2f - (Dpi.F * 0.5f));
+                    g.DrawString(txt, f, tb, new RectangleF(0, -Dpi.F * 0.4f, contact.Width, contact.Height), sf);
                 }
             };
             contact.MouseEnter += delegate { contactHover = true; contact.Invalidate(); AboutHoverAuthor(true); };
@@ -15803,7 +15793,7 @@ static class DesktopGuard
             uninstall.Click += delegate { TrayApp.Current.UninstallNow(); };
             card.Controls.Add(uninstall);
 
-            // 作者署名浮层：默认隐藏；只有悬停/点击迷你奖章才出现，鼠标移入浮层可点击邮箱/简书
+            // 作者署名浮层：默认隐藏；只有悬停/点击联系作者按钮才出现，鼠标移入浮层可点击邮箱/简书
             int popW = Dpi.S(320), popH = Dpi.S(92), arrowH = Dpi.S(8);
             Panel pop = new Panel();
             pop.Name = "aboutAuthorPop";
