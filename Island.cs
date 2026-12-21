@@ -1132,6 +1132,11 @@ class IslandForm : HubForm
         foreach (HitItem h in hits) if (h.Kind == kind) return true;
         return false;
     }
+    public Rectangle HitRectForProbe(string kind)
+    {
+        foreach (HitItem h in hits) if (h.Kind == kind) return h.R;
+        return Rectangle.Empty;
+    }
     public bool TriggerHitKindForProbe(string kind)
     {
         foreach (HitItem h in hits)
@@ -2833,65 +2838,83 @@ void ShowItemMenu(HitItem h)
         }
     }
 
-    int PagerW() { return S(108); }
+    int PagerW() { return S(26); }
 
-    void DrawPager(Graphics g, Rectangle r, int curPage, int totalPages, IslandPalette.Spec pal)
+    // 右侧竖列分页胶囊：上箭头 / 页码 / 下箭头；宽度与右上快速收起按钮一致
+    void DrawPager(Graphics g, Rectangle r, int curPage, int totalPages, IslandPalette.Spec pal, Point mp)
     {
         bool light = IsLightColor(pal.Bg1);
         Color bg = light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(14, 255, 255, 255);
         Color bd = light ? Color.FromArgb(30, pal.Text) : Color.FromArgb(22, 255, 255, 255);
-        using (GraphicsPath gp = HubForm.RoundedPath(r, r.Height / 2))
+        SmoothingMode oldSm = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
         {
-            using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
-            using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, gp);
-        }
-        int cy = r.Y + r.Height / 2;
-        Color chev = pal.Sub;
-        // 左箭头
-        Rectangle leftR = new Rectangle(r.X + S(2), r.Y, S(18), r.Height);
-        float lcx = leftR.X + leftR.Width / 2f;
-        using (Pen p = new Pen(chev, Math.Max(1.3f, Sf(1.5f))))
-        {
-            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
-            g.DrawLines(p, new PointF[] { new PointF(lcx + Sf(2.2f), cy - Sf(4)), new PointF(lcx - Sf(2.2f), cy), new PointF(lcx + Sf(2.2f), cy + Sf(4)) });
-        }
-        AddHit(leftR, "pagerprev", delegate { GoPage(PageIndex() - 1); });
-        // 页码
-        string num = (curPage + 1) + " / " + totalPages;
-        using (Font fn = F(10.5f, FontStyle.Bold))
-        {
-            float nw = MW(g, num, fn);
-            float nx = leftR.Right + Sf(1f);
-            Txt(g, num, fn, pal.Text, nx, cy - fn.GetHeight() / 2f + S(0.5f));
-            // 右箭头
-            Rectangle rightR = new Rectangle((int)Math.Round(nx + nw + S(3)), r.Y, S(18), r.Height);
-            float rcx = rightR.X + rightR.Width / 2f;
-            using (Pen p = new Pen(chev, Math.Max(1.3f, Sf(1.5f))))
+            using (GraphicsPath gp = HubForm.RoundedPath(r, r.Width / 2))
+            {
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+                using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, gp);
+            }
+            int zoneH = Math.Max(S(20), r.Height / 3);
+            Rectangle prevR = new Rectangle(r.X, r.Y, r.Width, zoneH);
+            Rectangle nextR = new Rectangle(r.X, r.Bottom - zoneH, r.Width, zoneH);
+            Rectangle midR = new Rectangle(r.X, prevR.Bottom, r.Width, Math.Max(1, nextR.Top - prevR.Bottom));
+            bool hovPrev = prevR.Contains(mp), hovNext = nextR.Contains(mp);
+            // 上下分区细分隔线
+            using (Pen sp = new Pen(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(22, 255, 255, 255), Math.Max(1f, Sf(1f))))
+            {
+                g.DrawLine(sp, r.X + S(6), midR.Y, r.Right - S(6), midR.Y);
+                g.DrawLine(sp, r.X + S(6), midR.Bottom, r.Right - S(6), midR.Bottom);
+            }
+            // 悬停底色
+            if (hovPrev || hovNext)
+            {
+                Rectangle hr = hovPrev ? Rectangle.Inflate(prevR, -S(2), -S(2)) : Rectangle.Inflate(nextR, -S(2), -S(2));
+                using (GraphicsPath hp = HubForm.RoundedPath(hr, Math.Max(S(6), hr.Width / 2)))
+                using (SolidBrush hb = new SolidBrush(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(24, 255, 255, 255)))
+                    g.FillPath(hb, hp);
+            }
+            int cx = r.X + r.Width / 2;
+            // 上箭头（上一页）
+            int cyPrev = prevR.Y + prevR.Height / 2;
+            using (Pen p = new Pen(hovPrev ? pal.Text : pal.Sub, Math.Max(1.3f, Sf(1.6f))))
             {
                 p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
-                g.DrawLines(p, new PointF[] { new PointF(rcx - Sf(2.2f), cy - Sf(4)), new PointF(rcx + Sf(2.2f), cy), new PointF(rcx - Sf(2.2f), cy + Sf(4)) });
+                g.DrawLines(p, new PointF[] {
+                    new PointF(cx - Sf(4.2f), cyPrev + Sf(2.0f)),
+                    new PointF(cx, cyPrev - Sf(2.2f)),
+                    new PointF(cx + Sf(4.2f), cyPrev + Sf(2.0f)) });
             }
-            AddHit(rightR, "pagernext", delegate { GoPage(PageIndex() + 1); });
-            // 分隔 + Tab 键帽
-            int sx = rightR.Right + S(3);
-            using (SolidBrush sb = new SolidBrush(light ? Color.FromArgb(36, pal.Text) : Color.FromArgb(30, 255, 255, 255)))
-                g.FillRectangle(sb, sx, cy - S(6), Math.Max(1, S(1)), S(12));
-            int kw = S(28), kh = S(15);
-            Rectangle kr = new Rectangle(sx + S(5), cy - kh / 2, kw, kh);
-            using (GraphicsPath kp = HubForm.RoundedPath(kr, S(4)))
+            AddHit(prevR, "pagerprev", delegate { GoPage(PageIndex() - 1); });
+            // 页码（紧凑写法 1/3，两位数时自动缩小字号）
+            string num = (curPage + 1) + "/" + totalPages;
+            float px = 10.5f;
+            using (Font ft = F(px, FontStyle.Bold))
             {
-                using (SolidBrush kb = new SolidBrush(light ? Color.FromArgb(30, pal.Text) : Color.FromArgb(28, 255, 255, 255))) g.FillPath(kb, kp);
-                using (Pen kpen = new Pen(light ? Color.FromArgb(44, pal.Text) : Color.FromArgb(36, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(kpen, kp);
+                float tw = MW(g, num, ft);
+                float maxW = Math.Max(1f, r.Width - Sf(6f));
+                if (tw > maxW) px = Math.Max(7.5f, px * maxW / tw);
             }
-            using (Font fk = new Font("Arial", 8.5f * Sc, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fn = F(px, FontStyle.Bold))
             using (StringFormat sf = new StringFormat())
-            using (SolidBrush tb = new SolidBrush(pal.Sub))
+            using (SolidBrush tb = new SolidBrush(pal.Text))
             {
                 sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
-                g.DrawString("Tab", fk, tb, new RectangleF(kr.X, kr.Y - S(0.5f), kr.Width, kr.Height), sf);
+                g.DrawString(num, fn, tb, new RectangleF(midR.X, midR.Y - Sf(0.5f), midR.Width, midR.Height), sf);
             }
-            AddHit(kr, "pagernext", delegate { GoPage(PageIndex() + 1); });
+            // 下箭头（下一页）
+            int cyNext = nextR.Y + nextR.Height / 2;
+            using (Pen p = new Pen(hovNext ? pal.Text : pal.Sub, Math.Max(1.3f, Sf(1.6f))))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+                g.DrawLines(p, new PointF[] {
+                    new PointF(cx - Sf(4.2f), cyNext - Sf(2.0f)),
+                    new PointF(cx, cyNext + Sf(2.2f)),
+                    new PointF(cx + Sf(4.2f), cyNext - Sf(2.0f)) });
+            }
+            AddHit(nextR, "pagernext", delegate { GoPage(PageIndex() + 1); });
         }
+        finally { g.SmoothingMode = oldSm; }
     }
 
     // ---- 天气图标（矢量，支持当前/逐时/7 天/右上角）----
@@ -3004,7 +3027,8 @@ void ShowItemMenu(HitItem h)
 
         int pc = PageCount();
         int pagerW = pc > 1 ? PagerW() : 0;
-        int tagLimit = availRight - (pc > 1 ? pagerW + S(10) : 0);
+        int gridRight = right - (pc > 1 ? pagerW + S(8) : 0);
+        int tagLimit = availRight;
         int gap = S(TagIconGap);
         int x = left + S(4);
 
@@ -3053,14 +3077,6 @@ void ShowItemMenu(HitItem h)
             x += tagH + gap;
         }
 
-        // 分页胶囊：紧跟标签；页面多时贴右侧但仍在信息区左边
-        if (pc > 1)
-        {
-            int px = Math.Min(x + S(7), availRight - pagerW);
-            if (px < left) px = left;
-            DrawPager(g, new Rectangle(px, tagY + S(2), pagerW, S(24)), PageIndex(), pc, pal);
-        }
-
         // 右侧：消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
         if (ms.Count > 0) DrawMsgEntry(g, ms, infoRight, top, pal);
         else DrawWeatherTime(g, infoRight, top, pal);
@@ -3074,7 +3090,8 @@ void ShowItemMenu(HitItem h)
         bool hasSlider = items != null && items.Count > Cols * rows;
         int rowBlockH = rows * S(ItemH) + (rows - 1) * S(RowGap);
         int gridStartY = rowLayout ? gridTop : gridTop + Math.Max(0, (areaBottom - gridTop - rowBlockH) / 2);
-        int cellW = Math.Max(1, (right - left) / Cols);
+        int cellW = Math.Max(1, (gridRight - left) / Cols);
+        int lblMax = Math.Min(S(58), Math.Max(S(30), cellW - S(4)));
         GraphicsState gs = g.Save();
         try
         {
@@ -3085,7 +3102,7 @@ void ShowItemMenu(HitItem h)
                 {
                     string es = En ? "No files in this tag" : "此标签暂无文件";
                     float ew = MW(g, es, f);
-                    Txt(g, es, f, pal.Sub, left + (right - left - ew) / 2f, gridTop + S(48));
+                    Txt(g, es, f, pal.Sub, left + (gridRight - left - ew) / 2f, gridTop + S(48));
                 }
             }
             for (int c = 0; c < Cols; c++)
@@ -3115,7 +3132,7 @@ void ShowItemMenu(HitItem h)
                     {
                         using (Font fl = F(11f, FontStyle.Regular))
                         {
-                            string lb = ClipToWidth(g, it.Label, fl, S(58));
+                            string lb = ClipToWidth(g, it.Label, fl, lblMax);
                             float lw = MW(g, lb, fl);
                             Txt(g, lb, fl, Color.FromArgb(hov ? 255 : 232, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
                         }
@@ -3130,11 +3147,18 @@ void ShowItemMenu(HitItem h)
         }
         finally { g.Restore(gs); }
 
-        // 溢出滑条：固定 210 高度内底部 3px 细条
+        // 右侧竖列分页：与右上「快速收起」同宽同列，位于其正下方，占右侧独立一列
+        if (pc > 1)
+        {
+            int pagerH = Math.Max(S(56), Math.Min(S(96), areaBottom - gridTop));
+            DrawPager(g, new Rectangle(right - pagerW, gridTop, pagerW, pagerH), PageIndex(), pc, pal, mp);
+        }
+
+        // 溢出滑条：固定 210 高度内底部 3px 细条（与图标网格同宽，不压右侧分页列）
         if (hasSlider)
         {
             int sy = r.Bottom - S(11);
-            int tx = left, tw2 = right - left;
+            int tx = left, tw2 = gridRight - left;
             using (GraphicsPath tp = HubForm.RoundedPath(new Rectangle(tx, sy, tw2, S(3)), S(2)))
             using (SolidBrush tb = new SolidBrush(pal.TileH)) g.FillPath(tb, tp);
             int totalCols = ColCount();
