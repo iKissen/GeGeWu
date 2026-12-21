@@ -1,0 +1,38 @@
+name: Sync to Gitee
+
+# 推送到 main 或打 tag 时，自动把仓库强制镜像到 Gitee；也可以在 Actions 页手动触发。
+# 需要在仓库 Settings → Secrets and variables → Actions 里配置两个 Secret：
+#   GITEE_SSH_KEY  你的 Gitee 账号 SSH 私钥（整段文本，含 BEGIN/END 行）
+#   GITEE_REPO     例如 git@gitee.com:yourname/gegewu.git
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: sync-gitee
+  cancel-in-progress: true
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push to Gitee
+        env:
+          GITEE_SSH_KEY: ${{ secrets.GITEE_SSH_KEY }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+        run: |
+          set -e
+          mkdir -p ~/.ssh
+          printf '%s\n' "$GITEE_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -t ed25519 gitee.com >> ~/.ssh/known_hosts 2>/dev/null
+          git remote add gitee "$GITEE_REPO"
+          git push --force gitee HEAD:refs/heads/main
+          git push --force gitee --tags
