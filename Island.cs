@@ -202,6 +202,20 @@ static class IslandPalette
         Island.Refresh();
         if (TrayApp.Current != null) TrayApp.Current.RefreshIslandPaletteMenu();
     }
+
+    // 双色胶囊底：左半强调色实块 + 右半底色渐变 + 中缝 + 上半高光（真实胶囊与设置页配色预览共用）
+    public static void PaintCapsule(Graphics g, int w, int h, Spec sp, float seamW)
+    {
+        using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, w, h + 1), sp.Bg1, sp.Bg2, 90f))
+            g.FillRectangle(bg, 0, 0, w, h);
+        int half = w / 2;
+        using (SolidBrush ab = new SolidBrush(sp.Accent)) g.FillRectangle(ab, 0, 0, half, h);
+        using (SolidBrush seam = new SolidBrush(Color.FromArgb(26, 255, 255, 255)))
+            g.FillRectangle(seam, half, 0, Math.Max(1f, seamW), h);
+        int hh = Math.Max(2, h / 2);
+        using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(0, 0, w + 1, hh), sp.InnerColor, Color.FromArgb(0, 255, 255, 255), 90f))
+            g.FillRectangle(hb, 0, 0, w, hh);
+    }
 }
 
 // 消息来源：待办(活动+喝水) › 微信 › 钉钉 › 飞书 › QQ › 格格传书
@@ -1777,16 +1791,7 @@ class IslandForm : HubForm
         using (Bitmap tex = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppPArgb))
         {
             using (Graphics cg = Graphics.FromImage(tex))
-            {
-                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, r.Width, r.Height + 1), pal.Bg1, pal.Bg2, 90f))
-                    cg.FillRectangle(bg, 0, 0, r.Width, r.Height);
-                using (SolidBrush ab = new SolidBrush(pal.Accent)) cg.FillRectangle(ab, 0, 0, half, r.Height);
-                using (SolidBrush seam = new SolidBrush(Color.FromArgb(26, 255, 255, 255)))
-                    cg.FillRectangle(seam, half, 0, Math.Max(1, S(1)), r.Height);
-                int hh = Math.Max(2, r.Height / 2);
-                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(0, 0, r.Width + 1, hh), pal.InnerColor, Color.FromArgb(0, 255, 255, 255), 90f))
-                    cg.FillRectangle(hb, 0, 0, r.Width, hh);
-            }
+                IslandPalette.PaintCapsule(cg, r.Width, r.Height, pal, S(1));
             using (GraphicsPath gp = HubForm.RoundedPath(r, Math.Max(1, rad)))
             using (TextureBrush tb = new TextureBrush(tex, WrapMode.Clamp))
                 g.FillPath(tb, gp);

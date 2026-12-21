@@ -5188,7 +5188,7 @@ namespace DesktopGrids
             { "desktopShortcut", "创建桌面快捷方式", "Create desktop shortcut" },
             { "wallWidget",     "显示壁纸挂件", "Show wallpaper widget" },
             { "islandWidget",   "显示灵动岛", "Show dynamic island" },
-            { "islandPaletteTitle", "灵动岛配色", "Island palette" },
+            { "islandPaletteTitle", "胶囊配色", "Capsule palette" },
             { "islandPalette_smoked", "烟熏玻璃 · 金", "Smoked glass · Gold" },
             { "islandPalette_obsidian", "曜石黑 · 暖橙", "Obsidian (amber)" },
             { "islandPalette_pearl", "珍珠白", "Pearl white" },
@@ -12812,6 +12812,91 @@ namespace DesktopGrids
         }
     }
 
+    // 设置页「胶囊配色」选项：直接画成该配色的迷你双色胶囊（左半强调色 + 右半底色，与真实胶囊同一套绘制），下方为名称；选中加主题色外环
+    class CapsuleSwatch : Control
+    {
+        const int CapH = 34;   // 胶囊高（逻辑像素）
+        readonly string key;
+        bool hover;
+
+        public CapsuleSwatch(string key, string label, bool selected)
+        {
+            this.key = key;
+            Text = label;
+            Selected = selected;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
+            Cursor = Cursors.Hand;
+            BackColor = Color.Transparent;
+        }
+
+        public string Key { get { return key; } }
+        public bool Selected { get; set; }
+
+        // 胶囊矩形：左右各留 5px 给选中外环
+        Rectangle CapRect
+        {
+            get
+            {
+                int pad = Dpi.S(5), h = Dpi.S(CapH);
+                return new Rectangle(pad, pad, Width - pad * 2, h);
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            IslandPalette.Spec sp = IslandPalette.Get(key);
+            Rectangle cr = CapRect;
+            int rad = cr.Height / 2;
+
+            // 胶囊底：与真实胶囊同一套绘制（离屏 PArgb 位图 + TextureBrush 沿圆角路径抗锯齿填充）
+            using (Bitmap tex = new Bitmap(cr.Width, cr.Height, PixelFormat.Format32bppPArgb))
+            {
+                using (Graphics cg = Graphics.FromImage(tex))
+                    IslandPalette.PaintCapsule(cg, cr.Width, cr.Height, sp, Dpi.S(1));
+                GraphicsState st = g.Save();
+                g.TranslateTransform(cr.X, cr.Y);
+                using (GraphicsPath gp = HubForm.RoundedPath(new Rectangle(0, 0, cr.Width, cr.Height), rad))
+                using (TextureBrush tb = new TextureBrush(tex, WrapMode.Clamp))
+                    g.FillPath(tb, gp);
+                g.Restore(st);
+            }
+
+            // 内景与收起态一致：左半圆点（无天气占位）+ 右半时间
+            int half = cr.Width / 2;
+            float cy = cr.Y + cr.Height / 2f;
+            float d = Dpi.S(7);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(220, sp.OnAccent)))
+                g.FillEllipse(b, cr.X + (half - d) / 2f, cy - d / 2f, d, d);
+            using (Font f = new Font("Microsoft YaHei", 10f, FontStyle.Bold))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (SolidBrush b = new SolidBrush(sp.Text))
+                g.DrawString("9:41", f, b, new RectangleF(cr.X + half, cr.Y - Dpi.S(1), cr.Width - half, cr.Height), sf);
+
+            // 选中外环 / 悬停细环
+            if (Selected || hover)
+            {
+                Rectangle rr = Rectangle.Inflate(cr, Dpi.S(3), Dpi.S(3));
+                using (GraphicsPath rp = HubForm.RoundedPath(rr, rr.Height / 2))
+                using (Pen pn = new Pen(Selected ? Theme.Accent : Theme.Hint, Math.Max(1f, Dpi.S(Selected ? 2 : 1))))
+                    g.DrawPath(pn, rp);
+            }
+
+            // 名称
+            using (Font f = new Font("Microsoft YaHei", 8.5f, Selected ? FontStyle.Bold : FontStyle.Regular))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (SolidBrush b = new SolidBrush(Selected ? Theme.Accent : Theme.Text))
+                g.DrawString(Text, f, b, new RectangleF(0, cr.Bottom + Dpi.S(5), Width, Dpi.S(16)), sf);
+        }
+    }
+
     // 偏好设置面板：左侧导航 + 右侧可滚动分组卡片
     class SettingsForm : Form
     {
@@ -13606,48 +13691,30 @@ namespace DesktopGrids
             Title(I18n.T("pageAppearance"), y);
 
             // ---- 卡片 1：灵动岛 ----
-            int c1h = Dpi.S(578);
+            int c1h = Dpi.S(622);
             Panel c1 = Card(y + Dpi.S(28), c1h);
             CardLabel(c1, I18n.T("islandIslandCard"), 22, 16);
 
-            // 配色 8 套（4 列 × 2 行，带双色小圆点）
+            // 胶囊配色 8 套（4 列 × 2 行，直接画成该配色的迷你胶囊 + 名称）
             CardLabel(c1, I18n.T("islandPaletteTitle"), 22, 52);
-            PaintEventHandler swatch = delegate(object s, PaintEventArgs pe)
-            {
-                Button bb = s as Button;
-                if (bb == null) return;
-                IslandPalette.Spec sp = IslandPalette.Get((string)bb.Tag);
-                Graphics g = pe.Graphics;
-                SmoothingMode old = g.SmoothingMode;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                int d = Dpi.S(13);
-                Rectangle r = new Rectangle(Dpi.S(10), (bb.Height - d) / 2, d, d);
-                using (GraphicsPath gp = new GraphicsPath())
-                {
-                    gp.AddEllipse(r);
-                    using (LinearGradientBrush lg = new LinearGradientBrush(rectangleF(r), sp.Accent, sp.Bg1, 45f)) g.FillPath(lg, gp);
-                    using (Pen pn = new Pen(Color.FromArgb(140, 255, 255, 255), 1f)) g.DrawPath(pn, gp);
-                }
-                g.SmoothingMode = old;
-            };
             for (int i = 0; i < IslandPalette.Keys.Length; i++)
             {
                 string key = IslandPalette.Keys[i];
                 int col = i % 4, row = i / 4;
-                Button b = SegButton(c1, "      " + IslandPalette.Name(key), AppData.IslandPalette == key,
-                    22 + col * Dpi.S(130), 78 + row * Dpi.S(40), Dpi.S(124));
-                b.Tag = key;
-                b.Paint += swatch;
-                b.Click += delegate { IslandPalette.Apply(key); Switch("appearance"); };
+                CapsuleSwatch sw = new CapsuleSwatch(key, IslandPalette.Name(key), AppData.IslandPalette == key);
+                sw.Location = new Point(Dpi.S(17 + col * 130), Dpi.S(74 + row * 62));
+                sw.Size = new Size(Dpi.S(130), Dpi.S(60));
+                sw.Click += delegate { IslandPalette.Apply(key); Switch("appearance"); };
+                c1.Controls.Add(sw);
             }
 
             // 停靠位置 4 选
-            CardLabel(c1, I18n.T("islandAnchorTitle"), 22, 172);
+            CardLabel(c1, I18n.T("islandAnchorTitle"), 22, 216);
             string[] aks = { "tc", "tl", "tr", "bc" };
             for (int i = 0; i < aks.Length; i++)
             {
                 string ak = aks[i];
-                Button b = SegButton(c1, I18n.T("islandAnchor_" + ak), AppData.IslandAnchor == ak, 22 + i * Dpi.S(126), 198, Dpi.S(120));
+                Button b = SegButton(c1, I18n.T("islandAnchor_" + ak), AppData.IslandAnchor == ak, 22 + i * Dpi.S(126), 242, Dpi.S(120));
                 b.Click += delegate
                 {
                     AppData.IslandAnchor = ak; AppData.SaveSettings(); Island.Relayout(); Switch("appearance");
@@ -13655,19 +13722,19 @@ namespace DesktopGrids
             }
 
             // 大小 3 档 + 图钉
-            CardLabel(c1, I18n.T("islandScaleTitle"), 22, 248);
+            CardLabel(c1, I18n.T("islandScaleTitle"), 22, 292);
             int[] scs = { 80, 100, 140 };
             for (int i = 0; i < scs.Length; i++)
             {
                 int v = scs[i];
-                Button b = SegButton(c1, v + "%", AppData.IslandScale == v, 22 + i * Dpi.S(96), 274, Dpi.S(90));
+                Button b = SegButton(c1, v + "%", AppData.IslandScale == v, 22 + i * Dpi.S(96), 318, Dpi.S(90));
                 b.Click += delegate { AppData.IslandScale = v; AppData.SaveSettings(); Island.Relayout(); Switch("appearance"); };
             }
             CheckBox pinCb = new CheckBox();
             pinCb.Text = I18n.T("islandPinTitle");
             pinCb.ForeColor = Theme.Text; pinCb.BackColor = Color.Transparent; pinCb.AutoSize = true;
             pinCb.Checked = AppData.IslandPinned;
-            pinCb.Location = new Point(Dpi.S(330), Dpi.S(282));
+            pinCb.Location = new Point(Dpi.S(330), Dpi.S(326));
             pinCb.CheckedChanged += delegate
             {
                 AppData.IslandPinned = pinCb.Checked;
@@ -13677,14 +13744,14 @@ namespace DesktopGrids
             c1.Controls.Add(pinCb);
 
             // 消息来源 6 项（顺序即优先级：待办 › 微信 › 钉钉 › 飞书 › QQ › 格格传书）
-            CardLabel(c1, I18n.T("islandMsgSourcesTitle"), 22, 324);
+            CardLabel(c1, I18n.T("islandMsgSourcesTitle"), 22, 368);
             Label srcHint = new Label();
             srcHint.Text = en ? "Priority follows this order; unread > 9 shows 9+, read items drop off automatically"
                               : "按此顺序取前几个显示；未读 >9 显示 9+，读完自动减少或消失";
             srcHint.ForeColor = Theme.Hint;
             srcHint.Font = new Font("Microsoft YaHei", 8f);
             srcHint.AutoSize = true;
-            srcHint.Location = new Point(Dpi.S(130), Dpi.S(327));
+            srcHint.Location = new Point(Dpi.S(130), Dpi.S(371));
             c1.Controls.Add(srcHint);
             for (int i = 0; i < IslandMsgs.Order.Length; i++)
             {
@@ -13693,7 +13760,7 @@ namespace DesktopGrids
                 cb.Text = I18n.T("islandSrc_" + mk);
                 cb.ForeColor = Theme.Text; cb.BackColor = Color.Transparent; cb.AutoSize = true;
                 cb.Checked = IslandMsgs.Enabled(mk);
-                cb.Location = new Point(Dpi.S(i % 2 == 0 ? 22 : 280), Dpi.S(354 + (i / 2) * Dpi.S(30)));
+                cb.Location = new Point(Dpi.S(i % 2 == 0 ? 22 : 280), Dpi.S(398 + (i / 2) * Dpi.S(30)));
                 cb.CheckedChanged += delegate
                 {
                     if (IslandMsgs.Enabled(mk) != cb.Checked) IslandMsgs.Toggle(mk);
@@ -13702,12 +13769,12 @@ namespace DesktopGrids
             }
 
             // 角标样式：数字 / 圆点
-            CardLabel(c1, I18n.T("islandBadgeTitle"), 22, 456);
+            CardLabel(c1, I18n.T("islandBadgeTitle"), 22, 500);
             string[] bks = { "num", "dot" };
             for (int i = 0; i < bks.Length; i++)
             {
                 string bk = bks[i];
-                Button b = SegButton(c1, I18n.T("islandBadge_" + bk), AppData.IslandBadgeMode == bk, 22 + i * Dpi.S(196), 482, Dpi.S(190));
+                Button b = SegButton(c1, I18n.T("islandBadge_" + bk), AppData.IslandBadgeMode == bk, 22 + i * Dpi.S(196), 526, Dpi.S(190));
                 b.Click += delegate
                 {
                     AppData.IslandBadgeMode = bk; AppData.SaveSettings();
@@ -13873,7 +13940,6 @@ namespace DesktopGrids
             c3.Controls.Add(lookHint);
         }
 
-        static RectangleF rectangleF(Rectangle r) { return new RectangleF(r.X, r.Y, r.Width, r.Height); }
 
         bool SkinSelected(string key)
         {
