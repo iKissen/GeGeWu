@@ -1213,6 +1213,13 @@ class IslandForm : HubForm
         if (g == null || !g.Enabled) AppData.IslandActiveTag = IslandGrids.DeskKey;
     }
 
+    // 实际排数：选了双排但图标数 ≤ 一排容量（10 个）时仍按单排从左到右显示，不强制换行
+    int EffectiveRows()
+    {
+        int pref = rowsCur >= 2 ? 2 : 1;
+        return pref == 2 && items != null && items.Count > Cols ? 2 : 1;
+    }
+
     void LoadItems(bool force)
     {
         EnsureActiveTag();
@@ -1223,7 +1230,7 @@ class IslandForm : HubForm
         items = IslandGrids.Items(key);
         itemsAt = DateTime.Now;
         rowsCur = IslandGrids.RowsOf(key);
-        int rows = rowsCur >= 2 ? 2 : 1;
+        int rows = EffectiveRows();
         int totalCols = Math.Max(1, (items.Count + rows - 1) / rows);
         int maxS = Math.Max(0, totalCols - Cols);
         if (scrollCols > maxS) scrollCols = maxS;
@@ -1243,9 +1250,10 @@ class IslandForm : HubForm
 
     int ColCount()
     {
-        int rows = rowsCur >= 2 ? 2 : 1;
+        int rows = EffectiveRows();
         return Math.Max(1, (items.Count + rows - 1) / rows);
     }
+    public int GridRowsForProbe { get { return EffectiveRows(); } }
     int PageCount() { return Math.Max(1, (ColCount() + Cols - 1) / Cols); }
     int PageIndex() { return Math.Max(0, Math.Min(PageCount() - 1, scrollCols / Cols)); }
     int MaxScroll()
@@ -2921,10 +2929,11 @@ void ShowItemMenu(HitItem h)
         // 图标排
         int gridTop = top + tagH + S(6);
         int areaBottom = r.Bottom - S(15);
-        int rows = two ? 2 : 1;
+        int rows = EffectiveRows();
+        bool rowLayout = rows >= 2;
         bool hasSlider = items != null && items.Count > Cols * rows;
         int rowBlockH = rows * S(ItemH) + (rows - 1) * S(RowGap);
-        int gridStartY = two ? gridTop : gridTop + Math.Max(0, (areaBottom - gridTop - rowBlockH) / 2);
+        int gridStartY = rowLayout ? gridTop : gridTop + Math.Max(0, (areaBottom - gridTop - rowBlockH) / 2);
         int cellW = Math.Max(1, (right - left) / Cols);
         GraphicsState gs = g.Save();
         try
