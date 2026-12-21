@@ -9521,6 +9521,7 @@ pullMsgs();setInterval(pullMsgs,2500);
         public CsMainForm()
         {
             Text = I18n.T("pageChuanshu");
+            Icon = Ui.AppIcon();   // 任务栏使用白鸽 logo，避免 WinForms 默认图标
             StartPosition = FormStartPosition.CenterScreen;
             WindowState = FormWindowState.Normal;
             MaximizeBox = false;
@@ -16263,6 +16264,7 @@ class CsGroupFilesForm : Form
         {
             gen = CsRemote.SessionGen;
             Text = I18n.T("csRmWinTitle") + peer;
+            Icon = Ui.AppIcon();
             Size = new Size(Dpi.S(1060), Dpi.S(700));
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(24, 27, 33);

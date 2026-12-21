@@ -2,12 +2,13 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using DesktopGrids;
 
 // 统一窗口外壳 v2：
-//  · 所有系统边框窗体在被看到之前就去掉 FormBorderStyle，换成 40px 自绘标题栏（徽标 + 标题 + 34×28 三键）
+//  · 所有系统边框窗体在被看到之前就去掉 FormBorderStyle，换成 40px 自绘标题栏（白鸽 logo + 标题 + 34×28 三键）
 //  · Win11 走 DWM 原生圆角 14 + 暗色边框 + 细描边；旧系统 / DWM 关闭时降级 SetWindowRgn 圆角
 //  · 无边框后由消息过滤器补回八向缩放（四边 6px / 四角 10px）与缩放光标，去掉旧的右下角三角拖柄
 //  · 附带 CardForm：无标题栏的圆角卡片弹窗（MsgBox 确认 / 提示、输入框）
@@ -99,6 +100,7 @@ static class Chrome
         if (f.FormBorderStyle == FormBorderStyle.FixedToolWindow) return;
 
         done.Add(f);
+        try { f.Icon = Ui.AppIcon(); } catch { }   // 任务栏 / Alt+Tab 统一白鸽 logo
         bool resizable = f.FormBorderStyle == FormBorderStyle.Sizable
             || f.FormBorderStyle == FormBorderStyle.SizableToolWindow;
         resizableMap[f] = resizable;
@@ -418,13 +420,12 @@ class ResizeFilter : IMessageFilter
     }
 }
 
-// 40px 自绘标题栏：暖橙「格」徽标 + 标题 + 34×28 三键（最小化 / 最大化·还原 / 关闭）
+// 40px 自绘标题栏：应用 logo（白鸽，随「用徽章作 logo」切换）+ 标题 + 34×28 三键（最小化 / 最大化·还原 / 关闭）
 class ChromeBar : Control
 {
     readonly Form owner;
     readonly bool resizable;
     readonly Font titleFont;
-    readonly Font logoFont;
     Rectangle rMin, rMax, rClose;
     int hot = -1, pressed = -1;
 
@@ -447,7 +448,6 @@ class ChromeBar : Control
         BackColor = Color.Transparent;
         TabStop = false;
         titleFont = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
-        logoFont = new Font("Microsoft YaHei", 6.8f, FontStyle.Bold);
         Height = h;
         SetBounds(0, 0, f.ClientSize.Width, h);
         Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
@@ -532,22 +532,23 @@ class ChromeBar : Control
 
     void DrawLogo(Graphics g, Rectangle r, bool active)
     {
-        int rad = Math.Max(Dpi.S(4), (int)Math.Round(r.Width * 0.34));
-        using (GraphicsPath p = Chrome.Round(r, rad))
+        // 统一使用应用 logo（默认白鸽衔橄榄枝；开启「用徽章作 logo」时随徽章）
+        try
         {
-            Color c1 = active ? Color.FromArgb(255, 198, 104) : Color.FromArgb(126, 112, 82);
-            Color c2 = active ? Color.FromArgb(229, 154, 42) : Color.FromArgb(102, 90, 66);
-            using (LinearGradientBrush b = new LinearGradientBrush(new Rectangle(r.X - 1, r.Y - 1, r.Width + 2, r.Height + 2), c1, c2, 135f))
-                g.FillPath(b, p);
+            using (Bitmap bmp = Ui.AppIconBitmap(r.Width))
+            {
+                if (bmp == null) return;
+                if (active) { g.DrawImage(bmp, r); return; }
+                using (ImageAttributes ia = new ImageAttributes())
+                {
+                    ColorMatrix cm = new ColorMatrix();
+                    cm.Matrix33 = 0.45f;   // 失活态降低不透明度
+                    ia.SetColorMatrix(cm);
+                    g.DrawImage(bmp, r, 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
+                }
+            }
         }
-        Color glyph = active ? Color.FromArgb(43, 28, 5) : Color.FromArgb(64, 56, 42);
-        using (SolidBrush sb = new SolidBrush(glyph))
-        using (StringFormat sf = new StringFormat())
-        {
-            sf.Alignment = StringAlignment.Center;
-            sf.LineAlignment = StringAlignment.Center;
-            g.DrawString("格", logoFont, sb, new RectangleF(r.X, r.Y + Dpi.S(1) * 0.5f, r.Width, r.Height), sf);
-        }
+        catch { }
     }
 
     void DrawCap(Graphics g, Rectangle r, int kind, bool hover, bool down, bool dark, bool active, Color barColor, bool maximized)
