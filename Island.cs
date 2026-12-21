@@ -1000,14 +1000,18 @@ static class IslandGrids
     }
 
     // 退出时把方格成员释放回桌面（原 LayeredGrid.ReleaseToDesktop 的无窗口版）
+    // 覆盖所有已配置标签（包括常驻的「文件夹」「桌面文件」），退出后桌面程序/文件夹/文档都恢复显示
     public static void ReleaseOnExit()
     {
-        foreach (GridCfg g in EditableGrids())
+        HashSet<string> done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (GridCfg g in AppData.Grids)
         {
             try
             {
                 string dir = AppData.GridDir(g);
                 if (!Directory.Exists(dir)) continue;
+                string fullDir = Path.GetFullPath(dir);
+                if (!done.Add(fullDir)) continue;
                 foreach (string f in Directory.GetFiles(dir))
                 {
                     string nm = Path.GetFileName(f);
@@ -1020,6 +1024,7 @@ static class IslandGrids
             }
             catch { }
         }
+        try { AppData.NotifyDesktopChanged(); } catch { }
     }
 }
 
@@ -1098,6 +1103,7 @@ class IslandForm : HubForm
     int weatherHourOffset = 0;
     string hoverTagKey = "";
     DateTime hoverTagAt = DateTime.MinValue;
+    Rectangle refreshSlot;
     Rectangle musicSeekRect;
     string tipText = "";
     ToolTip tip;
@@ -1940,6 +1946,7 @@ class IslandForm : HubForm
             string hk = "";
             foreach (KeyValuePair<string, Rectangle> kv in tagSlots)
                 if (kv.Value.Contains(e.Location)) { hk = kv.Key; break; }
+            if (hk.Length == 0 && refreshSlot.Width > 0 && refreshSlot.Contains(e.Location)) hk = "@refresh";
             if (hk != hoverTagKey) { hoverTagKey = hk; hoverTagAt = DateTime.Now; }
         }
         else { hoverTagKey = ""; }
@@ -2113,6 +2120,11 @@ class IslandForm : HubForm
         cm.Items.Add(new ToolStripSeparator());
         if (tag.Fixed)
         {
+            cm.Items.Add(new ToolStripMenuItem(I18n.T("islandDeskRefresh"), null, delegate
+            {
+                if (AppData.IslandActiveTag != IslandGrids.DeskKey) { AppData.IslandActiveTag = IslandGrids.DeskKey; AppData.SaveSettings(); }
+                RefreshDeskTag();
+            }));
             cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagShowInExplorer"), null, delegate { IslandGrids.Open(AppData.Desktop); }));
         }
         else
@@ -2149,6 +2161,15 @@ class IslandForm : HubForm
             }));
         }
         cm.Show(this, PointToClient(Cursor.Position));
+    }
+
+    // 文档标签一键刷新：重新扫描桌面新增的文件/文件夹；新文件夹一并纳入隐藏与退出恢复管理
+    void RefreshDeskTag()
+    {
+        try { AppData.CollectDesktopFolders(); } catch { }
+        tagsAt = DateTime.MinValue;
+        itemsAt = DateTime.MinValue;
+        RefreshAll(true);
     }
 
     void ShowTagIconPicker(IslandGrids.Tag tag)
@@ -2573,21 +2594,46 @@ void ShowItemMenu(HitItem h)
         }
     }
 
-    void DrawTagTip(Graphics g, IslandGrids.Tag t, Rectangle tagRect, IslandPalette.Spec pal)
+    void DrawDeskRefreshButton(Graphics g, Rectangle r, IslandPalette.Spec pal, bool hov)
     {
-        if (t == null) return;
-        string s = t.Title + " · " + I18n.F("islandTagCountFmt", t.Count);
+        bool light = IsLightColor(pal.Bg1);
+        using (GraphicsPath gp = HubForm.RoundedPath(r, S(8)))
+        {
+            Color fill = hov
+                ? Color.FromArgb(light ? 32 : 40, pal.Accent)
+                : (light ? Color.FromArgb(16, pal.Text) : Color.FromArgb(12, 255, 255, 255));
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, gp);
+            using (Pen pen = new Pen(hov ? pal.Accent : Color.FromArgb(120, pal.Sub), Math.Max(1f, Sf(1.1f))))
+                g.DrawPath(pen, gp);
+        }
+        float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f, rad = Sf(7.2f);
+        Color ic = hov ? pal.Accent : pal.Sub;
+        using (Pen p = new Pen(ic, Math.Max(1.5f, Sf(1.8f))))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            g.DrawArc(p, cx - rad, cy - rad, rad * 2f, rad * 2f, -55f, 285f);
+            double a = 230.0 * Math.PI / 180.0;
+            float ex = cx + rad * (float)Math.Cos(a), ey = cy + rad * (float)Math.Sin(a);
+            float tx = -(float)Math.Sin(a), ty = (float)Math.Cos(a);
+            float nx = -ty, ny = tx, hl = Sf(4.4f);
+            g.DrawLine(p, ex, ey, ex - tx * hl + nx * hl * 0.62f, ey - ty * hl + ny * hl * 0.62f);
+            g.DrawLine(p, ex, ey, ex - tx * hl - nx * hl * 0.62f, ey - ty * hl - ny * hl * 0.62f);
+        }
+    }
+
+    void DrawTipBox(Graphics g, string s, Rectangle anchor, IslandPalette.Spec pal)
+    {
         using (Font f = F(10.5f, FontStyle.Regular))
         {
             float tw = MW(g, s, f);
             int w = (int)Math.Ceiling(tw) + S(16), h = S(24);
-            int x = tagRect.X + tagRect.Width / 2 - w / 2;
-            int y = tagRect.Bottom + S(8);
+            int x = anchor.X + anchor.Width / 2 - w / 2;
+            int y = anchor.Bottom + S(8);
             x = Math.Max(S(8), Math.Min(S(ExpW) - S(8) - w, x));
             Rectangle box = new Rectangle(x, y, w, h);
             bool light = IsLightColor(pal.Bg1);
             Color bg = light ? Color.White : MixColor(pal.Bg2, Color.Black, 0.20f);
-            Color bd = MixColor(bg, pal.Text, light ? 0.16f : 0.16f);
+            Color bd = MixColor(bg, pal.Text, 0.16f);
             using (GraphicsPath bp = HubForm.RoundedPath(box, S(8)))
             {
                 using (SolidBrush sb = new SolidBrush(bg)) g.FillPath(sb, bp);
@@ -2595,6 +2641,12 @@ void ShowItemMenu(HitItem h)
             }
             Txt(g, s, f, pal.Text, box.X + (box.Width - tw) / 2f, box.Y + (box.Height - f.GetHeight()) / 2f + S(0.5f));
         }
+    }
+
+    void DrawTagTip(Graphics g, IslandGrids.Tag t, Rectangle tagRect, IslandPalette.Spec pal)
+    {
+        if (t == null) return;
+        DrawTipBox(g, t.Title + " · " + I18n.F("islandTagCountFmt", t.Count), tagRect, pal);
     }
 
     // 1 排 / 2 排切换（顶部最右）
@@ -2995,12 +3047,13 @@ void ShowItemMenu(HitItem h)
         int pc = PageCount();
         int pagerW = pc > 1 ? PagerW() : 0;
         int gridRight = right - (pc > 1 ? pagerW + S(8) : 0);
-        int tagLimit = availRight;
-        int gap = S(TagIconGap);
-        int x = left + S(4);
-
         List<IslandGrids.Tag> tags = tagsCache ?? new List<IslandGrids.Tag>();
         string activeKey = AppData.IslandActiveTag;
+        bool deskActive = activeKey == IslandGrids.DeskKey;
+        refreshSlot = Rectangle.Empty;
+        int tagLimit = availRight - (deskActive ? tagH + S(8) : 0);
+        int gap = S(TagIconGap);
+        int x = left + S(4);
         int activeIdx = -1;
         for (int i = 0; i < tags.Count; i++) if (tags[i].Key == activeKey) { activeIdx = i; break; }
         bool activeFits = true;
@@ -3042,6 +3095,15 @@ void ShowItemMenu(HitItem h)
                 RefreshAll(true);
             });
             x += tagH + gap;
+        }
+
+        // 文档标签：右侧固定刷新按钮，一键同步桌面新增文件/文件夹
+        if (deskActive)
+        {
+            Rectangle rr = new Rectangle(availRight - tagH, tagY, tagH, tagH);
+            refreshSlot = rr;
+            DrawDeskRefreshButton(g, rr, pal, rr.Contains(mp));
+            AddHit(rr, "refreshdesk", delegate { RefreshDeskTag(); });
         }
 
         // 右侧：消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
@@ -3142,11 +3204,16 @@ void ShowItemMenu(HitItem h)
         }
 
         // 悬停标签：名称 · 数量
-        if (!string.IsNullOrEmpty(hoverTagKey) && (DateTime.Now - hoverTagAt).TotalMilliseconds >= 300 && tagSlots.ContainsKey(hoverTagKey))
+        if (!string.IsNullOrEmpty(hoverTagKey) && (DateTime.Now - hoverTagAt).TotalMilliseconds >= 300)
         {
-            IslandGrids.Tag ht = null;
-            foreach (IslandGrids.Tag t in tags) if (t.Key == hoverTagKey) { ht = t; break; }
-            if (ht != null) DrawTagTip(g, ht, tagSlots[hoverTagKey], pal);
+            if (hoverTagKey == "@refresh" && refreshSlot.Width > 0)
+                DrawTipBox(g, I18n.T("islandDeskRefreshTip"), refreshSlot, pal);
+            else if (tagSlots.ContainsKey(hoverTagKey))
+            {
+                IslandGrids.Tag ht = null;
+                foreach (IslandGrids.Tag t in tags) if (t.Key == hoverTagKey) { ht = t; break; }
+                if (ht != null) DrawTagTip(g, ht, tagSlots[hoverTagKey], pal);
+            }
         }
     }
 

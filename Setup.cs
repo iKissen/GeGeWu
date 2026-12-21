@@ -79,6 +79,12 @@ namespace GeGeWuSetup
                     try { p.Kill(); p.WaitForExit(3000); } catch { }
                 }
             }
+            // 守护进程在主进程结束后会静默恢复桌面并自行退出；稍等后仍存活再结束，避免占用文件
+            try { System.Threading.Thread.Sleep(600); } catch { }
+            foreach (Process p in Process.GetProcessesByName("GeGeWuGuard"))
+            {
+                if (!p.WaitForExit(1500)) { try { p.Kill(); } catch { } }
+            }
         }
 
         public static void Shortcut(string lnk, string target, string workdir)
@@ -131,6 +137,7 @@ namespace GeGeWuSetup
                 string mainPath = Path.Combine(dir, MainExe);
                 Report(progress, 24, "正在释放主程序…");
                 if (!Extract("GeGeWu.exe", mainPath)) { msg = "安装包缺少主程序资源"; return "fail"; }
+                Extract("GeGeWuGuard.exe", Path.Combine(dir, "GeGeWuGuard.exe"));
                 Extract("Uninstall.exe", Path.Combine(dir, "Uninstall.exe"));
                 Extract("app.ico", Path.Combine(dir, "app.ico"));
                 // .NET 运行配置：Win7 用自带的 3.5，只有 4.x 的机器自动滚到 4.x

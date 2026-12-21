@@ -2,7 +2,7 @@
 setlocal
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v3.5\csc.exe
 if not exist "%CSC%" set CSC=%WINDIR%\Microsoft.NET\Framework\v3.5\csc.exe
-echo [1/3] GeGeWu.exe
+echo [1/4] GeGeWu.exe
 "%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /out:GeGeWu.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll /r:System.Core.dll ^
 /resource:box_tools.html,box_tools.html ^
 /resource:skins\season\season1.jpg,season1.jpg ^
@@ -192,11 +192,14 @@ echo [1/3] GeGeWu.exe
 /resource:res\medal_personal.png,medal_personal.png ^
 ChuanShu.cs DesktopGrids.cs DownloadManager.cs BtEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
 if errorlevel 1 goto err
-echo [2/3] Uninstall.exe
+echo [2/4] GeGeWuGuard.exe
+"%CSC%" /nologo /target:winexe /codepage:65001 /out:GeGeWuGuard.exe /r:System.dll GeGeWuGuard.cs
+if errorlevel 1 goto err
+echo [3/4] Uninstall.exe
 "%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /resource:app.ico,app.ico /out:Uninstall.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll Uninstall.cs
 if errorlevel 1 goto err
-echo [3/3] Setup.exe
-"%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /out:Setup.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll /resource:GeGeWu.exe,GeGeWu.exe /resource:Uninstall.exe,Uninstall.exe /resource:app.ico,app.ico /resource:GeGeWu.exe.config,GeGeWu.exe.config /resource:Uninstall.exe.config,Uninstall.exe.config /resource:eula.txt,eula.txt /resource:browser-extension\gege-magnet\manifest.json,ext_manifest.json /resource:browser-extension\gege-magnet\background.js,ext_background.js /resource:browser-extension\gege-magnet\popup.html,ext_popup.html /resource:browser-extension\gege-magnet\popup.js,ext_popup.js /resource:browser-extension\gege-magnet\welcome.html,ext_welcome.html /resource:browser-extension\gege-magnet\README.md,ext_README.md /resource:browser-extension\gege-magnet\icons\icon16.png,ext_icon16.png /resource:browser-extension\gege-magnet\icons\icon48.png,ext_icon48.png /resource:browser-extension\gege-magnet\icons\icon128.png,ext_icon128.png Logo.cs Setup.cs
+echo [4/4] Setup.exe
+"%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /out:Setup.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll /resource:GeGeWu.exe,GeGeWu.exe /resource:GeGeWuGuard.exe,GeGeWuGuard.exe /resource:Uninstall.exe,Uninstall.exe /resource:app.ico,app.ico /resource:GeGeWu.exe.config,GeGeWu.exe.config /resource:Uninstall.exe.config,Uninstall.exe.config /resource:eula.txt,eula.txt /resource:browser-extension\gege-magnet\manifest.json,ext_manifest.json /resource:browser-extension\gege-magnet\background.js,ext_background.js /resource:browser-extension\gege-magnet\popup.html,ext_popup.html /resource:browser-extension\gege-magnet\popup.js,ext_popup.js /resource:browser-extension\gege-magnet\welcome.html,ext_welcome.html /resource:browser-extension\gege-magnet\README.md,ext_README.md /resource:browser-extension\gege-magnet\icons\icon16.png,ext_icon16.png /resource:browser-extension\gege-magnet\icons\icon48.png,ext_icon48.png /resource:browser-extension\gege-magnet\icons\icon128.png,ext_icon128.png Logo.cs Setup.cs
 if errorlevel 1 goto err
 echo.
 echo Build OK

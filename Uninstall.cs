@@ -172,7 +172,7 @@ namespace GeGeWuUninstall
 
         public static void KillApp()
         {
-            foreach (string n in new string[] { "GeGeWu", "格格坞", "TestGrid" })
+            foreach (string n in new string[] { "GeGeWu", "格格坞", "TestGrid", "GeGeWuGuard" })
             {
                 foreach (Process p in Process.GetProcessesByName(n))
                 {
@@ -220,6 +220,7 @@ namespace GeGeWuUninstall
             sb.Append("cd /d \"").Append(tempDir).Append("\" & ");
             sb.Append("ping -n 2 127.0.0.1 >nul & ");
             sb.Append("del /f /q \"").Append(Path.Combine(dir, "格格坞.exe")).Append("\" >nul 2>nul & ");
+            sb.Append("del /f /q \"").Append(Path.Combine(dir, "GeGeWuGuard.exe")).Append("\" >nul 2>nul & ");
             sb.Append("del /f /q \"").Append(Path.Combine(dir, "使用协议.txt")).Append("\" >nul 2>nul & ");
             if (!keepData)
             {

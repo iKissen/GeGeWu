@@ -990,27 +990,36 @@ namespace DesktopGrids
             try { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); } catch { }
         }
 
-        // 把桌面顶层目录收进右侧文件夹格：给它们加隐藏属性，桌面不再重复显示图标（格子仍按真实路径读取）
+        // 把桌面顶层目录收进文档标签：给它们加隐藏属性，桌面不再重复显示图标（标签仍按真实路径读取）；
+        // 所有纳入管理的目录都记入 hidden_folders.txt（包括之前已隐藏的），退出/异常恢复时才能全部取消隐藏。
         public static void CollectDesktopFolders()
         {
             List<string> hidden = new List<string>();
             try { if (File.Exists(HiddenFile)) hidden.AddRange(File.ReadAllLines(HiddenFile, Encoding.UTF8)); } catch { }
             try
             {
+                bool changed = false;
                 foreach (string d in Directory.GetDirectories(Desktop))
                 {
-                    FileAttributes attr = File.GetAttributes(d);
+                    string full = d.TrimEnd('\\', '/');
+                    FileAttributes attr = File.GetAttributes(full);
                     if ((attr & FileAttributes.Hidden) == 0)
                     {
-                        File.SetAttributes(d, attr | FileAttributes.Hidden);
-                        if (!hidden.Contains(d)) hidden.Add(d);
+                        File.SetAttributes(full, attr | FileAttributes.Hidden);
+                        changed = true;
                     }
+                    bool exists = false;
+                    for (int i = 0; i < hidden.Count; i++)
+                        if (string.Equals((hidden[i] ?? "").Trim(), full, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
+                    if (!exists) hidden.Add(full);
                 }
                 File.WriteAllLines(HiddenFile, hidden.ToArray(), Encoding.UTF8);
-                RefreshDesktop();
+                if (changed || hidden.Count > 0) RefreshDesktop();
             }
             catch (Exception ex) { Log("收集文件夹失败：" + ex.Message); }
         }
+
+        public static void NotifyDesktopChanged() { RefreshDesktop(); }
 
         // 把单个桌面顶层目录纳入「文件夹」格显示：隐藏桌面图标并记录（幂等）
         public static void HideDesktopFolder(string path)
@@ -5485,6 +5494,8 @@ namespace DesktopGrids
             { "islandTagDelete", "删除标签", "Delete tag" },
             { "islandTagDeleteConfirm", "删除标签「{0}」？\n其中的文件会移回桌面。", "Delete tag \"{0}\"?\nIts files will be moved back to the desktop." },
             { "islandTagShowInExplorer", "在资源管理器中显示", "Show in Explorer" },
+            { "islandDeskRefresh", "刷新文档", "Refresh documents" },
+            { "islandDeskRefreshTip", "刷新文档 · 同步桌面新增文件和文件夹", "Refresh documents · sync new desktop files & folders" },
             { "islandItemOpen", "打开", "Open" },
             { "islandItemLocate", "打开所在位置", "Open file location" },
             { "islandItemRemove", "从标签移除", "Remove from tag" },
@@ -12400,6 +12411,41 @@ namespace DesktopGrids
         }
     }
 
+    // 独立桌面守护进程：主进程无论正常退出、崩溃还是被强杀，守护都会把方格与隐藏文件夹恢复到桌面（无任何提示）
+static class DesktopGuard
+{
+    const string GuardMutexName = "GeGeWu_DesktopGuard";
+
+    public static void StartForCurrentProcess()
+    {
+        try
+        {
+            // 若上一轮守护正在收尾，先等它释放互斥体，避免新主进程的启动收回与恢复互相打架
+            try
+            {
+                using (Mutex old = Mutex.OpenExisting(GuardMutexName))
+                {
+                    bool got = false;
+                    try { got = old.WaitOne(8000); } catch { }
+                    if (got) { try { old.ReleaseMutex(); } catch { } }
+                }
+            }
+            catch { }
+
+            string dir = Path.GetDirectoryName(Application.ExecutablePath);
+            string exe = Path.Combine(dir ?? "", "GeGeWuGuard.exe");
+            if (!File.Exists(exe)) return;
+            ProcessStartInfo psi = new ProcessStartInfo(exe, Process.GetCurrentProcess().Id.ToString());
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            psi.WorkingDirectory = dir ?? "";
+            Process.Start(psi);
+        }
+        catch (Exception ex) { try { AppData.Log("启动桌面守护失败：" + ex.Message); } catch { } }
+    }
+}
+
     // ---------------------------------------------------------------- 入口
     static class Program
     {
@@ -12493,6 +12539,7 @@ namespace DesktopGrids
             }
             EventWaitHandle newEv = new EventWaitHandle(false, EventResetMode.AutoReset, EvName);
             EventWaitHandle setEv = new EventWaitHandle(false, EventResetMode.AutoReset, SetEvName);
+            DesktopGuard.StartForCurrentProcess();   // 独立守护：异常退出/被强杀后也把桌面程序、文件夹和文档恢复到桌面
 
             EventWaitHandle csSendEv = new EventWaitHandle(false, EventResetMode.AutoReset, CsShellMenu.EventName);
             TrayApp app = new TrayApp(newEv, setEv, csSendEv, wantNew, wantSettings);
