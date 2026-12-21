@@ -5223,7 +5223,9 @@ namespace DesktopGrids
             { "islandSrc_feishu", "飞书", "Feishu" },
             { "islandSrc_qq", "QQ", "QQ" },
             { "islandSrc_chuanshu", "格格传书", "GeGe Chat" },
-            { "islandTagDesk", "桌面", "Desktop" },
+            { "islandTagDesk", "文档", "Documents" },
+{ "islandRemindActivity", "活动", "Move" },
+{ "islandRemindWater", "喝水", "Water" },
             { "islandTagAdd", "＋ 标签", "+ Tag" },
             { "islandTagNew", "新建标签", "New tag" },
             { "islandTagRename", "重命名标签", "Rename tag" },
@@ -11169,6 +11171,7 @@ namespace DesktopGrids
         static System.Windows.Forms.Timer tick;
         static DateTime lastActivity = DateTime.Now, lastWater = DateTime.Now;
         static RemindToast toast;
+        public static int ActiveKind;   // 0 无 / 1 活动 / 2 喝水：提醒浮层显示期间，供灵动岛右半优先展示
 
         public static void Start()
         {
@@ -11228,13 +11231,21 @@ namespace DesktopGrids
                 if (toast != null && !toast.IsDisposed) toast.Close();
                 RemindToast t = new RemindToast(activity, activity ? AppData.RemindActivityMin : AppData.RemindWaterMin);
                 toast = t;
+                t.FormClosed += delegate
+                {
+                    if (toast != t) return;
+                    ActiveKind = 0;
+                    try { if (Island.Form != null) Island.Form.RefreshMsgs(); } catch { }
+                };
                 Rectangle wa = Screen.PrimaryScreen.WorkingArea;
                 int x = Math.Max(0, wa.Right - t.Width - Dpi.S(24));
                 int y = Dpi.S(64);
                 t.Location = new Point(x, y);
+                ActiveKind = activity ? 1 : 2;
+                try { if (Island.Form != null) Island.Form.RefreshMsgs(); } catch { }
                 t.Show();
             }
-            catch { }
+            catch { ActiveKind = 0; }
         }
     }
 

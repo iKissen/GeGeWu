@@ -12,11 +12,11 @@ using System.Windows.Forms;
 using DesktopGrids;
 
 // 灵动岛（桌面方格并入版）
-// · 收起态 = 左右对半的双色胶囊 168×38：左半强调色实块放天气，右半底色渐变放消息区（图标 + 右上角角标，1–9、>9 显 9+，
-//   可切圆点；无消息回退时间）；被窗口压住收 6px 细线
-// · 展开态 = 640 宽：左侧 20px 粗强调线 + 标签行（桌面固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
+// · 收起态 = 左右对半的双色胶囊 168×38：左半强调色实块放天气（纯内网/无有效天气回退星期+日期），
+//   右半底色渐变按优先级放活动/喝水提醒 › 格格坞消息（图标 + 角标，1–9、>9 显 9+，可切圆点）› 时间；被窗口压住收 6px 细线
+// · 展开态 = 640 宽：左侧 20px 粗强调线 + 标签行（文档固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
 //   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条）
-// · 标签即方格（继续读写 grids.ini 的 GridCfg）：右键标签 重命名 / 上移 / 下移 / 新建 / 删除，桌面固定不可改
+// · 标签即方格（继续读写 grids.ini 的 GridCfg）：右键标签 重命名 / 上移 / 下移 / 新建 / 删除，文档固定不可改
 static class Island
 {
     static IslandForm form;
@@ -504,6 +504,9 @@ static class IslandGrids
                     string nm = Path.GetFileName(f);
                     if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
                     if (HiddenPath(f)) continue;
+                    // 文档标签只收文件和文件夹，快捷方式（程序入口）不显示
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    if (ext == ".lnk" || ext == ".url" || ext == ".appref-ms") continue;
                     l.Add(MakeItem(f, false));
                 }
             }
@@ -1752,6 +1755,42 @@ class IslandForm : HubForm
         g.SmoothingMode = old;
     }
 
+    // 活动 / 喝水提醒小图标（强调色圆角块 + 对比色符号），r 为图标方框
+    void DrawRemindIcon(Graphics g, RectangleF r, bool activity, IslandPalette.Spec pal)
+    {
+        int rad = Math.Max(2, (int)Math.Round(r.Width * 0.27f));
+        using (GraphicsPath gp = HubForm.RoundedPath(Rectangle.Round(r), rad))
+        using (SolidBrush b = new SolidBrush(pal.Accent)) g.FillPath(b, gp);
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (activity)
+        {
+            using (Pen p = new Pen(pal.OnAccent, Math.Max(1.3f, r.Width * 0.085f)))
+            using (SolidBrush hb = new SolidBrush(pal.OnAccent))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+                PointF hd = Pt(r, 12, 5.4f);
+                float hw = r.Width * 0.17f;
+                g.FillEllipse(hb, hd.X - hw / 2f, hd.Y - hw / 2f, hw, hw);
+                g.DrawLine(p, Pt(r, 11.4f, 9.2f), Pt(r, 10.4f, 14.2f));
+                g.DrawLine(p, Pt(r, 11.0f, 10.4f), Pt(r, 6.8f, 8.4f));
+                g.DrawLine(p, Pt(r, 11.0f, 10.4f), Pt(r, 15.8f, 8.2f));
+                g.DrawLine(p, Pt(r, 10.4f, 14.2f), Pt(r, 6.8f, 19.4f));
+                g.DrawLine(p, Pt(r, 10.4f, 14.2f), Pt(r, 15.6f, 18.8f));
+            }
+        }
+        else
+        {
+            using (SolidBrush b = new SolidBrush(pal.OnAccent))
+            {
+                PointF tl = Pt(r, 7.0f, 10.4f), br = Pt(r, 17.0f, 19.4f);
+                g.FillEllipse(b, tl.X, tl.Y, br.X - tl.X, br.Y - tl.Y);
+                g.FillPolygon(b, new PointF[] { Pt(r, 12, 3.6f), Pt(r, 7.8f, 12.6f), Pt(r, 16.2f, 12.6f) });
+            }
+        }
+        g.SmoothingMode = old;
+    }
+
     // 角标：叠在图标右上角（数字 1–9、>9 显 9+ / 圆点），外圈底色描边隔开；hot = 待办到点多一圈强调色细环
     void DrawBadge(Graphics g, RectangleF icon, int count, string mode, Color bg, Color fg, Color stroke, bool small, bool hot, Color hotCol)
     {
@@ -1797,7 +1836,7 @@ class IslandForm : HubForm
         }
     }
 
-    // ---- 收起态：左右对半双色胶囊（左天气 / 右消息区，无消息回退时间）----
+    // ---- 收起态：左右对半双色胶囊（左天气/离线日期；右活动·喝水提醒 > 消息区 > 时间）----
     void PaintPill(Graphics g, Rectangle r, IslandPalette.Spec pal)
     {
         int rad = r.Height / 2;
@@ -1838,8 +1877,24 @@ class IslandForm : HubForm
             }
         }
 
-        // 右半：消息区 / 时间
+        // 右半：活动/喝水提醒 > 格格坞消息 > 时间
         float rx = r.X + half, rw = r.Width - half;
+        int rem = ReminderEngine.ActiveKind;
+        if (rem != 0)
+        {
+            bool act = rem == 1;
+            string rt = I18n.T(act ? "islandRemindActivity" : "islandRemindWater");
+            using (Font fr = F(11f, FontStyle.Bold))
+            {
+                float tw = MW(g, rt, fr);
+                float icR = S(20), gapR = S(5);
+                float totalR = icR + gapR + tw;
+                float xr = rx + (rw - totalR) / 2f;
+                DrawRemindIcon(g, new RectangleF(xr, cy - icR / 2f, icR, icR), act, pal);
+                Txt(g, rt, fr, pal.Text, xr + icR + gapR, cy - fr.GetHeight() / 2f + S(0.5f));
+            }
+            return;
+        }
         List<IslandMsgs.Src> ms = IslandMsgs.Active();
         if (ms.Count == 0)
         {
