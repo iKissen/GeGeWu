@@ -2552,9 +2552,10 @@ namespace DesktopGrids
             using (Font nb = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold))
             using (Font sf = new Font("Microsoft YaHei", 8.5f))
             {
-                for (int i = 0; i < Level.Count; i++)
+                for (int row = 0; row < Level.Count; row++)
                 {
-                    int y = i * rowH;
+                    int i = Level.Count - 1 - row;   // 等级由高到低：Lv.22 → Lv.1
+                    int y = row * rowH;
                     bool on = i == cur;
                     bool tierTop = false;   // 22 级各自独立，不再分段位 / 小级
 
@@ -2583,7 +2584,7 @@ namespace DesktopGrids
                             cx[0] + Dpi.S(30) + indent, y + Dpi.S(7));
                         g.DrawString(Level.Days[i] + (en ? " days" : " 天"), nf, tb, cx[1], y + Dpi.S(7));
                         g.DrawString(Level.ApproxText(i), sf, hb, cx[2], y + Dpi.S(8));
-                        string last = i == 0 ? (en ? "—" : "起始段位")
+                        string last = i == 0 ? (en ? "Starting level" : "起始等级")
                             : (en ? "+ " : "再登录 ") + Level.SpanTo(i) + (en ? " days" : " 天");
                         g.DrawString(last, sf, hb, cx[3], y + Dpi.S(8));
                     }
@@ -2823,7 +2824,7 @@ namespace DesktopGrids
             ClientSize = new Size(Dpi.S(600), Dpi.S(596));
 
             Label title = new Label();
-            title.Text = en ? "GeGeWu level rules" : "格格坞等级升级规则";
+            title.Text = en ? "Upgrade rules" : "升级规则";
             title.Font = new Font("Microsoft YaHei", 14f, FontStyle.Bold);
             title.ForeColor = Theme.Text;
             title.SetBounds(Dpi.S(18), Dpi.S(14), Dpi.S(560), Dpi.S(28));
@@ -2871,8 +2872,9 @@ namespace DesktopGrids
             grid.SetBounds(0, 0, Dpi.S(538), LevelRulesGrid.ContentHeight());
             scroll.Controls.Add(grid);
 
-            // 直接滚到当前等级附近，省得用户自己找
-            int showTop = Math.Max(0, (Level.Index() - 2) * LevelRulesGrid.RowPixelHeight());
+            // 直接滚到当前等级附近，省得用户自己找（表格由高到低排序，行号需倒置）
+            int curRow = Level.Count - 1 - Level.Index();
+            int showTop = Math.Max(0, (curRow - 2) * LevelRulesGrid.RowPixelHeight());
             Load += delegate
             {
                 scroll.PerformLayout();
