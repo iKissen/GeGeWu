@@ -1013,7 +1013,7 @@ class IslandForm : HubForm
 
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
-    const int ExpW = 720, ExpH = 210;
+    const int ExpW = 720, ExpH = 210, ExpHCompact = 136;
     const int RailW = 64, RailBarW = 11, RailBarX = 0, RailDockX = 19, RailSlotW = 38;
     const int RailTileSz = 22, RailGlyphSz = 18, RailInsetY = 12;
     const int RailViewSlots = 4;
@@ -1137,6 +1137,8 @@ class IslandForm : HubForm
         modulePage = (key == "music" || key == "todo" || key == "weather") ? key : "grid";
         if (modulePage == "music") { try { Music.EnsureEngine(); } catch { } }
         if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; }
+        UpdateTargets();
+        if (expanded) { curW = targetW; curH = targetH; ApplySize(); }
         Invalidate();
     }
 
@@ -1413,7 +1415,9 @@ class IslandForm : HubForm
         if (expanded)
         {
             targetW = S(ExpW);
-            targetH = S(ExpH);
+            // 单行方格：高度收紧到刚好容纳标签行 + 一行图标；双排 / 音乐·待办·天气 / 消息中心保持完整高度
+            bool compactGrid = modulePage == "grid" && !msgCenterOpen && EffectiveRows() == 1;
+            targetH = S(compactGrid ? ExpHCompact : ExpH);
         }
         else if (thin) { targetW = S(160); targetH = S(6); }
         else { targetW = S(PillW); targetH = S(PillH); }
@@ -1616,6 +1620,7 @@ class IslandForm : HubForm
         if (modulePage == "music") { try { Music.EnsureEngine(); } catch { } }
         if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; try { CsWeather.Start(null); } catch { } }
         if (modulePage == "todo") { try { ReminderEngine.Start(); } catch { } }
+        UpdateTargets();
         if (!animTimer.Enabled) animTimer.Start();
         Invalidate();
     }
@@ -2527,7 +2532,7 @@ void ShowItemMenu(HitItem h)
             if (newest != null) DrawMsgIcon(g, newest.Key, ir);
             Txt(g, txt, ft, pulse ? pal.Accent : pal.Text, sx + isz + gap, cr.Y + (cr.Height - ft.GetHeight()) / 2f + S(0.5f));
         }
-        AddHit(cr, "msgentry", delegate { msgCenterOpen = true; Invalidate(); });
+        AddHit(cr, "msgentry", delegate { msgCenterOpen = true; UpdateTargets(); if (!animTimer.Enabled) animTimer.Start(); Invalidate(); });
     }
 
     // 统一消息中心（方格页子视图）：每个来源一张卡片，显示图标/未读数；最新消息来源的图标闪烁并带「最新」标记
@@ -2565,7 +2570,7 @@ void ShowItemMenu(HitItem h)
                 using (Pen pen = new Pen(light ? Color.FromArgb(24, pal.Text) : Color.FromArgb(22, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(pen, gp);
             }
             Txt(g, bt, fp, pal.Sub, br.X + (br.Width - bw) / 2f, br.Y + (br.Height - fp.GetHeight()) / 2f + S(0.5f));
-            AddHit(Rectangle.Inflate(br, S(3), S(3)), "msgback", delegate { msgCenterOpen = false; Invalidate(); });
+            AddHit(Rectangle.Inflate(br, S(3), S(3)), "msgback", delegate { msgCenterOpen = false; UpdateTargets(); if (!animTimer.Enabled) animTimer.Start(); Invalidate(); });
         }
 
         int bodyTop = top + S(34), bodyBottom = r.Bottom - S(15);
@@ -2649,6 +2654,8 @@ void ShowItemMenu(HitItem h)
             AddHit(cr, "msgrow", delegate
             {
                 msgCenterOpen = false;
+                UpdateTargets();
+                if (!animTimer.Enabled) animTimer.Start();
                 Invalidate();
                 try { IslandMsgs.Activate(mk); } catch { }
             });
@@ -3046,7 +3053,7 @@ void ShowItemMenu(HitItem h)
         modulePage = "grid";
         msgCenterOpen = true;
         if (!expanded) SetExpanded(true);
-        else Invalidate();
+        else { UpdateTargets(); if (!animTimer.Enabled) animTimer.Start(); Invalidate(); }
     }
 
     void OpenModule(string key)
@@ -3056,7 +3063,7 @@ void ShowItemMenu(HitItem h)
             if (key == "grid" || key == "music" || key == "todo" || key == "weather")
             {
                 string next = (key != "grid" && modulePage == key) ? "grid" : key;
-                if (next == "grid") { modulePage = "grid"; msgCenterOpen = false; }
+                if (next == "grid") { modulePage = "grid"; msgCenterOpen = false; UpdateTargets(); if (!animTimer.Enabled) animTimer.Start(); }
                 else ShowModulePage(next);
                 Invalidate();
                 return;
