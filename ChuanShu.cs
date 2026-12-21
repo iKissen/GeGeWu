@@ -8678,6 +8678,7 @@ static class CsUi
 
         public static void Start(Form owner)
         {
+            if (AppData.IntranetMode) { try { if (_timer != null) _timer.Stop(); } catch { } return; }
             if (Current == null && !string.IsNullOrEmpty(AppData.WeatherTemp))
             {
                 Current = new CsWeatherInfo();
@@ -8700,12 +8701,13 @@ static class CsUi
 
         public static void Prefetch()
         {
-            if (!AppData.CsEnabled) return;
+            if (AppData.IntranetMode || !AppData.CsEnabled) return;
             Refresh(null, false);
         }
 
         public static void Refresh(Form owner, bool force)
         {
+            if (AppData.IntranetMode) return;
             if (_busy) return;
             if (!force && Current != null && AppData.WeatherStamp > 0 &&
                 (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6 &&
@@ -8735,6 +8737,18 @@ static class CsUi
                     catch { }
                 }
             });
+        }
+
+        public static void ApplyMode()
+        {
+            if (AppData.IntranetMode)
+            {
+                try { if (_timer != null) _timer.Stop(); } catch { }
+            }
+            else
+            {
+                try { if (ChuanShu.IsRunning()) Start(null); } catch { }
+            }
         }
 
         static string Get(string url, int timeoutMs)
@@ -8951,6 +8965,7 @@ static class CsUi
 
         static CsWeatherInfo Fetch()
         {
+            if (AppData.IntranetMode) return null;
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
 
             string city = ""; double lat = 0, lon = 0; bool hasPos = false;
@@ -9938,7 +9953,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             if (railNotes != null) railNotes.Visible = AppData.RailNotes;
             if (railSearch != null) railSearch.Visible = AppData.RailSearch;
             if (railBox != null) railBox.Visible = AppData.BoxEnabled;
-            if (weatherBtn != null) weatherBtn.Visible = AppData.ShowWeather;
+            if (weatherBtn != null) weatherBtn.Visible = AppData.ShowWeather && !AppData.IntranetMode;
             LayoutRailWidgets();
         }
 
@@ -10114,7 +10129,8 @@ pullMsgs();setInterval(pullMsgs,2500);
         void ShowMainMenu(Button anchor)
         {
             ContextMenuStrip m = new ContextMenuStrip();
-            AddItem(m, I18n.T("csWeatherCity") + (string.IsNullOrEmpty(AppData.WeatherCityManual) ? I18n.T("csAutoLoc") : AppData.WeatherCityManual), delegate { SetWeatherCity(); });
+            if (!AppData.IntranetMode)
+                AddItem(m, I18n.T("csWeatherCity") + (string.IsNullOrEmpty(AppData.WeatherCityManual) ? I18n.T("csAutoLoc") : AppData.WeatherCityManual), delegate { SetWeatherCity(); });
             AddItem(m, I18n.T("csProfile"), delegate { ChuanShu.OpenProfile(); });
             AddItem(m, I18n.T("csFriendMgr"), delegate { ChuanShu.OpenFriendManager(); });
             AddItem(m, I18n.T("csBroadcast"), delegate { PromptBroadcast(); });
@@ -10238,7 +10254,7 @@ pullMsgs();setInterval(pullMsgs,2500);
                 }
             };
             rail.Controls.Add(weatherBtn);
-            weatherBtn.Visible = AppData.ShowWeather;   // P1-7 天气组件开关
+            weatherBtn.Visible = AppData.ShowWeather && !AppData.IntranetMode;   // P1-7 天气组件开关（内网模式隐藏）
 
             // P1-7 时间组件：30 秒一次，只在分钟变化时更新文本（极低开销），关闭时不创建定时器
             if (AppData.ShowClock)

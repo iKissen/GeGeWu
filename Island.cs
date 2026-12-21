@@ -298,15 +298,48 @@ static class IslandMsgs
     static DateTime lastPoll = DateTime.MinValue;
     static readonly Regex UnreadRe = new Regex(@"[\(（\[]\s*(\d+)\s*[\)）\]]", RegexOptions.Compiled);
 
-    public static bool Enabled(string key)
+    public static bool IsExternalSource(string key)
+    {
+        return key == "wechat" || key == "ding" || key == "feishu" || key == "qq";
+    }
+
+    // 用户是否勾选了该来源（配置持久化，不随内网模式改写）
+    public static bool Configured(string key)
     {
         foreach (string x in (AppData.IslandMsgSources ?? "").Split(','))
             if (x.Trim() == key) return true;
         return false;
     }
 
+    // 内网模式：微信 / 钉钉 / 飞书 / QQ 等外部消息来源受约束，不轮询、不显示
+    public static bool BlockedByIntranet(string key)
+    {
+        return AppData.IntranetMode && IsExternalSource(key);
+    }
+
+    public static bool Enabled(string key)
+    {
+        return Configured(key) && !BlockedByIntranet(key);
+    }
+
+    // 切换网络模式时清空外部来源的旧未读与“最新消息”记录，避免内网模式仍显示残留角标
+    public static void OnModeChanged()
+    {
+        lock (outside)
+        {
+            outside.Clear();
+            knownCounts.Clear();
+            changeSeq.Clear();
+            newestKey = "";
+            foreach (string k in new string[] { "wechat", "ding", "feishu", "qq" }) outside[k] = 0;
+        }
+        lastPoll = DateTime.MinValue;
+        if (Island.Form != null) Island.Form.RefreshMsgs();
+    }
+
     public static void Toggle(string key)
     {
+        if (BlockedByIntranet(key)) return;
         List<string> l = new List<string>();
         bool had = false;
         foreach (string x in (AppData.IslandMsgSources ?? "").Split(','))
@@ -350,6 +383,14 @@ static class IslandMsgs
     // 低频轮询其他软件窗口标题未读数（5s 节流）
     public static void Poll(bool force)
     {
+        if (AppData.IntranetMode)
+        {
+            lock (outside)
+            {
+                outside["wechat"] = 0; outside["ding"] = 0; outside["feishu"] = 0; outside["qq"] = 0;
+            }
+            return;
+        }
         DateTime now = DateTime.Now;
         if (!force && (now - lastPoll).TotalMilliseconds < 4500) return;
         lastPoll = now;
@@ -404,7 +445,13 @@ static class IslandMsgs
     public static List<Src> TestOverride;   // 仅供探针注入确定性的消息数据
     public static List<Src> Active()
     {
-        if (TestOverride != null) return TestOverride;
+        if (TestOverride != null)
+        {
+            if (!AppData.IntranetMode) return TestOverride;
+            List<Src> fl = new List<Src>();
+            foreach (Src s in TestOverride) if (s != null && Enabled(s.Key)) fl.Add(s);
+            return fl;
+        }
         Poll(false);
         List<Src> l = new List<Src>();
         foreach (string k in Order)
@@ -1052,7 +1099,9 @@ class IslandForm : HubForm
     // 几何（当前 / 目标，物理像素）
     int curW, curH, targetW, targetH;
 
-    Timer clock, collapseTimer, animTimer;
+    Timer clock, collapseTimer, animTimer, headerClickTimer;
+    bool headerClickPending, suppressMouseUp;
+    Point headerClickPt;
 
     static readonly StringFormat Typo = StringFormat.GenericTypographic;
     bool En { get { return AppData.Lang == "en"; } }
@@ -1089,6 +1138,23 @@ class IslandForm : HubForm
         return false;
     }
     public string ActiveTagKey { get { return AppData.IslandActiveTag; } }
+    public bool DoubleClickHeaderBlankForProbe()
+    {
+        if (!expanded || thin) return false;
+        for (int y = S(12); y < S(42); y += Math.Max(1, S(2)))
+            for (int x = S(60); x < Width - S(18); x += Math.Max(1, S(4)))
+            {
+                Point p = new Point(x, y);
+                if (InHeaderBlank(p)) { CollapseNow(); return true; }
+            }
+        return false;
+    }
+    public void NetworkModeChanged()
+    {
+        RefreshMsgs();
+        if (modulePage == "weather" && AppData.IntranetMode) { modulePage = "grid"; weatherTab = "hour"; weatherHourOffset = 0; UpdateTargets(); if (!animTimer.Enabled) animTimer.Start(); }
+        Invalidate();
+    }
 
     // 探针用：当前竖栏模块顺序（| 为分组线）、当前页可见项、页码与槽位（物理像素，客户区坐标）
     public string RailKeysForProbe()
@@ -1180,7 +1246,7 @@ class IslandForm : HubForm
     static bool HasWeather()
     {
         CsWeatherInfo w = CsWeather.Current;
-        if (!AppData.WeatherEnabled || w == null || string.IsNullOrEmpty(w.Temp) || AppData.WeatherStamp <= 0) return false;
+        if (AppData.IntranetMode || !AppData.WeatherEnabled || w == null || string.IsNullOrEmpty(w.Temp) || AppData.WeatherStamp <= 0) return false;
         // 天气缓存 6 小时有效：纯内网/断网导致缓存过期后不再显示旧温度，回退离线日期
         return (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6;
     }
@@ -1391,13 +1457,20 @@ class IslandForm : HubForm
         Paint += OnPaint;
 
         clock = NewTimer(1000, delegate { OnClock(); }); clock.Start();
-        collapseTimer = NewTimer(420, delegate
+        collapseTimer = NewTimer(280, delegate
         {
             collapseTimer.Stop();
             if (!AutoCollapseForProbe) return;
             if (ctxMenu != null && ctxMenu.Visible) { collapseTimer.Start(); return; }
             if (down || dragging || pinned) return;
             if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) SetExpanded(false);
+        });
+        headerClickTimer = NewTimer(Math.Max(200, SystemInformation.DoubleClickTime), delegate
+        {
+            headerClickTimer.Stop();
+            if (!headerClickPending) return;
+            headerClickPending = false;
+            if (expanded && !thin) SetPinned(!pinned);
         });
         animTimer = NewTimer(15, delegate { OnAnim(); });
 
@@ -1605,15 +1678,40 @@ class IslandForm : HubForm
         if (expanded == on) return;
         expanded = on;
         if (on) { thin = false; RefreshTags(true); LoadItems(true); try { CsWeather.Start(null); } catch { } }
-        else { modulePage = "grid"; msgCenterOpen = false; weatherTab = "hour"; weatherHourOffset = 0; hoverTagKey = ""; }
+        else
+        {
+            modulePage = "grid"; msgCenterOpen = false; weatherTab = "hour"; weatherHourOffset = 0; hoverTagKey = "";
+            try { if (headerClickTimer != null) headerClickTimer.Stop(); } catch { }
+            headerClickPending = false; suppressMouseUp = false;
+        }
         UpdateTargets();
         if (!animTimer.Enabled) animTimer.Start();
         Invalidate();
     }
 
+    // 立即收起：右上角缩小按钮 / 顶栏空白双击；同时解除图钉，避免下次悬停又展开
+    void CollapseNow()
+    {
+        try { if (headerClickTimer != null) headerClickTimer.Stop(); } catch { }
+        headerClickPending = false;
+        collapseTimer.Stop();
+        if (pinned) { pinned = false; AppData.IslandPinned = false; AppData.SaveSettings(); }
+        if (expanded) SetExpanded(false);
+        else Invalidate();
+    }
+
+    // 顶栏空白区域：展开态上方 12..40 逻辑 px 内，且未命中任何标签/按钮/信息入口
+    bool InHeaderBlank(Point p)
+    {
+        if (!expanded || thin) return false;
+        if (p.Y < 0 || p.Y > S(43)) return false;
+        return HitAt(p) == null;
+    }
+
     // 外部 / 左栏统一入口：直接切到岛内页并展开（不显示独立窗口）
     public void ShowModulePage(string key)
     {
+        if (key == "weather" && (AppData.IntranetMode || !AppData.WeatherEnabled)) key = "grid";
         if (!expanded) { expanded = true; thin = false; RefreshTags(true); LoadItems(true); UpdateTargets(); }
         msgCenterOpen = false;
         modulePage = (key == "music" || key == "todo" || key == "weather") ? key : "grid";
@@ -1771,6 +1869,17 @@ class IslandForm : HubForm
             return;
         }
         if (e.Button != MouseButtons.Left) return;
+        // 顶栏空白双击：立即收起（同时取消第一次单击待定的图钉切换）
+        if (headerClickPending && InHeaderBlank(e.Location) &&
+            Math.Abs(e.X - headerClickPt.X) <= SystemInformation.DoubleClickSize.Width / 2 + S(2) &&
+            Math.Abs(e.Y - headerClickPt.Y) <= SystemInformation.DoubleClickSize.Height / 2 + S(2))
+        {
+            try { headerClickTimer.Stop(); } catch { }
+            headerClickPending = false;
+            suppressMouseUp = true;
+            CollapseNow();
+            return;
+        }
         HitItem hs = HitAt(e.Location);
         if (hs != null && hs.Kind == "slider") { sliderDrag = true; UpdateSliderDrag(e.X); return; }
         if (hs != null && hs.Kind == "music_seek")
@@ -1819,6 +1928,7 @@ class IslandForm : HubForm
     void OnMouseUpEv(object sender, MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
+        if (suppressMouseUp) { suppressMouseUp = false; return; }
         if (sliderDrag) { sliderDrag = false; return; }
         if (!down) return;
         down = false;
@@ -1841,6 +1951,20 @@ class IslandForm : HubForm
         {
             if (h.Kind == "tag" && !string.IsNullOrEmpty(h.TagKey)) { ActivateTag(h.TagKey); return; }
             if (h.Act != null) { try { h.Act(); } catch { } Invalidate(); return; }
+            return;
+        }
+        // 顶栏空白：延迟等双击判定；单击仍切换「保持展开」图钉，双击立即收起
+        if (expanded && InHeaderBlank(e.Location))
+        {
+            headerClickPending = true;
+            headerClickPt = e.Location;
+            try
+            {
+                headerClickTimer.Stop();
+                headerClickTimer.Interval = Math.Max(200, SystemInformation.DoubleClickTime);
+                headerClickTimer.Start();
+            }
+            catch { }
             return;
         }
         // 空白处 / 胶囊单击：切换「保持展开」图钉
@@ -1883,7 +2007,9 @@ class IslandForm : HubForm
         foreach (string key in IslandMsgs.Order)
         {
             string k = key;
-            ToolStripMenuItem it = CheckItem(I18n.T("islandSrc_" + k), IslandMsgs.Enabled(k), delegate { IslandMsgs.Toggle(k); });
+            bool blocked = IslandMsgs.BlockedByIntranet(k);
+            ToolStripMenuItem it = CheckItem(I18n.T("islandSrc_" + k), !blocked && IslandMsgs.Configured(k), delegate { IslandMsgs.Toggle(k); });
+            it.Enabled = !blocked;
             src.DropDownItems.Add(it);
         }
         src.DropDownOpening += delegate
@@ -1891,7 +2017,8 @@ class IslandForm : HubForm
             for (int i = 0; i < src.DropDownItems.Count && i < IslandMsgs.Order.Length; i++)
             {
                 ToolStripMenuItem mi = src.DropDownItems[i] as ToolStripMenuItem;
-                if (mi != null) mi.Checked = IslandMsgs.Enabled(IslandMsgs.Order[i]);
+                bool blocked = IslandMsgs.BlockedByIntranet(IslandMsgs.Order[i]);
+                if (mi != null) { mi.Enabled = !blocked; mi.Checked = !blocked && IslandMsgs.Configured(IslandMsgs.Order[i]); }
             }
         };
         cm.Items.Add(src);
@@ -1939,6 +2066,9 @@ class IslandForm : HubForm
         cm.Opening += delegate { pin.Checked = pinned; };
         cm.Items.Add(new ToolStripSeparator());
         cm.Items.Add(new ToolStripMenuItem(I18n.T("weatherTitle"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.OpenWeather(); }));
+        ToolStripMenuItem wxItem = (ToolStripMenuItem)cm.Items[cm.Items.Count - 1];
+        wxItem.Enabled = AppData.WeatherEnabled && !AppData.IntranetMode;
+        cm.Opening += delegate { wxItem.Enabled = AppData.WeatherEnabled && !AppData.IntranetMode; };
         cm.Items.Add(new ToolStripMenuItem(I18n.T("musicTitle"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.OpenMusic(); }));
         cm.Items.Add(new ToolStripMenuItem(I18n.T("eventTitle"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.OpenEvents(); }));
         cm.Items.Add(new ToolStripMenuItem(I18n.T("pageBox"), null, delegate { if (TrayApp.Current != null) TrayApp.Current.OpenBox(); }));
@@ -2563,7 +2693,7 @@ void ShowItemMenu(HitItem h)
             string bt = I18n.T("islandMsgBack");
             float bw = MW(g, bt, fp);
             int w = (int)Math.Ceiling(bw) + S(20), h = S(21);
-            Rectangle br = new Rectangle(right - w, cy - h / 2, w, h);
+            Rectangle br = new Rectangle(right - S(32) - w, cy - h / 2, w, h);
             using (GraphicsPath gp = HubForm.RoundedPath(br, h / 2))
             {
                 using (SolidBrush b = new SolidBrush(light ? Color.FromArgb(16, pal.Text) : Color.FromArgb(15, 255, 255, 255))) g.FillPath(b, gp);
@@ -2859,7 +2989,8 @@ void ShowItemMenu(HitItem h)
     {
         int tagH = S(TagIconSz), tagY = top;
         int swW = S(66), swH = S(28);
-        Rectangle sw = new Rectangle(right - swW, top, swW, swH);
+        // 右上角最外侧预留给「快速收起」按钮，排数切换移到它左边
+        Rectangle sw = new Rectangle(right - S(26) - S(6) - swW, top, swW, swH);
         bool two = rowsCur >= 2;
 
         List<IslandMsgs.Src> ms = IslandMsgs.Active();
@@ -3106,7 +3237,7 @@ void ShowItemMenu(HitItem h)
             else sub = I18n.F("islandPageEnabledFmt", en);
             top.Add(MakeRail("todo", "todo", I18n.T("islandRailTodo"), sub, badge, modulePage == "todo", false));
         }
-        if (AppData.WeatherEnabled)
+        if (AppData.WeatherEnabled && !AppData.IntranetMode)
         {
             string sub = I18n.T("islandRailWeatherOffline");
             if (HasWeather())
@@ -3543,7 +3674,7 @@ void ShowItemMenu(HitItem h)
             }
         }
         string pill = playing ? I18n.T("islandPagePlaying") : (hasTrack ? I18n.T("islandPagePaused") : I18n.T("islandPageStopped"));
-        DrawPageHeader(g, left, right, top, I18n.T("islandRailMusic"), I18n.T("islandPageMusicSub"), pill, playing, pal);
+        DrawPageHeader(g, left, right - S(32), top, I18n.T("islandRailMusic"), I18n.T("islandPageMusicSub"), pill, playing, pal);
 
         int bodyY = top + S(36);
         int alb = Math.Min(S(108), Math.Min(r.Bottom - S(14) - bodyY, S(120)));
@@ -3898,7 +4029,7 @@ void ShowItemMenu(HitItem h)
     void PaintTodoPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
     {
         int en = (AppData.RemindActivity ? 1 : 0) + (AppData.RemindWater ? 1 : 0);
-        DrawPageHeader(g, left, right, top, I18n.T("islandPageTodoTitle"), I18n.T("islandPageTodoSub"), I18n.F("islandPageEnabledFmt", en), false, pal);
+        DrawPageHeader(g, left, right - S(32), top, I18n.T("islandPageTodoTitle"), I18n.T("islandPageTodoSub"), I18n.F("islandPageEnabledFmt", en), false, pal);
         int gap = S(14);
         int cw = (right - left - gap) / 2;
         int cardH = Math.Min(S(139), r.Bottom - S(14) - (top + S(31)));
@@ -4001,7 +4132,7 @@ void ShowItemMenu(HitItem h)
                 }
             }
         }
-        DrawWeatherTabs(g, right, top + S(1), pal);
+        DrawWeatherTabs(g, right - S(32), top + S(1), pal);
 
         if (w == null)
         {
@@ -4191,6 +4322,41 @@ void ShowItemMenu(HitItem h)
         }
     }
 
+    // 右上角快速收起按钮（全页面共用）：向上尖角，点击立即缩回胶囊
+    Rectangle CollapseRect(Rectangle r)
+    {
+        return new Rectangle(r.Right - S(18) - S(26), r.Y + S(12), S(26), S(28));
+    }
+
+    void DrawCollapseButton(Graphics g, Rectangle r, IslandPalette.Spec pal, Point mp)
+    {
+        Rectangle cr = CollapseRect(r);
+        bool hov = cr.Contains(mp);
+        bool light = IsLightColor(pal.Bg1);
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            Color bg = hov ? pal.TileH : pal.Tile;
+            Color bd = hov ? Color.FromArgb(150, pal.Accent) : (light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(26, 255, 255, 255));
+            using (GraphicsPath gp = HubForm.RoundedPath(cr, S(9)))
+            using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+            using (GraphicsPath gp = HubForm.RoundedPath(cr, S(9)))
+            using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, gp);
+            float cx = cr.X + cr.Width / 2f, cy = cr.Y + cr.Height / 2f;
+            using (Pen p = new Pen(hov ? pal.Accent : pal.Text, Math.Max(1.5f, Sf(1.7f))))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+                g.DrawLines(p, new PointF[] {
+                    new PointF(cx - Sf(4.5f), cy + Sf(1.8f)),
+                    new PointF(cx, cy - Sf(3.0f)),
+                    new PointF(cx + Sf(4.5f), cy + Sf(1.8f)) });
+            }
+        }
+        finally { g.SmoothingMode = old; }
+        AddHit(cr, "collapse", delegate { CollapseNow(); });
+    }
+
     void PaintExpanded(Graphics g, Rectangle r, IslandPalette.Spec pal)
     {
         if (items == null || tagsCache == null) { RefreshTags(true); EnsureActiveTag(); LoadItems(true); }
@@ -4238,6 +4404,7 @@ void ShowItemMenu(HitItem h)
         else if (msgCenterOpen) PaintMsgCenterPage(g, r, pal, left, right, top);
         else PaintGridPage(g, r, pal, left, right, top, mp);
 
+        DrawCollapseButton(g, r, pal, mp);
         if (hoverRail != null && !sliderDrag && (modulePage != "grid" || string.IsNullOrEmpty(hoverTagKey))) DrawRailTip(g, r, hoverRail, pal);
     }
 

@@ -126,6 +126,7 @@ namespace DesktopGrids
         public static int MusicVolume = 70;                     // 播放器音量 0..100
         public static bool EventsEnabled = true;                // 待办提醒开关
         public static bool WeatherEnabled = true;               // 桌面天气卡开关
+        public static bool IntranetMode = false;                // 网络模式：false 外网模式 / true 内网模式（停用天气、外部消息提醒、检查更新）
         public static bool RailNotes = false;                   // 传书侧栏钉选：便签
         public static bool RailSearch = false;                  // 传书侧栏钉选：搜索
         public static bool FirstRunWidgets = false;             // 首装是否已自动显示右栏组件（仅一次）
@@ -318,6 +319,7 @@ namespace DesktopGrids
                     else if (k == "musicVolume") { int mv; if (int.TryParse(p[1].Trim(), out mv)) MusicVolume = Math.Max(0, Math.Min(100, mv)); }
                     else if (k == "eventsEnabled") EventsEnabled = p[1].Trim() != "0";
                     else if (k == "weatherEnabled") WeatherEnabled = p[1].Trim() != "0";
+                    else if (k == "intranetMode") IntranetMode = p[1].Trim() == "1";
                     else if (k == "railNotes") RailNotes = p[1].Trim() == "1";
                     else if (k == "railSearch") RailSearch = p[1].Trim() == "1";
                     else if (k == "firstRunWidgets") FirstRunWidgets = p[1].Trim() == "1";
@@ -496,6 +498,7 @@ namespace DesktopGrids
                 "musicVolume=" + MusicVolume + Environment.NewLine +
                 "eventsEnabled=" + (EventsEnabled ? "1" : "0") + Environment.NewLine +
                 "weatherEnabled=" + (WeatherEnabled ? "1" : "0") + Environment.NewLine +
+                "intranetMode=" + (IntranetMode ? "1" : "0") + Environment.NewLine +
                 "railNotes=" + (RailNotes ? "1" : "0") + Environment.NewLine +
                 "railSearch=" + (RailSearch ? "1" : "0") + Environment.NewLine +
                 "firstRunWidgets=" + (FirstRunWidgets ? "1" : "0") + Environment.NewLine +
@@ -5210,6 +5213,15 @@ namespace DesktopGrids
             { "islandMsgNewest", "最新", "Newest" },
             { "islandMsgBack", "返回方格", "Back" },
             { "islandMsgEmpty", "暂无新消息", "No new messages" },
+            { "islandSrcHintIntra", "内网模式：微信 / 钉钉 / 飞书 / QQ 已停用", "Intranet mode: external alerts disabled" },
+            { "netModeTitle", "网络模式", "Network mode" },
+            { "netModeExt", "外网模式", "Internet" },
+            { "netModeIntra", "内网模式", "Intranet" },
+            { "netModeExtLine1", "外网模式：实时天气、微信 / 钉钉 / 飞书 / QQ 消息提醒、检查更新均可使用。", "Internet mode: live weather, WeChat / DingTalk / Feishu / QQ alerts and update checks are available." },
+            { "netModeExtLine2", "切到内网模式将停用所有外网依赖；本地组件与格格传书（局域网）不受影响。", "Intranet mode disables all internet dependencies; local widgets and LAN chat keep working." },
+            { "netModeIntraHead", "内网模式已停用外网依赖，以下功能受限：", "Intranet mode: internet features are disabled:" },
+            { "netModeIntraLines", "• 实时天气、今日时段 / 未来 7 天预报、桌面天气组件\n• 微信 / 钉钉 / 飞书 / QQ 消息提醒\n• 检查更新；本地待办、音乐、格格传书（局域网）仍可用", "• Live weather, hourly / 7-day forecast and desktop weather widgets\n• WeChat / DingTalk / Feishu / QQ unread alerts\n• Update checks; local to-do, music and LAN chat still work" },
+            { "netModeCheckUpdateBlocked", "内网模式已停用「检查更新」，请切回外网模式后重试。", "Update checks are disabled in intranet mode. Switch back to Internet mode and try again." },
             { "islandTagDesk", "文档", "Documents" },
 { "islandRemindActivity", "活动", "Move" },
 { "islandRemindWater", "喝水", "Water" },
@@ -10239,14 +10251,27 @@ namespace DesktopGrids
 
         public void RefreshWeatherEntry()
         {
-            if (miWeather != null) { miWeather.Available = AppData.WeatherEnabled; miWeather.Visible = AppData.WeatherEnabled; }
+            bool on = AppData.WeatherEnabled && !AppData.IntranetMode;
+            if (miWeather != null) { miWeather.Available = on; miWeather.Visible = on; }
             Weather.CloseIfDisabled();
         }
 
         public void OpenWeather()
         {
-            if (!AppData.WeatherEnabled) return;
+            if (!AppData.WeatherEnabled || AppData.IntranetMode) return;
             Weather.Open();
+        }
+
+        // 切换外网 / 内网模式：保存配置，停用或恢复全部外网依赖，并同步所有界面入口
+        public void ApplyNetworkMode()
+        {
+            AppData.SaveSettings();
+            try { IslandMsgs.OnModeChanged(); } catch { }
+            try { CsWeather.ApplyMode(); } catch { }
+            RefreshWeatherEntry();
+            try { ChuanShu.RefreshWidgets(); } catch { }
+            try { if (Island.Form != null) Island.Form.NetworkModeChanged(); } catch { }
+            try { BuildTray(); } catch { }
         }
 
         // 待办提醒：关闭后停止定时检查并收起窗口
@@ -10683,7 +10708,10 @@ namespace DesktopGrids
             for (int si2 = 0; si2 < IslandMsgs.Order.Length; si2++)
             {
                 string mk = IslandMsgs.Order[si2];
-                msgRoot.DropDownItems.Add(CheckMenu(I18n.T("islandSrc_" + mk), IslandMsgs.Enabled(mk), delegate { IslandMsgs.Toggle(mk); TrayApp.Current.BuildTray(); }));
+                bool blocked = IslandMsgs.BlockedByIntranet(mk);
+                ToolStripMenuItem msrc = CheckMenu(I18n.T("islandSrc_" + mk), !blocked && IslandMsgs.Configured(mk), delegate { IslandMsgs.Toggle(mk); TrayApp.Current.BuildTray(); });
+                msrc.Enabled = !blocked;
+                msgRoot.DropDownItems.Add(msrc);
             }
             miIsland.DropDownItems.Add(msgRoot);
 
@@ -10728,7 +10756,7 @@ namespace DesktopGrids
             // 打开：天气 / 音乐 / 待办（旧「今日/音乐/工具」三页取消后保留的一行直达）
             ToolStripMenuItem openRoot = new ToolStripMenuItem(I18n.T("islandMenuOpen"));
             miWeather = new ToolStripMenuItem(I18n.T("weatherTitle"), Ui.MenuIcon("mini"), delegate { OpenWeather(); });
-            miWeather.Available = AppData.WeatherEnabled;
+            miWeather.Available = AppData.WeatherEnabled && !AppData.IntranetMode;
             miMusic = new ToolStripMenuItem(I18n.T("musicTitle"), Ui.MenuIcon("mini"), delegate { OpenMusic(); });
             miMusic.Available = AppData.MusicEnabled;
             miEvents = new ToolStripMenuItem(I18n.T("eventTitle"), Ui.MenuIcon("grid"), delegate { OpenEvents(); });
@@ -10829,7 +10857,9 @@ namespace DesktopGrids
                 for (int qi = 0; qi < msgRoot.DropDownItems.Count && qi < IslandMsgs.Order.Length; qi++)
                 {
                     ToolStripMenuItem mi = msgRoot.DropDownItems[qi] as ToolStripMenuItem;
-                    if (mi != null) mi.Checked = IslandMsgs.Enabled(IslandMsgs.Order[qi]);
+                    string mk2 = IslandMsgs.Order[qi];
+                    bool blocked = IslandMsgs.BlockedByIntranet(mk2);
+                    if (mi != null) { mi.Enabled = !blocked; mi.Checked = !blocked && IslandMsgs.Configured(mk2); }
                 }
                 miLock.Checked = AllLocked();
             };
@@ -12860,6 +12890,7 @@ namespace DesktopGrids
 
         public static void Check(Done done)
         {
+            if (AppData.IntranetMode) { if (done != null) done(new Result { Error = I18n.T("netModeCheckUpdateBlocked") }); return; }
             string url = AppData.UpdateUrl;
             if (string.IsNullOrEmpty(url)) { if (done != null) done(new Result { Error = I18n.T("updateNoSrc") }); return; }
             Thread t = new Thread(delegate()
@@ -13545,40 +13576,55 @@ namespace DesktopGrids
             int y = Dpi.S(22);
             Title(I18n.T("pageGeneral"), y);
 
-            // 透明度 + 主题
-            Panel c1 = Card(y + Dpi.S(28), Dpi.S(196));
-            CardLabel(c1, I18n.T("transparency"), 22, 20);
-            Label vlab = new Label();
-            vlab.Text = I18n.F("transparencyLabel", AppData.Transparency);
-            vlab.ForeColor = Theme.Hint;
-            vlab.Location = new Point(c1.Width - Dpi.S(150), Dpi.S(20));
-            vlab.Size = new Size(Dpi.S(130), Dpi.S(24));
-            vlab.TextAlign = ContentAlignment.MiddleRight;
-            c1.Controls.Add(vlab);
-            TrackBar tb = new TrackBar();
-            tb.Minimum = 0; tb.Maximum = 100; tb.TickFrequency = 10;
-            tb.Value = AppData.Transparency;
-            tb.SetBounds(Dpi.S(18), Dpi.S(54), c1.Width - Dpi.S(36), Dpi.S(38));
-            tb.ValueChanged += delegate
-            {
-                AppData.Transparency = tb.Value;
-                vlab.Text = I18n.F("transparencyLabel", tb.Value);
-                Save();
-            };
-            c1.Controls.Add(tb);
-
-            CardLabel(c1, I18n.T("theme"), 22, 118);
+            // 主题（透明度滑条已随统一自绘外壳移除）
+            Panel c1 = Card(y + Dpi.S(28), Dpi.S(104));
+            CardLabel(c1, I18n.T("theme"), 22, 20);
             string[] thNames = { I18n.T("themeSystem"), I18n.T("themeDark"), I18n.T("themeLight") };
             string[] thVals = { "auto", "dark", "light" };
             for (int i = 0; i < 3; i++)
             {
                 string val = thVals[i];
-                Button b = SegButton(c1, thNames[i], AppData.ThemeName == val, 22 + i * 104, 148, 96);
+                Button b = SegButton(c1, thNames[i], AppData.ThemeName == val, 22 + i * 104, 52, 96);
                 b.Click += delegate { TrayApp.Current.SetTheme(val); Switch("general"); };
             }
 
+            // 网络模式：外网模式 / 内网模式（内网模式停用天气、外部消息提醒、检查更新）
+            int nh = AppData.IntranetMode ? 172 : 132;
+            Panel netCard = Card(c1.Top + c1.Height + Dpi.S(18), Dpi.S(nh));
+            CardLabel(netCard, I18n.T("netModeTitle"), 22, 16);
+            Button netExt = SegButton(netCard, I18n.T("netModeExt"), !AppData.IntranetMode, 22, 46, 110);
+            Button netIntra = SegButton(netCard, I18n.T("netModeIntra"), AppData.IntranetMode, 142, 46, 110);
+            Action<bool> setNetMode = delegate(bool intra)
+            {
+                if (AppData.IntranetMode == intra) return;
+                AppData.IntranetMode = intra;
+                if (TrayApp.Current != null) TrayApp.Current.ApplyNetworkMode();
+                else { IslandMsgs.OnModeChanged(); AppData.SaveSettings(); }
+                Switch("general");
+            };
+            netExt.Click += delegate { setNetMode(false); };
+            netIntra.Click += delegate { setNetMode(true); };
+            Label netHint = new Label();
+            netHint.AutoSize = false;
+            netHint.UseMnemonic = false;
+            netHint.Font = new Font("Microsoft YaHei", 8.5f);
+            netHint.TextAlign = ContentAlignment.TopLeft;
+            netHint.Location = new Point(Dpi.S(22), Dpi.S(90));
+            netHint.Size = new Size(netCard.Width - Dpi.S(44), Dpi.S(AppData.IntranetMode ? 84 : 46));
+            if (AppData.IntranetMode)
+            {
+                netHint.Text = I18n.T("netModeIntraHead") + "\n" + I18n.T("netModeIntraLines");
+                netHint.ForeColor = Color.FromArgb(255, 176, 66);
+            }
+            else
+            {
+                netHint.Text = I18n.T("netModeExtLine1") + "\n" + I18n.T("netModeExtLine2");
+                netHint.ForeColor = Theme.Hint;
+            }
+            netCard.Controls.Add(netHint);
+
             // 格格坞等级：佩戴徽章 + 实际使用天数 + 当前花名 + 升级进度
-            Panel lvCard = Card(c1.Top + c1.Height + Dpi.S(18), Dpi.S(118));
+            Panel lvCard = Card(netCard.Top + netCard.Height + Dpi.S(18), Dpi.S(118));
             CardLabel(lvCard, AppData.Lang == "en" ? "GeGeWu level" : "格格坞等级", 22, 16);
 
             LinkLabel rulesLink = new LinkLabel();
@@ -13958,8 +14004,9 @@ namespace DesktopGrids
         }
 
         // ---------------- 外观与皮肤 ----------------
-        // 外观页（07-A 瘦身后）：灵动岛（配色/位置/缩放/图钉/消息来源/角标样式） + 消息与组件来源 + 组件外观
-        // 已移除：方格统一尺寸、皮肤/自定义背景/填充、液态玻璃 5 项、独立玻璃坞开关、高级（标题常显/自动字色/磁吸对齐）
+        // 外观页（瘦身后）：灵动岛（配色/位置/缩放/图钉/消息来源） + 消息与组件来源
+        // 已移除：消息角标样式（统一消息入口后不再使用）、组件外观整卡（日历皮肤/背景图/液态玻璃底）
+        // 透明度滑条、重复喝水开关、新建群自动邀请等不再使用的配置入口也已清理
         void BuildAppearance()
         {
             bool en = AppData.Lang == "en";
@@ -13967,7 +14014,7 @@ namespace DesktopGrids
             Title(I18n.T("pageAppearance"), y);
 
             // ---- 卡片 1：灵动岛 ----
-            int c1h = Dpi.S(586);
+            int c1h = Dpi.S(504);
             Panel c1 = Card(y + Dpi.S(28), c1h);
             CardLabel(c1, I18n.T("islandIslandCard"), 22, 16);
 
@@ -14022,8 +14069,10 @@ namespace DesktopGrids
             // 消息来源 6 项（顺序即优先级：待办 › 微信 › 钉钉 › 飞书 › QQ › 格格传书）
             CardLabel(c1, I18n.T("islandMsgSourcesTitle"), 22, 368);
             Label srcHint = new Label();
-            srcHint.Text = en ? "Priority follows this order; unread > 9 shows 9+, read items drop off automatically"
-                              : "按此顺序取前几个显示；未读 >9 显示 9+，读完自动减少或消失";
+            srcHint.Text = AppData.IntranetMode
+                ? I18n.T("islandSrcHintIntra")
+                : (en ? "Priority follows this order; unified unread count is shown in the message entry"
+                      : "按此顺序聚合到统一消息入口；最新消息来源图标闪烁，读完自动减少或消失");
             srcHint.ForeColor = Theme.Hint;
             srcHint.Font = new Font("Microsoft YaHei", 8f);
             srcHint.AutoSize = true;
@@ -14032,32 +14081,22 @@ namespace DesktopGrids
             for (int i = 0; i < IslandMsgs.Order.Length; i++)
             {
                 string mk = IslandMsgs.Order[i];
+                bool blocked = IslandMsgs.BlockedByIntranet(mk);
                 CheckBox cb = new CheckBox();
                 cb.Text = I18n.T("islandSrc_" + mk);
-                cb.ForeColor = Theme.Text; cb.BackColor = Color.Transparent; cb.AutoSize = true;
-                cb.Checked = IslandMsgs.Enabled(mk);
+                cb.ForeColor = blocked ? Theme.Hint : Theme.Text;
+                cb.BackColor = Color.Transparent; cb.AutoSize = true;
+                cb.Checked = !blocked && IslandMsgs.Configured(mk);
+                cb.Enabled = !blocked;
                 cb.Location = new Point(Dpi.S(i % 2 == 0 ? 22 : 280), Dpi.S(398 + (i / 2) * 30));
                 cb.CheckedChanged += delegate
                 {
-                    if (IslandMsgs.Enabled(mk) != cb.Checked) IslandMsgs.Toggle(mk);
+                    if (IslandMsgs.BlockedByIntranet(mk)) return;
+                    if (IslandMsgs.Configured(mk) != cb.Checked) IslandMsgs.Toggle(mk);
                 };
                 c1.Controls.Add(cb);
             }
-
-            // 角标样式：数字 / 圆点
-            CardLabel(c1, I18n.T("islandBadgeTitle"), 22, 500);
-            string[] bks = { "num", "dot" };
-            for (int i = 0; i < bks.Length; i++)
-            {
-                string bk = bks[i];
-                Button b = SegButton(c1, I18n.T("islandBadge_" + bk), AppData.IslandBadgeMode == bk, 22 + i * 196, 526, 190);
-                b.Click += delegate
-                {
-                    AppData.IslandBadgeMode = bk; AppData.SaveSettings();
-                    if (Island.Form != null) Island.Form.RefreshMsgs();
-                    Switch("appearance");
-                };
-            }
+            // 消息角标样式已随统一消息入口移除（IslandBadgeMode 配置键仅做向后兼容，不再有 UI）
 
             // ---- 卡片 2：消息与组件来源（原宝盒页并入：组件/模块开关）----
             int top2 = c1.Top + c1.Height + Dpi.S(18);
@@ -14093,11 +14132,14 @@ namespace DesktopGrids
 
             CheckBox wx = new CheckBox();
             wx.Text = I18n.T("weatherEnabled");
-            wx.ForeColor = Theme.Text; wx.BackColor = Color.Transparent; wx.AutoSize = true;
-            wx.Checked = AppData.WeatherEnabled;
+            wx.ForeColor = AppData.IntranetMode ? Theme.Hint : Theme.Text;
+            wx.BackColor = Color.Transparent; wx.AutoSize = true;
+            wx.Checked = !AppData.IntranetMode && AppData.WeatherEnabled;
+            wx.Enabled = !AppData.IntranetMode;
             wx.Location = new Point(Dpi.S(22), Dpi.S(84));
             wx.CheckedChanged += delegate
             {
+                if (AppData.IntranetMode) return;
                 AppData.WeatherEnabled = wx.Checked;
                 Save();
                 if (TrayApp.Current != null) TrayApp.Current.RefreshWeatherEntry();
@@ -14119,25 +14161,12 @@ namespace DesktopGrids
             };
             c2.Controls.Add(boxCb);
 
-            CheckBox waterCb = new CheckBox();
-            waterCb.Text = I18n.T("remindWater");
-            waterCb.ForeColor = Theme.Text; waterCb.BackColor = Color.Transparent; waterCb.AutoSize = true;
-            waterCb.Checked = AppData.RemindWater;
-            waterCb.Location = new Point(Dpi.S(22), Dpi.S(116));
-            waterCb.CheckedChanged += delegate
-            {
-                AppData.RemindWater = waterCb.Checked;
-                AppData.SaveSettings();
-                try { ReminderEngine.Start(); } catch { }
-                if (Island.Form != null) Island.Form.RefreshMsgs();
-            };
-            c2.Controls.Add(waterCb);
-
+            // 喝水提醒只保留通用页「提醒」卡片中的一份；外观页重复开关已移除
             CheckBox csCb = new CheckBox();
             csCb.Text = I18n.T("islandSrc_chuanshu");
             csCb.ForeColor = Theme.Text; csCb.BackColor = Color.Transparent; csCb.AutoSize = true;
             csCb.Checked = AppData.CsEnabled;
-            csCb.Location = new Point(Dpi.S(280), Dpi.S(116));
+            csCb.Location = new Point(Dpi.S(22), Dpi.S(116));
             csCb.CheckedChanged += delegate
             {
                 AppData.CsEnabled = csCb.Checked;
@@ -14146,74 +14175,7 @@ namespace DesktopGrids
             };
             c2.Controls.Add(csCb);
 
-            // ---- 卡片 3：组件外观（日历皮肤 / 自定义背景 / 玻璃挂件）----
-            int top3 = c2.Top + c2.Height + Dpi.S(18);
-            Panel c3 = Card(top3, Dpi.S(164));
-            CardLabel(c3, I18n.T("widgetLook"), 22, 16);
-            string[] wSkinKeys = { "vermilion", "cloud", "blue", "sand", "night" };
-            string[] wSkinNames = { I18n.T("skin_vermilion"), I18n.T("widgetSkinCloud"), I18n.T("widgetSkinBlue"), I18n.T("widgetSkinSand"), I18n.T("widgetSkinNight") };
-            for (int i = 0; i < wSkinKeys.Length; i++)
-            {
-                string key = wSkinKeys[i];
-                Button b = SegButton(c3, wSkinNames[i], AppData.WidgetSkin == key, 22 + i * 96, 44, 88);
-                b.Click += delegate
-                {
-                    AppData.WidgetSkin = key;
-                    AppData.SaveSettings();
-                    WidgetTheme.RefreshOpen();
-                    Switch("appearance");
-                };
-            }
-            Button pickBg = Ui.ModernButton(I18n.T("widgetPickBg"), false);
-            pickBg.SetBounds(Dpi.S(22), Dpi.S(86), Dpi.S(110), Dpi.S(30));
-            pickBg.Click += delegate
-            {
-                using (OpenFileDialog d = new OpenFileDialog())
-                {
-                    d.Title = I18n.T("widgetPickBg");
-                    d.Filter = "图片|*.jpg;*.jpeg;*.png;*.bmp";
-                    if (d.ShowDialog(this) != DialogResult.OK) return;
-                    AppData.WidgetBg = d.FileName;
-                    AppData.WidgetSkin = "image";
-                    AppData.SaveSettings();
-                    WidgetTheme.RefreshOpen();
-                    Switch("appearance");
-                }
-            };
-            c3.Controls.Add(pickBg);
-
-            Button clearBg = Ui.ModernButton(I18n.T("widgetClearBg"), false);
-            clearBg.SetBounds(Dpi.S(140), Dpi.S(86), Dpi.S(96), Dpi.S(30));
-            clearBg.Click += delegate
-            {
-                AppData.WidgetBg = "";
-                AppData.WidgetSkin = "vermilion";
-                AppData.SaveSettings();
-                WidgetTheme.RefreshOpen();
-                Switch("appearance");
-            };
-            c3.Controls.Add(clearBg);
-
-            CheckBox glass = new CheckBox();
-            glass.Text = I18n.T("widgetGlass");
-            glass.ForeColor = Theme.Text; glass.BackColor = Color.Transparent; glass.AutoSize = true;
-            glass.Checked = AppData.WidgetGlass;
-            glass.Location = new Point(Dpi.S(256), Dpi.S(92));
-            glass.CheckedChanged += delegate
-            {
-                AppData.WidgetGlass = glass.Checked;
-                AppData.SaveSettings();
-                WidgetTheme.RefreshOpen();
-            };
-            c3.Controls.Add(glass);
-
-            Label lookHint = new Label();
-            lookHint.Text = I18n.T("widgetLookHint");
-            lookHint.ForeColor = Theme.Hint;
-            lookHint.Font = new Font("Microsoft YaHei", 7.5f);
-            lookHint.AutoSize = true;
-            lookHint.Location = new Point(Dpi.S(22), Dpi.S(126));
-            c3.Controls.Add(lookHint);
+            // 「组件外观」整卡（日历皮肤 / 自定义背景 / 液态玻璃底）已移除；对应配置键保留兼容
         }
 
 
@@ -14770,8 +14732,8 @@ namespace DesktopGrids
             sndHint.Text = I18n.T("csSoundHint");
             cFunc.Controls.Add(sndHint);
             // 窗口抖动动效改为默认开启，不再暴露开关（CsShakeFx 仍保留配置项）
-            CheckBox autoInv = CsCheck(cFunc, I18n.T("csGroupInvite"), AppData.CsGroupAutoInvite, 94);
-            CheckBox readReceipt = CsCheck(cFunc, I18n.T("csReadReceipt"), AppData.CsReadReceipt, 122);
+            // 新建群自动邀请在线好友已移除；配置键 CsGroupAutoInvite 保留向后兼容
+            CheckBox readReceipt = CsCheck(cFunc, I18n.T("csReadReceipt"), AppData.CsReadReceipt, 94);
             notify.CheckedChanged += delegate { AppData.CsNotify = notify.Checked; Save(); };
             readReceipt.CheckedChanged += delegate { AppData.CsReadReceipt = readReceipt.Checked; Save(); };
             sound.CheckedChanged += delegate { AppData.CsSound = sound.Checked; Save(); };
@@ -14782,7 +14744,6 @@ namespace DesktopGrids
                 Save();
             };
             listen.Click += delegate { CsSound.Preview(AppData.CsSoundKey); };
-            autoInv.CheckedChanged += delegate { AppData.CsGroupAutoInvite = autoInv.Checked; Save(); };
 
             // A：新消息到达方式（自动弹出 / 任务栏闪烁 / 仅计未读）
             CardLabel(cFunc, I18n.T("csArriveTitle"), 22, 150);

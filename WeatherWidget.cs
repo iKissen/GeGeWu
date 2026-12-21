@@ -13,13 +13,13 @@ static class Weather
 
     public static void Open()
     {
-        if (!AppData.WeatherEnabled) return;
+        if (!AppData.WeatherEnabled || AppData.IntranetMode) return;
         Island.ShowModule("weather");
     }
 
     public static void CloseIfDisabled()
     {
-        if (AppData.WeatherEnabled) return;
+        if (AppData.WeatherEnabled && !AppData.IntranetMode) return;
         if (form != null && !form.IsDisposed) form.Close();
     }
 }
