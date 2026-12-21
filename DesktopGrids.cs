@@ -94,8 +94,7 @@ namespace DesktopGrids
         public static string CustomSkin = "";       // 自定义皮肤图片路径（压缩后的内置副本）
         public static string CustomFill = "tile";   // tile 平铺 | stretch 拉伸
         public static string Animal = "rat";        // 兼容旧版：12生肖键
-        public static string DialogBg = "";          // 全局弹窗背景图（压缩副本，所有弹窗共用）
-        public static bool ShowWallWidget = true;     // 桌面右上角壁纸挂件是否显示
+                public static bool ShowWallWidget = true;     // 桌面右上角壁纸挂件是否显示
         public static int WidgetX = -1;              // 挂件位置，-1 表示默认右上角
         public static int WidgetY = -1;
         public static string WidgetIcon = "";        // 挂件图标：空=默认 logo，否则为节气键
@@ -332,8 +331,7 @@ namespace DesktopGrids
                     else if (k == "skin") { string v = p[1].Trim().ToLowerInvariant(); if (v == "none" || v == "image" || v == "custom") Skin = v; else if (v == "animal" || v == "bubble") Skin = (v == "animal") ? "image" : "none"; }
                     else if (k == "customSkin") CustomSkin = p[1].Trim();
                     else if (k == "customFill") { string v = p[1].Trim().ToLowerInvariant(); if (v == "stretch") CustomFill = "stretch"; else CustomFill = "tile"; }
-                    else if (k == "dialogBg") DialogBg = p[1].Trim();
-                    else if (k == "skinKey")
+                                        else if (k == "skinKey")
                     {
                         string v = p[1].Trim().ToLowerInvariant();
                         if (Array.IndexOf(DesktopGrids.Skin.BuiltinKeys, v) >= 0) SkinKey = v;
@@ -507,8 +505,7 @@ namespace DesktopGrids
                 "skinKey=" + SkinKey + Environment.NewLine +
                 "customSkin=" + CustomSkin + Environment.NewLine +
                 "customFill=" + CustomFill + Environment.NewLine +
-                "dialogBg=" + DialogBg + Environment.NewLine +
-                "animal=" + Animal + Environment.NewLine +
+                                "animal=" + Animal + Environment.NewLine +
                 "wallWidget=" + (ShowWallWidget ? "1" : "0") + Environment.NewLine +
                 "widgetX=" + WidgetX + Environment.NewLine +
                 "widgetY=" + WidgetY + Environment.NewLine +
@@ -4124,18 +4121,7 @@ namespace DesktopGrids
             return outb;
         }
 
-        // 弹窗背景解析：内置四季键 → 资源；否则按自定义文件路径
-        public static Bitmap DialogBgImage()
-        {
-            if (string.IsNullOrEmpty(AppData.DialogBg)) return null;
-            if (Array.IndexOf(SeasonKeys, AppData.DialogBg) >= 0) return SeasonImage(AppData.DialogBg);
-            if (File.Exists(AppData.DialogBg))
-            {
-                try { return new Bitmap(AppData.DialogBg); } catch { return null; }
-            }
-            return null;
-        }
-
+        
         public static bool IsSeasonKey(string key) { return Array.IndexOf(SeasonKeys, key) >= 0; }
 
         // 程序化生成的石材（花岗岩质感）平铺单元，用于“纹理”边框
@@ -4728,25 +4714,7 @@ namespace DesktopGrids
             m.Renderer = new ToolStripProfessionalRenderer(new MenuColorTable());
         }
 
-        // 所有弹窗共用的背景：拉伸铺满全局背景图，再叠半透明遮罩保证可读
-        // 参数为 Control，窗体与主内容面板可共用同一套绘制逻辑，不出现「有的带背景有的不带背景」
-        public static void ApplyDialogBg(Control c)
-        {
-            c.Paint += delegate(object s, PaintEventArgs e)
-            {
-                Graphics g = e.Graphics;
-                Bitmap bg = Skin.DialogBgImage();
-                if (bg != null)
-                    g.DrawImage(bg, c.ClientRectangle);
-                WidgetPalette dp = WidgetTheme.Get(AppData.WidgetSkin);
-                Color veil = Theme.Light ? dp.ListBg : Color.FromArgb(34, 37, 46);
-                int va = Math.Min(Theme.VeilAlpha, Theme.Light ? 170 : 150);
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(va, veil.R, veil.G, veil.B)))
-                    g.FillRectangle(b, new Rectangle(Point.Empty, c.ClientSize));
-            };
-        }
-
-        // 常规弹窗统一样式入口：与 Ui.Alert 同一底色/前景 + 全局弹窗背景，避免各自单独设计一套
+        // 常规弹窗统一样式入口：与 Ui.Alert 同一纯色底/前景（已下线旧弹窗背景图，统一跟随外壳）
         public static void ApplyDialogStyle(Form f)
         {
             WidgetPalette p = WidgetTheme.Get(AppData.WidgetSkin);
@@ -4754,7 +4722,6 @@ namespace DesktopGrids
             f.BackColor = body;
             Chrome.SetBarColor(f, body);
             f.ForeColor = Theme.Text;
-            ApplyDialogBg(f);
         }
 
         // 带应用 logo 的提示弹窗：标题栏与左上角图标均用任务栏图标
@@ -4769,7 +4736,6 @@ namespace DesktopGrids
             f.MaximizeBox = false;
             f.ShowInTaskbar = false;
             f.BackColor = WidgetTheme.Get(AppData.WidgetSkin).Bg1;
-            ApplyDialogBg(f);
             f.ClientSize = new Size(Dpi.S(430), Dpi.S(190));
 
             PictureBox pb = new PictureBox();
@@ -5394,8 +5360,6 @@ namespace DesktopGrids
             { "pickGridBg",      "选择背景图…", "Choose background image…" },
             { "globalSkin",      "全局皮肤设置…", "Global skin settings…" },
             { "clearBg",         "清除背景图", "Clear background" },
-            { "dialogBg",        "弹窗背景图", "Dialog background" },
-            { "noneBg",          "无背景", "None" },
             { "glassTitle",      "液态玻璃材质", "Liquid glass" },
             { "glassOn",         "开启", "On" },
             { "glassOff",        "关闭（经典）", "Off (classic)" },
@@ -12915,7 +12879,8 @@ namespace DesktopGrids
     // 偏好设置面板：左侧导航 + 右侧可滚动分组卡片
     class SettingsForm : Form
     {
-        Panel body;
+        Panel viewport;   // 固定视口：裁剪页面 + 右侧自绘胶囊滑条（无轨道底色）
+        Panel body;       // 页面内容容器：手动滚动（不再用系统 AutoScroll 的灰色滚动条）
         Panel sidebar;
         Button[] nav;
         string page = "general";
@@ -12925,6 +12890,28 @@ namespace DesktopGrids
         Dictionary<string, bool> adv = new Dictionary<string, bool>();
         FigureTile setMale, setFemale, setCustom;   // 个人形象：图片直选
         Action refreshSelfAvatar;   // 切换形象后刷新本页头像预览
+        const int ScrollReserve = 10;   // 右侧留给自绘滚动条的逻辑宽度
+        int scrollY = 0, maxScroll = 0, contentH = 0;
+        Rectangle scrollThumbRect = Rectangle.Empty;
+        bool scrollDrag = false, scrollHover = false;
+        int scrollDragOff = 0;
+        WheelFilter wheelFilter;
+
+        // 拦截偏好设置窗口内的鼠标滚轮：滚轮滚动页面，不抢轨道条/下拉框本身的事件
+        class WheelFilter : IMessageFilter
+        {
+            readonly SettingsForm owner;
+            public WheelFilter(SettingsForm o) { owner = o; }
+            public bool PreFilterMessage(ref Message m)
+            {
+                if (m.Msg != 0x020A) return false;   // WM_MOUSEWHEEL
+                if (owner == null || owner.IsDisposed || !owner.Visible || !owner.ContainsFocus) return false;
+                try { if (!owner.Bounds.Contains(Cursor.Position)) return false; } catch { return false; }
+                int delta = (short)((long)m.WParam >> 16);
+                owner.OnWheelDelta(delta);
+                return true;
+            }
+        }
 
 
         // 另一处（我的资料 / 聊天窗）改了形象后同步到这里
@@ -12953,6 +12940,7 @@ namespace DesktopGrids
         public SettingsForm()
         {
             Text = I18n.T("settings");
+            AutoScaleMode = AutoScaleMode.None;   // 所有坐标已由 Dpi.S 换算，禁止 WinForms 再按字体二次缩放控件
             Icon = Ui.AppIcon();
             BackColor = Theme.WindowBg;
             ForeColor = Theme.Text;
@@ -12965,18 +12953,28 @@ namespace DesktopGrids
             ClientSize = new Size(Dpi.S(780), Dpi.S(600));
             ShowInTaskbar = false;
 
+            viewport = new Panel();
+            viewport.Dock = DockStyle.Fill;
+            viewport.BackColor = Theme.WindowBg;
+            viewport.Paint += OnViewportPaint;
+            viewport.MouseDown += OnScrollMouseDown;
+            viewport.MouseMove += OnScrollMouseMove;
+            viewport.MouseUp += OnScrollMouseUp;
+            viewport.MouseLeave += delegate { if (!scrollDrag) { scrollHover = false; viewport.Invalidate(); } };
+            Controls.Add(viewport);
+
             body = new Panel();
-            body.Dock = DockStyle.Fill;
-            body.AutoScroll = true;
-            body.BackColor = Color.Transparent;   // 与窗体共用统一弹窗背景
-            Ui.ApplyDialogBg(body);
-            Controls.Add(body);
+            body.AutoScroll = false;
+            body.BackColor = Theme.WindowBg;
+            body.Location = Point.Empty;
+            viewport.Controls.Add(body);
 
             sidebar = new Panel();
             sidebar.Dock = DockStyle.Left;
             sidebar.Width = Dpi.S(170);
             sidebar.BackColor = Theme.BarBg;
             Controls.Add(sidebar);
+            PerformLayout();
 
             string[] titles = { I18n.T("pageGeneral"), I18n.T("pageAppearance"), I18n.T("pageChuanshu"), I18n.T("pageDownload"), I18n.T("pageAbout") };
             string[] keys = { "general", "appearance", "chuanshu", "download", "about" };
@@ -13010,7 +13008,16 @@ namespace DesktopGrids
                 body.Invalidate(true);
             };
             clockTimer.Start();
-            FormClosed += delegate { clockTimer.Stop(); clockTimer.Dispose(); };
+            Shown += delegate
+            {
+                LayoutPage();
+                if (wheelFilter == null) { wheelFilter = new WheelFilter(this); Application.AddMessageFilter(wheelFilter); }
+            };
+            FormClosed += delegate
+            {
+                clockTimer.Stop(); clockTimer.Dispose();
+                if (wheelFilter != null) { Application.RemoveMessageFilter(wheelFilter); wheelFilter = null; }
+            };
         }
 
         public void RefreshLang()
@@ -13028,11 +13035,18 @@ namespace DesktopGrids
         void Switch(string p)
         {
             bool same = p == page;
-            int oldY = same ? Math.Abs(body.AutoScrollPosition.Y) : 0;
+            int oldY = same ? scrollY : 0;
             page = p;
+            sidebar.BackColor = Theme.BarBg;
+            viewport.BackColor = Theme.WindowBg;
+            body.SuspendLayout();
             body.Controls.Clear();
             body.BackColor = Theme.WindowBg;
-            sidebar.BackColor = Theme.BarBg;
+            int vw = viewport.ClientSize.Width;
+            if (vw <= 0) vw = Math.Max(Dpi.S(200), ClientSize.Width - sidebar.Width);
+            body.Width = Math.Max(1, vw - Dpi.S(ScrollReserve));
+            body.Height = Math.Max(ClientSize.Height, Dpi.S(4000));
+            body.Location = Point.Empty;
             for (int i = 0; i < nav.Length; i++)
             {
                 bool sel = (string)nav[i].Tag == p;
@@ -13043,15 +13057,175 @@ namespace DesktopGrids
             if (p == "general") BuildGeneral();
             else if (p == "appearance") BuildAppearance();
             else if (p == "chuanshu") BuildChuanshu();
-                        else if (p == "download") BuildDownload();
+            else if (p == "download") BuildDownload();
             else BuildAbout();
-            string[] navKeys = { "general", "appearance", "chuanshu", "download", "about" };
             string[] navTitles = { I18n.T("pageGeneral"), I18n.T("pageAppearance"), I18n.T("pageChuanshu"), I18n.T("pageDownload"), I18n.T("pageAbout") };
             for (int i = 0; i < nav.Length; i++)
                 nav[i].Text = "  " + navTitles[i];
             Text = I18n.T("settings");
-            if (same && oldY > 0) body.AutoScrollPosition = new Point(0, oldY);
+            body.ResumeLayout();
+            scrollY = same ? oldY : 0;
+            LayoutPage();
         }
+
+        // ---------------- 页面滚动：手动视口 + 右侧自绘胶囊滑条 ----------------
+        static Color MixCol(Color a, Color b, float t)
+        {
+            t = Math.Max(0f, Math.Min(1f, t));
+            return Color.FromArgb(255,
+                (int)Math.Round(a.R + (b.R - a.R) * t),
+                (int)Math.Round(a.G + (b.G - a.G) * t),
+                (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        int ViewHeight()
+        {
+            int h = viewport.ClientSize.Height;
+            if (h <= 0) h = ClientSize.Height;
+            return Math.Max(1, h);
+        }
+
+        void LayoutPage()
+        {
+            if (body == null || viewport == null) return;
+            int vw = viewport.ClientSize.Width;
+            if (vw <= 0) vw = Math.Max(Dpi.S(200), ClientSize.Width - sidebar.Width);
+            int bodyW = Math.Max(1, vw - Dpi.S(ScrollReserve));
+            if (body.Width != bodyW) body.Width = bodyW;
+            int maxBottom = 0;
+            foreach (Control c in body.Controls)
+                if (c.Visible && c.Bottom > maxBottom) maxBottom = c.Bottom;
+            contentH = Math.Max(ViewHeight(), maxBottom + Dpi.S(26));
+            if (body.Height != contentH) body.Height = contentH;
+            maxScroll = Math.Max(0, contentH - ViewHeight());
+            SetScroll(scrollY);
+        }
+
+        void GetThumbMetrics(out int trackTop, out int trackH, out int thumbH)
+        {
+            int vh = ViewHeight();
+            trackTop = Dpi.S(8);
+            trackH = Math.Max(1, vh - Dpi.S(16));
+            double frac = contentH > 0 ? (double)vh / contentH : 1.0;
+            thumbH = (int)Math.Round(trackH * frac);
+            int minH = Dpi.S(54);
+            if (thumbH < minH) thumbH = minH;
+            if (thumbH > trackH) thumbH = trackH;
+        }
+
+        void UpdateThumbRect()
+        {
+            if (maxScroll <= 0 || contentH <= 0 || viewport == null)
+            {
+                scrollThumbRect = Rectangle.Empty;
+                return;
+            }
+            int top, trackH, thumbH;
+            GetThumbMetrics(out top, out trackH, out thumbH);
+            int maxY = Math.Max(0, trackH - thumbH);
+            int ty = top + (maxY <= 0 || maxScroll <= 0 ? 0 : (int)Math.Round(maxY * (double)scrollY / maxScroll));
+            int hitW = Dpi.S(14);
+            int vw = Math.Max(1, viewport.ClientSize.Width);
+            scrollThumbRect = new Rectangle(vw - hitW, ty, hitW, thumbH);
+        }
+
+        void SetScroll(int y)
+        {
+            if (y < 0) y = 0;
+            if (y > maxScroll) y = maxScroll;
+            scrollY = y;
+            if (body != null && body.Top != -scrollY) body.Top = -scrollY;
+            UpdateThumbRect();
+            if (viewport != null) viewport.Invalidate();
+        }
+
+        void OnWheelDelta(int delta)
+        {
+            if (maxScroll <= 0) return;
+            int dy = -(int)((long)delta * Dpi.S(64) / 120);
+            if (dy == 0) dy = delta > 0 ? -Dpi.S(24) : Dpi.S(24);
+            SetScroll(scrollY + dy);
+        }
+
+        // 滑条：无轨道底色（直接露出窗体同色背景），胶囊强调色竖条，右缘对齐
+        void OnViewportPaint(object s, PaintEventArgs e)
+        {
+            if (maxScroll <= 0 || scrollThumbRect.Height <= 0) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            IslandPalette.Spec pal = IslandPalette.Current;
+            bool active = scrollHover || scrollDrag;
+            int w = Dpi.S(active ? 7 : 6);
+            int x = viewport.ClientSize.Width - Dpi.S(3) - w;
+            int y = scrollThumbRect.Y, h = scrollThumbRect.Height;
+            if (h < 1) return;
+            Rectangle tr = new Rectangle(x, y, w, h);
+            int rad = Math.Max(1, w / 2);
+            using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(tr.X, tr.Y, tr.Width, tr.Height + 1), MixCol(pal.Accent, Color.White, 0.22f), pal.Accent, 90f))
+            using (GraphicsPath gp = HubForm.RoundedPath(tr, rad))
+            {
+                g.FillPath(lb, gp);
+                using (Pen bp = new Pen(Color.FromArgb(active ? 72 : 34, 255, 255, 255), Math.Max(1f, Dpi.S(1))))
+                    g.DrawPath(bp, gp);
+            }
+        }
+
+        void OnScrollMouseDown(object s, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || maxScroll <= 0) return;
+            if (scrollThumbRect.Contains(e.Location))
+            {
+                scrollDrag = true;
+                scrollDragOff = e.Y - scrollThumbRect.Y;
+                scrollHover = true;
+                viewport.Invalidate();
+                return;
+            }
+            if (e.X >= viewport.ClientSize.Width - Dpi.S(14))
+            {
+                int step = Math.Max(Dpi.S(80), ViewHeight() / 2);
+                SetScroll(scrollY + (e.Y < scrollThumbRect.Y ? -step : step));
+            }
+        }
+
+        void OnScrollMouseMove(object s, MouseEventArgs e)
+        {
+            if (scrollDrag)
+            {
+                int top, trackH, thumbH;
+                GetThumbMetrics(out top, out trackH, out thumbH);
+                int maxY = Math.Max(1, trackH - thumbH);
+                int ty = Math.Max(top, Math.Min(top + maxY, e.Y - scrollDragOff));
+                int target = (int)Math.Round(maxScroll * (double)(ty - top) / maxY);
+                SetScroll(target);
+                return;
+            }
+            bool hov = maxScroll > 0 && e.X >= viewport.ClientSize.Width - Dpi.S(14);
+            if (hov != scrollHover)
+            {
+                scrollHover = hov;
+                viewport.Cursor = hov ? Cursors.Hand : Cursors.Default;
+                viewport.Invalidate();
+            }
+        }
+
+        void OnScrollMouseUp(object s, MouseEventArgs e)
+        {
+            if (!scrollDrag) return;
+            scrollDrag = false;
+            scrollHover = scrollThumbRect.Contains(e.Location);
+            viewport.Invalidate();
+        }
+
+        // 探针钩子
+        public int ScrollForProbe { get { return scrollY; } }
+        public int MaxScrollForProbe { get { return maxScroll; } }
+        public int ContentHeightForProbe { get { return contentH; } }
+        public Rectangle ScrollThumbForProbe { get { return scrollThumbRect; } }
+        public Panel BodyForProbe { get { return body; } }
+        public Panel ViewportForProbe { get { return viewport; } }
+        public void ScrollToForProbe(int y) { SetScroll(y); }
+        public void WheelForProbe(int delta) { OnWheelDelta(delta); }
 
         void Save() { AppData.SaveSettings(); if (TrayApp.Current != null) TrayApp.Current.RefreshAll(); }
 
@@ -13246,7 +13420,7 @@ namespace DesktopGrids
             Title(I18n.T("pageGeneral"), y);
 
             // 透明度 + 主题
-            Panel c1 = Card(y + Dpi.S(28), Dpi.S(218));
+            Panel c1 = Card(y + Dpi.S(28), Dpi.S(196));
             CardLabel(c1, I18n.T("transparency"), 22, 20);
             Label vlab = new Label();
             vlab.Text = I18n.F("transparencyLabel", AppData.Transparency);
@@ -13340,7 +13514,7 @@ namespace DesktopGrids
 
             // 徽章佩戴 / logo 开关 / 用户数据导出与恢复
             bool en0 = AppData.Lang == "en";
-            Panel dataCard = Card(lvCard.Top + lvCard.Height + Dpi.S(18), Dpi.S(138));
+            Panel dataCard = Card(lvCard.Top + lvCard.Height + Dpi.S(18), Dpi.S(126));
             CardLabel(dataCard, en0 ? "Badges & user data" : "徽章与用户数据", 22, 16);
 
             Button pickBadge = Ui.ModernButton(en0 ? "Choose badge" : "选择佩戴徽章", false);
@@ -13379,7 +13553,7 @@ namespace DesktopGrids
             dataCard.Controls.Add(logoBadge);
 
             // 语言
-            Panel c2 = Card(dataCard.Top + dataCard.Height + Dpi.S(18), Dpi.S(110));
+            Panel c2 = Card(dataCard.Top + dataCard.Height + Dpi.S(18), Dpi.S(98));
             CardLabel(c2, I18n.T("langMenu"), 22, 20);
             Button zh = SegButton(c2, "简体中文", AppData.Lang == "zh", 22, 52, 120);
             Button en = SegButton(c2, "English", AppData.Lang == "en", 152, 52, 120);
@@ -13565,9 +13739,9 @@ namespace DesktopGrids
                 BuildWidgetItem(c4, Dpi.S(22) + col * (tw + tg), Dpi.S(96) + row * (th + Dpi.S(18)), Skin.TermKeys[i], Skin.TermName(i));
             }
 
-            Panel cBg = DialogBgCard(c4.Top + c4.Height + Dpi.S(18));
+            // 已移除「弹窗背景图」（新外壳弹窗统一纯色，不再使用旧背景图资源）
             // 增强配置（时钟/天气/快捷键/更新源）低频专业，收进「高级 ▸」
-            int enhTop = AdvSection(cBg.Top + cBg.Height + Dpi.S(16), "general.adv",
+            int enhTop = AdvSection(c4.Top + c4.Height + Dpi.S(18), "general.adv",
                 en0 ? "Advanced settings" : "高级设置",
                 en0 ? "clock · weather · hotkeys · update source"
                     : "时钟 · 天气 · 快捷键 · 更新源");
@@ -13658,60 +13832,7 @@ namespace DesktopGrids
         }
 
         // ---------------- 外观与皮肤 ----------------
-        // 弹窗背景（全局）：通用页使用，所有弹窗/确认框共用
-        Panel DialogBgCard(int y)
-        {
-            Panel c4 = Card(y, Dpi.S(150));
-            Label dbLab = new Label(); dbLab.Text = I18n.T("dialogBg");
-            dbLab.AutoSize = true;
-            dbLab.Location = new Point(Dpi.S(20), Dpi.S(20)); c4.Controls.Add(dbLab);
-
-            List<string> bgKeys = new List<string> { "" };
-            List<string> bgNames = new List<string> { I18n.T("noneBg") };
-            for (int i = 0; i < Skin.SeasonKeys.Length; i++)
-            {
-                bgKeys.Add(Skin.SeasonKeys[i]);
-                bgNames.Add(AppData.Lang == "en" ? Skin.SeasonNamesEn[i] : Skin.SeasonNames[i]);
-            }
-
-            int stw = Dpi.S(72), sth = Dpi.S(50), stg = Dpi.S(12);
-            for (int i = 0; i < bgKeys.Count; i++)
-            {
-                string key = bgKeys[i];
-                string nm = bgNames[i];
-                Panel sp = new Panel();
-                sp.Size = new Size(stw, sth + Dpi.S(18));
-                sp.Location = new Point(Dpi.S(20) + i * (stw + stg), Dpi.S(52));
-                sp.Cursor = Cursors.Hand;
-                string k = key;
-                sp.Paint += delegate(object s, PaintEventArgs e)
-                {
-                    Graphics g = e.Graphics;
-                    bool sel = AppData.DialogBg == k;
-                    Rectangle ir = new Rectangle(0, 0, stw, sth);
-                    if (k == "") using (SolidBrush nb = new SolidBrush(Theme.RowBg)) g.FillRectangle(nb, ir);
-                    else
-                    {
-                        Bitmap img = Skin.SeasonImage(k);
-                        if (img != null) g.DrawImage(img, ir);
-                    }
-                    using (Pen pn = new Pen(sel ? Theme.Accent : Theme.Border, sel ? 2 : 1))
-                        g.DrawRectangle(pn, ir.X, ir.Y, ir.Width - 1, ir.Height - 1);
-                    using (Font f = new Font("Microsoft YaHei", 8.5f))
-                        g.DrawString(nm, f, new SolidBrush(Theme.Text), new RectangleF(0, sth + Dpi.S(2), stw, Dpi.S(16)), CenterFormat());
-                };
-                sp.Click += delegate
-                {
-                    AppData.DialogBg = k;
-                    Save();
-                    foreach (Control cc in c4.Controls) cc.Invalidate();
-                };
-                c4.Controls.Add(sp);
-            }
-            return c4;
-        }
-
-// 外观页（07-A 瘦身后）：灵动岛（配色/位置/缩放/图钉/消息来源/角标样式） + 消息与组件来源 + 组件外观
+        // 外观页（07-A 瘦身后）：灵动岛（配色/位置/缩放/图钉/消息来源/角标样式） + 消息与组件来源 + 组件外观
         // 已移除：方格统一尺寸、皮肤/自定义背景/填充、液态玻璃 5 项、独立玻璃坞开关、高级（标题常显/自动字色/磁吸对齐）
         void BuildAppearance()
         {
@@ -13720,7 +13841,7 @@ namespace DesktopGrids
             Title(I18n.T("pageAppearance"), y);
 
             // ---- 卡片 1：灵动岛 ----
-            int c1h = Dpi.S(622);
+            int c1h = Dpi.S(586);
             Panel c1 = Card(y + Dpi.S(28), c1h);
             CardLabel(c1, I18n.T("islandIslandCard"), 22, 16);
 
@@ -13743,7 +13864,7 @@ namespace DesktopGrids
             for (int i = 0; i < aks.Length; i++)
             {
                 string ak = aks[i];
-                Button b = SegButton(c1, I18n.T("islandAnchor_" + ak), AppData.IslandAnchor == ak, 22 + i * Dpi.S(126), 242, Dpi.S(120));
+                Button b = SegButton(c1, I18n.T("islandAnchor_" + ak), AppData.IslandAnchor == ak, 22 + i * 126, 242, 120);
                 b.Click += delegate
                 {
                     AppData.IslandAnchor = ak; AppData.SaveSettings(); Island.Relayout(); Switch("appearance");
@@ -13756,7 +13877,7 @@ namespace DesktopGrids
             for (int i = 0; i < scs.Length; i++)
             {
                 int v = scs[i];
-                Button b = SegButton(c1, v + "%", AppData.IslandScale == v, 22 + i * Dpi.S(96), 318, Dpi.S(90));
+                Button b = SegButton(c1, v + "%", AppData.IslandScale == v, 22 + i * 96, 318, 90);
                 b.Click += delegate { AppData.IslandScale = v; AppData.SaveSettings(); Island.Relayout(); Switch("appearance"); };
             }
             CheckBox pinCb = new CheckBox();
@@ -13789,7 +13910,7 @@ namespace DesktopGrids
                 cb.Text = I18n.T("islandSrc_" + mk);
                 cb.ForeColor = Theme.Text; cb.BackColor = Color.Transparent; cb.AutoSize = true;
                 cb.Checked = IslandMsgs.Enabled(mk);
-                cb.Location = new Point(Dpi.S(i % 2 == 0 ? 22 : 280), Dpi.S(398 + (i / 2) * Dpi.S(30)));
+                cb.Location = new Point(Dpi.S(i % 2 == 0 ? 22 : 280), Dpi.S(398 + (i / 2) * 30));
                 cb.CheckedChanged += delegate
                 {
                     if (IslandMsgs.Enabled(mk) != cb.Checked) IslandMsgs.Toggle(mk);
@@ -13803,7 +13924,7 @@ namespace DesktopGrids
             for (int i = 0; i < bks.Length; i++)
             {
                 string bk = bks[i];
-                Button b = SegButton(c1, I18n.T("islandBadge_" + bk), AppData.IslandBadgeMode == bk, 22 + i * Dpi.S(196), 526, Dpi.S(190));
+                Button b = SegButton(c1, I18n.T("islandBadge_" + bk), AppData.IslandBadgeMode == bk, 22 + i * 196, 526, 190);
                 b.Click += delegate
                 {
                     AppData.IslandBadgeMode = bk; AppData.SaveSettings();
@@ -13908,7 +14029,7 @@ namespace DesktopGrids
             for (int i = 0; i < wSkinKeys.Length; i++)
             {
                 string key = wSkinKeys[i];
-                Button b = SegButton(c3, wSkinNames[i], AppData.WidgetSkin == key, 22 + i * Dpi.S(96), 44, 88);
+                Button b = SegButton(c3, wSkinNames[i], AppData.WidgetSkin == key, 22 + i * 96, 44, 88);
                 b.Click += delegate
                 {
                     AppData.WidgetSkin = key;

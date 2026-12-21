@@ -14,7 +14,7 @@ using DesktopGrids;
 // 灵动岛（桌面方格并入版）
 // · 收起态 = 左右对半的双色胶囊 168×38：左半强调色实块放天气（纯内网/无有效天气回退星期+日期），
 //   右半底色渐变按优先级放活动/喝水提醒 › 格格坞消息（图标 + 角标，1–9、>9 显 9+，可切圆点）› 时间；被窗口压住收 6px 细线
-// · 展开态 = 720 宽：左侧 64px 模块竖栏（64px = 4px 强调边 + 60px 玻璃槽，7 枚 24px 迷你图标：音乐/待办/极磁/搜索 ｜ 传书/宝盒/天气）
+// · 展开态 = 720 宽：左侧 64px 槽位放一枚紧凑玻璃胶囊（4 槽高，滚轮隐式翻页：音乐/待办/极磁/搜索 ｜ 传书/宝盒/天气）
 //   + 右侧标签行（文档固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
 //   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条；1/2 排统一高 210，单排网格垂直居中；文件夹和普通文件常显名称，程序项默认只显示图标、悬停才出名称）
 // · 标签即方格（继续读写 grids.ini 的 GridCfg）：右键标签 重命名 / 上移 / 下移 / 新建 / 删除，文档固定不可改
@@ -143,7 +143,7 @@ class IslandWheelFilter : IMessageFilter
         if (f == null || f.IsDisposed || !f.Visible || !f.Expanded) return false;
         try { if (!f.Bounds.Contains(Cursor.Position)) return false; } catch { return false; }
         int delta = (short)((long)m.WParam >> 16);
-        f.ScrollBy(delta > 0 ? -2 : 2);
+        f.HandleWheel(delta);
         return true;
     }
 }
@@ -876,7 +876,8 @@ class IslandForm : HubForm
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
     const int ExpW = 720, ExpH = 210, SliderH = 16;
-    const int RailW = 64, RailStripW = 4, RailTileSz = 24, RailGlyphSz = 14, RailSlotH = 28, RailSepH = 4;
+    const int RailW = 64, RailTileSz = 24, RailGlyphSz = 14, RailSlotH = 28;
+    const int RailViewSlots = 4, RailCapW = 44, RailCapPadY = 6;   // 竖栏玻璃胶囊：固定 4 槽视口，滚轮隐式翻页
     const int Cols = 10, IconSz = 44, ItemH = 68, RowGap = 10;
 
     // 状态
@@ -894,7 +895,7 @@ class IslandForm : HubForm
     List<IslandGrids.Item> items = new List<IslandGrids.Item>();
     string itemsKey = "";
     DateTime itemsAt = DateTime.MinValue;
-    int rowsCur = 1, scrollCols = 0, msgTick = 0;
+    int rowsCur = 1, scrollCols = 0, railPage = 0, msgTick = 0;
     string tipText = "";
     ToolTip tip;
     ContextMenuStrip ctxMenu;
@@ -920,14 +921,14 @@ class IslandForm : HubForm
     int S(int v) { return (int)Math.Round(v * Sc); }
     int S(float v) { return (int)Math.Round(v * Sc); }
     float Sf(float v) { return v * Sc; }
-    // 设计稿以 px 标注，GDI+ 按 pt 画 → ×0.75
-    Font F(float px, FontStyle st) { return new Font("Microsoft YaHei", px * 0.75f * Sc, st, GraphicsUnit.Point); }
+    // 设计稿以 px 标注：用像素单位，避免高 DPI 下 Graphics 再按系统 DPI 二次放大字体
+    Font F(float px, FontStyle st) { return new Font("Microsoft YaHei", px * Sc, st, GraphicsUnit.Pixel); }
 
     public bool Expanded { get { return expanded; } }
     public bool IsThin { get { return thin; } }
     public string ActiveTagKey { get { return AppData.IslandActiveTag; } }
 
-    // 探针用：当前可见竖栏模块顺序（| 为分组线）与槽位（物理像素，客户区坐标）
+    // 探针用：当前竖栏模块顺序（| 为分组线）、当前页可见项、页码与槽位（物理像素，客户区坐标）
     public string RailKeysForProbe()
     {
         StringBuilder sb = new StringBuilder();
@@ -938,6 +939,43 @@ class IslandForm : HubForm
             sb.Append(it.Key);
         }
         return sb.ToString();
+    }
+
+    public string RailVisibleKeysForProbe()
+    {
+        List<List<RailItem>> pages = BuildRailPages();
+        if (pages.Count == 0) return "";
+        int pg = Math.Max(0, Math.Min(pages.Count - 1, railPage));
+        StringBuilder sb = new StringBuilder();
+        foreach (RailItem it in pages[pg])
+        {
+            if (sb.Length > 0) sb.Append(",");
+            sb.Append(it.Key);
+        }
+        return sb.ToString();
+    }
+
+    public int RailPageForProbe { get { return railPage; } }
+    public int RailPagesForProbe() { return BuildRailPages().Count; }
+
+    // 探针用：当前离线日期文案在左半胶囊内是否放得下（与绘制同一套自动缩字号逻辑）
+    public bool OfflineDateFitsForProbe()
+    {
+        using (Bitmap b = new Bitmap(1, 1))
+        using (Graphics g = Graphics.FromImage(b))
+        {
+            bool enabled = AppData.WeatherEnabled; long stamp = AppData.WeatherStamp;
+            Font fw = F(10f, FontStyle.Bold);
+            try
+            {
+                AppData.WeatherEnabled = false; AppData.WeatherStamp = 0;
+                float half = S(PillW) / 2f, maxW = half - S(8), fs = 10f;
+                string wt = WxDateText();
+                while (fs > 7f && MW(g, wt, fw) > maxW) { fw.Dispose(); fs -= 0.5f; fw = F(fs, FontStyle.Bold); }
+                return MW(g, wt, fw) <= maxW;
+            }
+            finally { fw.Dispose(); AppData.WeatherEnabled = enabled; AppData.WeatherStamp = stamp; }
+        }
     }
 
     public Rectangle RailSlotForProbe(string key)
@@ -1029,6 +1067,31 @@ class IslandForm : HubForm
         if (v == scrollCols) return;
         scrollCols = v;
         Invalidate();
+    }
+
+    // 滚轮统一入口：鼠标在左侧竖栏内翻页（隐式），否则横向滚动图标列
+    public void HandleWheel(int delta)
+    {
+        if (!expanded) return;
+        Point mp;
+        try { mp = PointToClient(Cursor.Position); } catch { return; }
+        if (mp.X <= S(RailW) + S(2))
+        {
+            if (ScrollRailBy(delta > 0 ? -1 : 1)) return;
+        }
+        ScrollBy(delta > 0 ? -2 : 2);
+    }
+
+    // 竖栏翻页：true=已处理（含到边界），false=只有一页无需翻页
+    public bool ScrollRailBy(int d)
+    {
+        List<List<RailItem>> pages = BuildRailPages();
+        if (pages.Count <= 1) { railPage = 0; return false; }
+        int np = railPage + (d > 0 ? 1 : (d < 0 ? -1 : 0));
+        if (np < 0) np = 0;
+        if (np > pages.Count - 1) np = pages.Count - 1;
+        if (np != railPage) { railPage = np; Invalidate(); }
+        return true;
     }
 
     static string ClipToWidth(Graphics g, string s, Font f, float maxW)
@@ -1763,7 +1826,7 @@ class IslandForm : HubForm
         }
         else if (key == "qq")
         {
-            using (Font fq = new Font("Arial", h * 0.62f * 0.75f, FontStyle.Bold, GraphicsUnit.Point))
+            using (Font fq = new Font("Arial", h * 0.62f, FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sf = new StringFormat())
             using (SolidBrush b = new SolidBrush(wh))
             {
@@ -1906,13 +1969,18 @@ class IslandForm : HubForm
         }
         else
         {
-            // 纯内网 / 无有效天气数据：左半显示星期 + 日期，不依赖外网
-            using (Font fw = F(10f, FontStyle.Bold))
+            // 纯内网 / 无有效天气数据：左半显示星期 + 日期，不依赖外网；放不下时自动缩字号，避免被左右裁切
+            Font fw = F(10f, FontStyle.Bold);
+            try
             {
+                float fs = 10f, maxW = half - S(8);
                 string wt = WxDateText();
+                while (fs > 7f && MW(g, wt, fw) > maxW) { fw.Dispose(); fs -= 0.5f; fw = F(fs, FontStyle.Bold); }
                 float ww = MW(g, wt, fw);
-                Txt(g, wt, fw, pal.OnAccent, r.X + (half - ww) / 2f, cy - fw.GetHeight() / 2f + S(0.5f));
+                float wx = r.X + Math.Max(S(3), (half - ww) / 2f);
+                Txt(g, wt, fw, pal.OnAccent, wx, cy - fw.GetHeight() / 2f + S(0.5f));
             }
+            finally { fw.Dispose(); }
         }
 
         // 右半：活动/喝水提醒 > 格格坞消息 > 时间
@@ -2271,6 +2339,25 @@ class IslandForm : HubForm
         return l;
     }
 
+    // 竖栏分页：每页最多 RailViewSlots 项（组间以 null 分隔；当前正好 高频 4 项 / 工具 3 项两页）
+    List<List<RailItem>> BuildRailPages()
+    {
+        List<List<RailItem>> pages = new List<List<RailItem>>();
+        List<RailItem> cur = new List<RailItem>();
+        foreach (RailItem it in BuildRailItems())
+        {
+            if (it == null)
+            {
+                if (cur.Count > 0) { pages.Add(cur); cur = new List<RailItem>(); }
+                continue;
+            }
+            cur.Add(it);
+            if (cur.Count >= RailViewSlots) { pages.Add(cur); cur = new List<RailItem>(); }
+        }
+        if (cur.Count > 0) pages.Add(cur);
+        return pages;
+    }
+
     // 自绘线性矢量图标（24×24 设计框），复用旧版灵动岛的图标路径
     void DrawRailIcon(Graphics g, string kind, RectangleF r, Color col, float sw)
     {
@@ -2391,61 +2478,78 @@ class IslandForm : HubForm
     {
         hover = null;
         railSlots.Clear();
-        int railW = S(RailW);
-        int slotH = S(RailSlotH);
-        int sepH = S(RailSepH);
-        int cx = r.X + S(RailStripW) + (railW - S(RailStripW)) / 2;
-        int tileSz = S(RailTileSz);
-        int tileRad = S(7);
-        Color railTop = MixColor(pal.Bg1, pal.Bg2, 0.55f);
-        Color railBot = MixColor(pal.Bg1, pal.Bg2, 0.95f);
+        List<List<RailItem>> pages = BuildRailPages();
+        if (railPage < 0 || railPage >= pages.Count) railPage = 0;
+        if (pages.Count == 0) return;
+        List<RailItem> pageItems = pages[railPage];
+        int railW = S(RailW), slotH = S(RailSlotH), padY = S(RailCapPadY);
+        int capW = S(RailCapW), capH = padY * 2 + RailViewSlots * slotH;
+        int capX = r.X + (railW - capW) / 2, capY = r.Y + (r.Height - capH) / 2;
+        Rectangle capR = new Rectangle(capX, capY, capW, capH);
+        int rad = Math.Max(1, capW / 2);
+        bool light = IsLightColor(pal.Bg1);
+        Color railTop = MixColor(pal.Bg1, pal.Bg2, 0.42f);
+        Color railBot = MixColor(pal.Bg1, pal.Bg2, 0.88f);
         Color railMid = MixColor(railTop, railBot, 0.5f);
-        Color tileBg = MixColor(railMid, pal.Text, 0.07f);
-        Color tileBd = MixColor(railMid, pal.Text, 0.10f);
         Color tileHov = MixColor(railMid, pal.Text, 0.16f);
         Color tileHovBd = MixColor(railMid, pal.Text, 0.24f);
-        Color glyph = MixColor(pal.Sub, pal.Text, 0.42f);
-        Color ringCol = MixColor(railMid, pal.Bg2, 0.50f);
+        Color glyph = MixColor(pal.Sub, pal.Text, 0.38f);
+        Color ringCol = railMid;
 
-        List<RailItem> list = BuildRailItems();
-        int count = 0, seps = 0;
-        foreach (RailItem it in list) { if (it == null) seps++; else count++; }
-        int contentH = count * slotH + seps * sepH;
-        int y = r.Y + Math.Max(0, (r.Height - contentH) / 2);
+        // 紧凑玻璃胶囊：左 3px 强调色 + 渐变底，仅 4 槽高；更多模块靠滚轮隐式翻页
+        using (GraphicsPath cp = HubForm.RoundedPath(capR, rad))
+        {
+            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, capR.Width, capR.Height + 1), railTop, railBot, 90f))
+                g.FillPath(bg, cp);
+            GraphicsState st = g.Save();
+            try
+            {
+                g.SetClip(cp, CombineMode.Intersect);
+                int bandW = Math.Max(1, S(3));
+                using (LinearGradientBrush ab = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, bandW, capR.Height + 1), MixColor(pal.Accent, Color.White, 0.18f), pal.Accent, 90f))
+                    g.FillRectangle(ab, capR.X, capR.Y, bandW, capR.Height);
+                int hh = Math.Max(2, S(16));
+                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, capR.Width, hh + 1), Color.FromArgb(light ? 36 : 20, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                    g.FillRectangle(hb, capR.X, capR.Y, capR.Width, hh);
+            }
+            finally { g.Restore(st); }
+            using (Pen bp = new Pen(MixColor(railBot, pal.Text, 0.14f), Math.Max(1f, Sf(1f)))) g.DrawPath(bp, cp);
+        }
+
+        int cx = capX + capW / 2 + S(1);
+        int tileSz = S(RailTileSz), tileRad = S(7);
+        int contentH = pageItems.Count * slotH;
+        int y = capY + padY + Math.Max(0, (RailViewSlots * slotH - contentH) / 2);
         float glyphSz = Sf(RailGlyphSz);
         float sw = Math.Max(1.15f, Sf(1.35f));
 
-        foreach (RailItem it in list)
+        foreach (RailItem it in pageItems)
         {
-            if (it == null)
-            {
-                int sy = y + sepH / 2;
-                using (SolidBrush sb = new SolidBrush(MixColor(railMid, pal.Text, 0.14f)))
-                    g.FillRectangle(sb, cx - S(12), sy, S(24), Math.Max(1, S(1)));
-                y += sepH;
-                continue;
-            }
-            it.Slot = new Rectangle(r.X, y, railW, slotH);
+            it.Slot = new Rectangle(capX, y, capW, slotH);
             railSlots[it.Key] = it.Slot;
             int ty = y + (slotH - tileSz) / 2;
             it.Tile = new Rectangle(cx - tileSz / 2, ty, tileSz, tileSz);
             bool hov = it.Slot.Contains(mp);
             if (hov) hover = it;
 
-            Color border = it.Active ? MixColor(pal.Accent, Color.White, 0.28f) : (hov ? tileHovBd : tileBd);
             Color fg = it.Active ? pal.OnAccent : (hov ? pal.Text : glyph);
-            using (GraphicsPath tp = HubForm.RoundedPath(it.Tile, tileRad))
+            if (it.Active)
             {
-                if (it.Active)
+                using (GraphicsPath tp = HubForm.RoundedPath(it.Tile, tileRad))
                 {
                     using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(it.Tile.X, it.Tile.Y, it.Tile.Width, it.Tile.Height + 1), MixColor(pal.Accent, Color.White, 0.16f), pal.Accent, 90f))
                         g.FillPath(lb, tp);
+                    Color border = MixColor(pal.Accent, Color.White, 0.28f);
+                    using (Pen bp = new Pen(border, Math.Max(1f, Sf(1f)))) g.DrawPath(bp, tp);
                 }
-                else
+            }
+            else if (hov)
+            {
+                using (GraphicsPath tp = HubForm.RoundedPath(it.Tile, tileRad))
                 {
-                    using (SolidBrush sb = new SolidBrush(hov ? tileHov : tileBg)) g.FillPath(sb, tp);
+                    using (SolidBrush sb = new SolidBrush(tileHov)) g.FillPath(sb, tp);
+                    using (Pen bp = new Pen(tileHovBd, Math.Max(1f, Sf(1f)))) g.DrawPath(bp, tp);
                 }
-                using (Pen bp = new Pen(border, Math.Max(1f, Sf(1f)))) g.DrawPath(bp, tp);
             }
             RectangleF gr = new RectangleF(it.Tile.X + (it.Tile.Width - glyphSz) / 2f, it.Tile.Y + (it.Tile.Height - glyphSz) / 2f, glyphSz, glyphSz);
             DrawRailIcon(g, it.Icon, gr, fg, sw);
@@ -2512,33 +2616,22 @@ class IslandForm : HubForm
     {
         if (items == null || tagsCache == null) { RefreshTags(true); EnsureActiveTag(); LoadItems(true); }
         int rad = S(24);
-        int railW = S(RailW), stripW = S(RailStripW);
-        Color railTop = MixColor(pal.Bg1, pal.Bg2, 0.55f);
-        Color railBot = MixColor(pal.Bg1, pal.Bg2, 0.95f);
-        Color railLine = MixColor(MixColor(railTop, railBot, 0.5f), pal.Text, 0.08f);
         using (Bitmap tex = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppPArgb))
         {
             using (Graphics cg = Graphics.FromImage(tex))
             {
                 using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, r.Width, r.Height + 1), pal.Bg1, pal.Bg2, 90f))
                     cg.FillRectangle(bg, 0, 0, r.Width, r.Height);
-                // 左侧 64px 竖栏：玻璃槽 + 4px 强调边 + 细分隔线
-                using (LinearGradientBrush rb = new LinearGradientBrush(new Rectangle(0, 0, railW, r.Height + 1), railTop, railBot, 90f))
-                    cg.FillRectangle(rb, 0, 0, railW, r.Height);
-                using (LinearGradientBrush ab = new LinearGradientBrush(new Rectangle(0, 0, stripW, r.Height + 1), MixColor(pal.Accent, Color.White, 0.16f), pal.Accent, 90f))
-                    cg.FillRectangle(ab, 0, 0, stripW, r.Height);
-                int edgeW = Math.Max(1, S(1));
-                using (SolidBrush lb = new SolidBrush(railLine)) cg.FillRectangle(lb, railW - edgeW, 0, edgeW, r.Height);
                 int hh = Math.Max(2, Math.Min(r.Height / 2, S(26)));
-                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, r.Width - stripW), hh), pal.InnerColor, Color.FromArgb(0, 255, 255, 255), 90f))
-                    cg.FillRectangle(hb, stripW, 0, r.Width - stripW, hh);
+                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(0, 0, r.Width, hh + 1), pal.InnerColor, Color.FromArgb(0, 255, 255, 255), 90f))
+                    cg.FillRectangle(hb, 0, 0, r.Width, hh);
             }
             using (GraphicsPath gp = HubForm.RoundedPath(r, rad))
             using (TextureBrush tb = new TextureBrush(tex, WrapMode.Clamp))
                 g.FillPath(tb, gp);
         }
 
-        int left = r.X + railW + S(16), right = r.X + r.Width - S(18), top = r.Y + S(12);
+        int left = r.X + S(RailW) + S(8), right = r.X + r.Width - S(18), top = r.Y + S(12);
         Point mp = PointToClient(Cursor.Position);
         RailItem hoverRail = null;
         DrawRail(g, r, pal, mp, out hoverRail);
