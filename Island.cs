@@ -1061,7 +1061,7 @@ class IslandForm : HubForm
 
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
-    const int ExpW = 720, ExpH = 210, ExpHCompact = 136;
+    const int ExpW = 720, ExpH = 210, ExpHCompact = 136, ExpHWeather = 262;
     const int RailW = 64, RailBarW = 11, RailBarX = 0, RailDockX = 19, RailSlotW = 38;
     const int RailTileSz = 22, RailGlyphSz = 18, RailInsetY = 12;
     const int RailViewSlots = 4;
@@ -1489,9 +1489,10 @@ class IslandForm : HubForm
         if (expanded)
         {
             targetW = S(ExpW);
-            // 单行方格：高度收紧到刚好容纳标签行 + 一行图标；双排 / 音乐·待办·天气 / 消息中心保持完整高度
+            // 单行方格：高度收紧到刚好容纳标签行 + 一行图标；双排 / 音乐·待办 / 消息中心保持完整高度；天气页额外加高一行放着装建议
             bool compactGrid = modulePage == "grid" && !msgCenterOpen && EffectiveRows() == 1;
-            targetH = S(compactGrid ? ExpHCompact : ExpH);
+            int expH = (modulePage == "weather" && !msgCenterOpen) ? ExpHWeather : ExpH;
+            targetH = S(compactGrid ? ExpHCompact : expH);
         }
         else if (thin) { targetW = S(160); targetH = S(6); }
         else { targetW = S(PillW); targetH = S(PillH); }
@@ -4091,6 +4092,502 @@ void ShowItemMenu(HitItem h)
         return wz[(int)d.DayOfWeek];
     }
 
+    // ---- 岛内天气页：图形化着装建议 ----
+    static readonly string[] OutfitBandKeys = { "freezing", "cold", "chilly", "cool", "mild", "comfortable", "warm", "hot" };
+    static readonly string[][] OutfitItems = new string[][]
+    {
+        new string[] { "down", "thermalpants", "hat", "gloves" },
+        new string[] { "down", "sweater", "thermalpants", "scarf" },
+        new string[] { "down", "sweater", "pants", "scarf" },
+        new string[] { "jacket", "longsleeve", "pants", "scarf" },
+        new string[] { "thincoat", "longsleeve", "pants" },
+        new string[] { "shirt", "pants", "thincoat" },
+        new string[] { "tshirt", "shorts", "sunglasses" },
+        new string[] { "tshirt", "shorts", "sunglasses", "sunhat" }
+    };
+
+    public static string OutfitBandKeyForTempForProbe(double t) { return OutfitBandKeys[OutfitBandIndex(t)]; }
+
+    public string WeatherOutfitForProbe
+    {
+        get
+        {
+            double t;
+            return TryWeatherTemp(CsWeather.Current, out t) ? OutfitBandKeys[OutfitBandIndex(t)] : "";
+        }
+    }
+
+    static int OutfitBandIndex(double t)
+    {
+        if (t < 0) return 0;
+        if (t < 5) return 1;
+        if (t < 10) return 2;
+        if (t < 15) return 3;
+        if (t < 20) return 4;
+        if (t < 25) return 5;
+        if (t < 30) return 6;
+        return 7;
+    }
+
+    static Color OutfitAccent(int idx)
+    {
+        switch (idx)
+        {
+            case 0: return Color.FromArgb(92, 112, 218);
+            case 1: return Color.FromArgb(70, 129, 220);
+            case 2: return Color.FromArgb(62, 149, 222);
+            case 3: return Color.FromArgb(58, 170, 218);
+            case 4: return Color.FromArgb(54, 184, 186);
+            case 5: return Color.FromArgb(52, 180, 126);
+            case 6: return Color.FromArgb(240, 163, 60);
+            default: return Color.FromArgb(242, 114, 72);
+        }
+    }
+
+    static Color OutfitMercury(int idx)
+    {
+        if (idx <= 2) return Color.FromArgb(168, 222, 255);
+        if (idx <= 4) return Color.FromArgb(150, 236, 226);
+        if (idx == 5) return Color.FromArgb(170, 242, 188);
+        return Color.FromArgb(255, 224, 150);
+    }
+
+    static bool TryParseWeatherTemp(string s, out double v)
+    {
+        v = 0;
+        if (string.IsNullOrEmpty(s)) return false;
+        Match m = Regex.Match(s, "-?\\d+(\\.\\d+)?");
+        if (!m.Success) return false;
+        return double.TryParse(m.Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v);
+    }
+
+    static bool TryWeatherTemp(CsWeatherInfo w, out double temp)
+    {
+        temp = 20;
+        if (w == null) return false;
+        if (TryParseWeatherTemp(w.Temp, out temp)) return true;
+        if (w.Daily != null && w.Daily.Count > 0)
+        {
+            temp = (w.Daily[0].Hi + w.Daily[0].Lo) / 2.0;
+            return true;
+        }
+        if (w.Hourly != null && w.Hourly.Count > 0)
+        {
+            DateTime nowH = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, 0, 0);
+            for (int i = 0; i < w.Hourly.Count; i++)
+                if (w.Hourly[i].Time >= nowH && TryParseWeatherTemp(w.Hourly[i].Temp, out temp)) return true;
+            if (TryParseWeatherTemp(w.Hourly[0].Temp, out temp)) return true;
+        }
+        return false;
+    }
+
+    static bool OutfitRainy(CsWeatherInfo w)
+    {
+        if (w == null) return false;
+        int code = -1;
+        if (w.Daily != null && w.Daily.Count > 0) code = w.Daily[0].Code;
+        else if (w.Hourly != null && w.Hourly.Count > 0) code = w.Hourly[0].Code;
+        return (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || (code >= 95 && code <= 99);
+    }
+
+    void OutfitFillStroke(Graphics g, GraphicsPath p, Color fill, Color stroke, float sw)
+    {
+        if (fill.A > 0)
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+        using (Pen pen = new Pen(stroke, sw))
+        {
+            pen.LineJoin = LineJoin.Round; pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+            g.DrawPath(pen, p);
+        }
+    }
+
+    void OutfitStroke(Graphics g, Color c, float sw, PointF[] pts, bool closed)
+    {
+        using (Pen pen = new Pen(c, sw))
+        {
+            pen.LineJoin = LineJoin.Round; pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+            if (closed) g.DrawPolygon(pen, pts); else g.DrawLines(pen, pts);
+        }
+    }
+
+    void DrawOutfitThermo(Graphics g, RectangleF box, int band, double temp, Color tint)
+    {
+        float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
+        Color white = Color.FromArgb(244, 255, 255, 255);
+        // 白色温度计外壳
+        using (Pen wp = new Pen(white, Sf(4.0f)))
+        {
+            wp.StartCap = LineCap.Round; wp.EndCap = LineCap.Round;
+            g.DrawLine(wp, cx, cy - Sf(7f), cx, cy + Sf(2f));
+        }
+        using (SolidBrush wb = new SolidBrush(white)) g.FillEllipse(wb, cx - Sf(4.3f), cy + Sf(0.6f), Sf(8.6f), Sf(8.6f));
+        // 内槽 + 汞柱（随温度升降）
+        Color channel = MixColor(tint, Color.Black, 0.42f);
+        using (Pen cp = new Pen(channel, Sf(1.7f)))
+        {
+            cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round;
+            g.DrawLine(cp, cx, cy - Sf(6.4f), cx, cy + Sf(2.4f));
+        }
+        float lv = Math.Max(0.16f, Math.Min(1f, (float)((temp + 10.0) / 48.0)));
+        float topY = cy - Sf(6.4f) + (1f - lv) * Sf(8.6f);
+        Color merc = OutfitMercury(band);
+        using (Pen mp = new Pen(merc, Sf(1.5f)))
+        {
+            mp.StartCap = LineCap.Round; mp.EndCap = LineCap.Round;
+            g.DrawLine(mp, cx, topY, cx, cy + Sf(2.6f));
+        }
+        using (SolidBrush mb = new SolidBrush(merc)) g.FillEllipse(mb, cx - Sf(2.4f), cy + Sf(2.5f), Sf(4.8f), Sf(4.8f));
+    }
+
+    void DrawOutfitItem(Graphics g, RectangleF box, string kind, Color fill, Color stroke)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float sw = Math.Max(1.15f, Sf(1.2f));
+        Color det = Color.FromArgb(165, stroke);
+        try
+        {
+            switch (kind)
+            {
+                case "tshirt":
+                    using (GraphicsPath p = new GraphicsPath())
+                    {
+                        p.AddLines(new PointF[] {
+                            Pt(box, 8.2f, 4.2f), Pt(box, 10.3f, 4.2f), Pt(box, 12f, 6.1f), Pt(box, 13.7f, 4.2f), Pt(box, 15.8f, 4.2f),
+                            Pt(box, 20.2f, 7.2f), Pt(box, 18.5f, 10.5f), Pt(box, 16.2f, 9.2f), Pt(box, 16.2f, 20f), Pt(box, 7.8f, 20f),
+                            Pt(box, 7.8f, 9.2f), Pt(box, 5.5f, 10.5f), Pt(box, 3.8f, 7.2f) });
+                        p.CloseFigure();
+                        OutfitFillStroke(g, p, fill, stroke, sw);
+                    }
+                    break;
+                case "longsleeve":
+                case "shirt":
+                case "sweater":
+                case "thincoat":
+                case "jacket":
+                case "down":
+                    {
+                        bool coat = kind == "thincoat";
+                        bool down = kind == "down";
+                        bool sweater = kind == "sweater";
+                        bool shirt = kind == "shirt";
+                        float hem = coat ? 21.2f : (down ? 20.8f : (kind == "jacket" ? 19.6f : 20f));
+                        float armX = down ? 21.0f : 20.4f;
+                        using (GraphicsPath p = new GraphicsPath())
+                        {
+                            p.AddLines(new PointF[] {
+                                Pt(box, 8.0f, 4.2f), Pt(box, 10.3f, 4.2f), Pt(box, 12f, shirt ? 6.4f : 6.0f), Pt(box, 13.7f, 4.2f), Pt(box, 16.0f, 4.2f),
+                                Pt(box, 19.6f, 6.8f), Pt(box, armX, 16.0f), Pt(box, 17.2f, 16.6f), Pt(box, 16.7f, 9.4f), Pt(box, 16.7f, hem),
+                                Pt(box, 7.3f, hem), Pt(box, 7.3f, 9.4f), Pt(box, 6.8f, 16.6f), Pt(box, 24f - armX, 16.0f), Pt(box, 4.4f, 6.8f) });
+                            p.CloseFigure();
+                            OutfitFillStroke(g, p, fill, stroke, sw);
+                        }
+                        if (coat)
+                        {
+                            OutfitStroke(g, det, sw * 0.85f, new PointF[] { Pt(box, 10.2f, 4.3f), Pt(box, 12.4f, 8.2f), Pt(box, 9.4f, 7.3f) }, true);
+                            OutfitStroke(g, det, sw * 0.85f, new PointF[] { Pt(box, 13.8f, 4.3f), Pt(box, 11.6f, 8.2f), Pt(box, 14.6f, 7.3f) }, true);
+                            OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 12f, 8.4f), Pt(box, 12f, 21.2f) }, false);
+                        }
+                        else if (kind == "jacket")
+                        {
+                            OutfitStroke(g, det, sw * 0.9f, new PointF[] { Pt(box, 9.7f, 5.4f), Pt(box, 14.3f, 5.4f) }, false);
+                            OutfitStroke(g, det, sw * 0.85f, new PointF[] { Pt(box, 12f, 5.6f), Pt(box, 12f, 19.4f) }, false);
+                            OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 7.6f, 17.5f), Pt(box, 16.4f, 17.5f) }, false);
+                        }
+                        else if (down)
+                        {
+                            for (int i = 0; i < 4; i++)
+                            {
+                                float yy = 9.2f + i * 3.0f;
+                                OutfitStroke(g, det, sw * 0.82f, new PointF[] { Pt(box, 7.6f, yy), Pt(box, 16.4f, yy) }, false);
+                            }
+                            OutfitStroke(g, det, sw * 0.9f, new PointF[] { Pt(box, 9.6f, 5.6f), Pt(box, 12f, 7.4f), Pt(box, 14.4f, 5.6f) }, false);
+                            OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 18.4f, 10.6f), Pt(box, 18.9f, 14.4f) }, false);
+                            OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 5.6f, 10.6f), Pt(box, 5.1f, 14.4f) }, false);
+                        }
+                        else if (sweater)
+                        {
+                            OutfitStroke(g, det, sw * 0.9f, new PointF[] { Pt(box, 9.6f, 5.8f), Pt(box, 12f, 7.8f), Pt(box, 14.4f, 5.8f) }, false);
+                            OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 7.5f, 18.2f), Pt(box, 16.5f, 18.2f) }, false);
+                            OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 17.4f, 15.2f), Pt(box, 20.1f, 14.7f) }, false);
+                            OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 6.6f, 15.2f), Pt(box, 3.9f, 14.7f) }, false);
+                        }
+                        else if (shirt)
+                        {
+                            OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 12f, 7.2f), Pt(box, 12f, 19.6f) }, false);
+                            using (SolidBrush db = new SolidBrush(det))
+                            {
+                                g.FillEllipse(db, Pt(box, 11.3f, 10.2f).X, Pt(box, 11.3f, 10.2f).Y, Sf(1.6f), Sf(1.6f));
+                                g.FillEllipse(db, Pt(box, 11.3f, 14.0f).X, Pt(box, 11.3f, 14.0f).Y, Sf(1.6f), Sf(1.6f));
+                            }
+                        }
+                    }
+                    break;
+                case "pants":
+                case "thermalpants":
+                    {
+                        bool thermal = kind == "thermalpants";
+                        using (GraphicsPath p = new GraphicsPath())
+                        {
+                            p.AddLines(new PointF[] {
+                                Pt(box, thermal ? 6.8f : 7.4f, 4.0f), Pt(box, thermal ? 17.2f : 16.6f, 4.0f),
+                                Pt(box, thermal ? 18.0f : 17.4f, 20.5f), Pt(box, thermal ? 13.6f : 13.2f, 20.5f),
+                                Pt(box, 12f, 10.8f), Pt(box, thermal ? 10.4f : 10.8f, 20.5f), Pt(box, thermal ? 6.0f : 6.6f, 20.5f) });
+                            p.CloseFigure();
+                            OutfitFillStroke(g, p, fill, stroke, sw);
+                        }
+                        OutfitStroke(g, det, sw * 0.85f, new PointF[] { Pt(box, 7.3f, 6.4f), Pt(box, 16.7f, 6.4f) }, false);
+                        if (thermal)
+                        {
+                            OutfitStroke(g, det, sw * 0.75f, new PointF[] { Pt(box, 8.0f, 12.0f), Pt(box, 10.4f, 12.0f) }, false);
+                            OutfitStroke(g, det, sw * 0.75f, new PointF[] { Pt(box, 7.8f, 16.0f), Pt(box, 10.0f, 16.0f) }, false);
+                            OutfitStroke(g, det, sw * 0.75f, new PointF[] { Pt(box, 13.6f, 12.0f), Pt(box, 16.0f, 12.0f) }, false);
+                            OutfitStroke(g, det, sw * 0.75f, new PointF[] { Pt(box, 14.0f, 16.0f), Pt(box, 16.2f, 16.0f) }, false);
+                        }
+                    }
+                    break;
+                case "shorts":
+                    using (GraphicsPath p = new GraphicsPath())
+                    {
+                        p.AddLines(new PointF[] {
+                            Pt(box, 6.8f, 5.0f), Pt(box, 17.2f, 5.0f), Pt(box, 18.2f, 15.2f), Pt(box, 13.5f, 15.2f),
+                            Pt(box, 12f, 10.4f), Pt(box, 10.5f, 15.2f), Pt(box, 5.8f, 15.2f) });
+                        p.CloseFigure();
+                        OutfitFillStroke(g, p, fill, stroke, sw);
+                        OutfitStroke(g, det, sw * 0.85f, new PointF[] { Pt(box, 6.9f, 7.4f), Pt(box, 17.1f, 7.4f) }, false);
+                        OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 11.2f, 7.5f), Pt(box, 11.0f, 10.2f) }, false);
+                        OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 12.8f, 7.5f), Pt(box, 13.0f, 10.2f) }, false);
+                    }
+                    break;
+                case "scarf":
+                    using (GraphicsPath loop = new GraphicsPath())
+                    {
+                        loop.AddBezier(Pt(box, 4.8f, 7.8f), Pt(box, 7.4f, 12.6f), Pt(box, 16.6f, 12.6f), Pt(box, 19.2f, 7.8f));
+                        using (Pen po = new Pen(stroke, sw * 3.5f)) { po.StartCap = LineCap.Round; po.EndCap = LineCap.Round; g.DrawPath(po, loop); }
+                        using (Pen pf = new Pen(fill, sw * 2.1f)) { pf.StartCap = LineCap.Round; pf.EndCap = LineCap.Round; g.DrawPath(pf, loop); }
+                    }
+                    using (GraphicsPath tail = new GraphicsPath())
+                    {
+                        tail.AddBezier(Pt(box, 13.2f, 10.4f), Pt(box, 13.6f, 14.0f), Pt(box, 14.6f, 17.2f), Pt(box, 15.5f, 19.8f));
+                        using (Pen po = new Pen(stroke, sw * 3.5f)) { po.StartCap = LineCap.Round; po.EndCap = LineCap.Round; g.DrawPath(po, tail); }
+                        using (Pen pf = new Pen(fill, sw * 2.1f)) { pf.StartCap = LineCap.Round; pf.EndCap = LineCap.Round; g.DrawPath(pf, tail); }
+                    }
+                    OutfitStroke(g, stroke, sw * 0.85f, new PointF[] { Pt(box, 14.6f, 20.2f), Pt(box, 14.2f, 22.4f) }, false);
+                    OutfitStroke(g, stroke, sw * 0.85f, new PointF[] { Pt(box, 15.8f, 20.5f), Pt(box, 15.7f, 22.8f) }, false);
+                    OutfitStroke(g, stroke, sw * 0.85f, new PointF[] { Pt(box, 17.0f, 20.0f), Pt(box, 17.2f, 22.2f) }, false);
+                    break;
+                case "hat":
+                    using (GraphicsPath p = new GraphicsPath())
+                    {
+                        p.AddLines(new PointF[] {
+                            Pt(box, 5.4f, 14.2f), Pt(box, 5.8f, 10.4f), Pt(box, 7.4f, 6.8f), Pt(box, 9.8f, 4.8f), Pt(box, 12f, 4.2f),
+                            Pt(box, 14.2f, 4.8f), Pt(box, 16.6f, 6.8f), Pt(box, 18.2f, 10.4f), Pt(box, 18.6f, 14.2f) });
+                        p.CloseFigure();
+                        OutfitFillStroke(g, p, fill, stroke, sw);
+                    }
+                    using (GraphicsPath p = new GraphicsPath())
+                    {
+                        p.AddLines(new PointF[] { Pt(box, 4.6f, 13.2f), Pt(box, 19.4f, 13.2f), Pt(box, 19.4f, 17.6f), Pt(box, 4.6f, 17.6f) });
+                        p.CloseFigure();
+                        OutfitFillStroke(g, p, fill, stroke, sw);
+                    }
+                    using (SolidBrush b = new SolidBrush(fill)) g.FillEllipse(b, Pt(box, 10.2f, 2.2f).X, Pt(box, 10.2f, 2.2f).Y, Sf(3.6f), Sf(3.6f));
+                    OutfitStroke(g, det, sw * 0.75f, new PointF[] { Pt(box, 8.0f, 13.5f), Pt(box, 8.0f, 17.3f) }, false);
+                    OutfitStroke(g, det, sw * 0.75f, new PointF[] { Pt(box, 12.0f, 13.5f), Pt(box, 12.0f, 17.3f) }, false);
+                    OutfitStroke(g, det, sw * 0.75f, new PointF[] { Pt(box, 16.0f, 13.5f), Pt(box, 16.0f, 17.3f) }, false);
+                    break;
+                case "sunhat":
+                    using (GraphicsPath brim = new GraphicsPath())
+                    {
+                        brim.AddLines(new PointF[] {
+                            Pt(box, 2.8f, 15.4f), Pt(box, 6.2f, 13.5f), Pt(box, 12f, 12.9f), Pt(box, 17.8f, 13.5f), Pt(box, 21.2f, 15.4f),
+                            Pt(box, 18.6f, 18.2f), Pt(box, 12f, 19.2f), Pt(box, 5.4f, 18.2f) });
+                        brim.CloseFigure();
+                        OutfitFillStroke(g, brim, fill, stroke, sw);
+                    }
+                    using (GraphicsPath crown = new GraphicsPath())
+                    {
+                        crown.AddLines(new PointF[] {
+                            Pt(box, 7.8f, 14.8f), Pt(box, 8.2f, 9.8f), Pt(box, 10f, 6.8f), Pt(box, 12f, 5.9f), Pt(box, 14f, 6.8f),
+                            Pt(box, 15.8f, 9.8f), Pt(box, 16.2f, 14.8f) });
+                        crown.CloseFigure();
+                        OutfitFillStroke(g, crown, fill, stroke, sw);
+                    }
+                    OutfitStroke(g, det, sw * 0.85f, new PointF[] { Pt(box, 8.3f, 12.2f), Pt(box, 15.7f, 12.2f) }, false);
+                    break;
+                case "gloves":
+                    using (GraphicsPath palm = new GraphicsPath())
+                    {
+                        palm.AddLines(new PointF[] {
+                            Pt(box, 7.4f, 11.0f), Pt(box, 7.4f, 8.6f), Pt(box, 8.8f, 6.4f), Pt(box, 12.0f, 5.8f), Pt(box, 15.2f, 6.8f),
+                            Pt(box, 16.6f, 9.2f), Pt(box, 16.6f, 15.8f), Pt(box, 15.2f, 17.8f), Pt(box, 12.4f, 18.4f), Pt(box, 9.8f, 17.8f), Pt(box, 7.4f, 15.8f) });
+                        palm.CloseFigure();
+                        OutfitFillStroke(g, palm, fill, stroke, sw);
+                    }
+                    using (GraphicsPath thumb = new GraphicsPath())
+                    {
+                        thumb.AddLines(new PointF[] { Pt(box, 7.4f, 11.0f), Pt(box, 5.2f, 10.6f), Pt(box, 3.8f, 12.0f), Pt(box, 4.2f, 13.9f), Pt(box, 6.2f, 14.4f), Pt(box, 7.4f, 13.4f) });
+                        thumb.CloseFigure();
+                        OutfitFillStroke(g, thumb, fill, stroke, sw);
+                    }
+                    using (GraphicsPath cuff = new GraphicsPath())
+                    {
+                        cuff.AddLines(new PointF[] { Pt(box, 7.2f, 17.4f), Pt(box, 16.8f, 17.4f), Pt(box, 16.4f, 20.6f), Pt(box, 7.6f, 20.6f) });
+                        cuff.CloseFigure();
+                        OutfitFillStroke(g, cuff, fill, stroke, sw);
+                    }
+                    OutfitStroke(g, det, sw * 0.75f, new PointF[] { Pt(box, 9.0f, 19.0f), Pt(box, 15.0f, 19.0f) }, false);
+                    break;
+                case "sunglasses":
+                    using (SolidBrush b = new SolidBrush(fill))
+                    using (Pen pen = new Pen(stroke, sw))
+                    {
+                        RectangleF l1 = new RectangleF(Pt(box, 3.4f, 8.8f), new SizeF(Sf(7.4f), Sf(5.4f)));
+                        RectangleF l2 = new RectangleF(Pt(box, 13.2f, 8.8f), new SizeF(Sf(7.4f), Sf(5.4f)));
+                        g.FillEllipse(b, l1); g.DrawEllipse(pen, l1);
+                        g.FillEllipse(b, l2); g.DrawEllipse(pen, l2);
+                        pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                        g.DrawLines(pen, new PointF[] { Pt(box, 10.6f, 10.6f), Pt(box, 12f, 10.1f), Pt(box, 13.4f, 10.6f) });
+                        g.DrawLine(pen, Pt(box, 3.6f, 10.6f), Pt(box, 2.2f, 9.6f));
+                        g.DrawLine(pen, Pt(box, 20.4f, 10.6f), Pt(box, 21.8f, 9.6f));
+                    }
+                    OutfitStroke(g, det, sw * 0.72f, new PointF[] { Pt(box, 5.2f, 10.5f), Pt(box, 6.2f, 10.1f) }, false);
+                    OutfitStroke(g, det, sw * 0.72f, new PointF[] { Pt(box, 15.0f, 10.5f), Pt(box, 16.0f, 10.1f) }, false);
+                    break;
+                case "umbrella":
+                    using (GraphicsPath canopy = new GraphicsPath())
+                    {
+                        canopy.AddBezier(Pt(box, 3.2f, 12.8f), Pt(box, 4.0f, 7.2f), Pt(box, 7.8f, 4.2f), Pt(box, 12f, 4.2f));
+                        canopy.AddBezier(Pt(box, 12f, 4.2f), Pt(box, 16.2f, 4.2f), Pt(box, 20.0f, 7.2f), Pt(box, 20.8f, 12.8f));
+                        canopy.AddBezier(Pt(box, 20.8f, 12.8f), Pt(box, 18.6f, 10.9f), Pt(box, 15.6f, 10.9f), Pt(box, 14.4f, 12.6f));
+                        canopy.AddBezier(Pt(box, 14.4f, 12.6f), Pt(box, 13.2f, 10.9f), Pt(box, 10.8f, 10.9f), Pt(box, 9.6f, 12.6f));
+                        canopy.AddBezier(Pt(box, 9.6f, 12.6f), Pt(box, 8.4f, 10.9f), Pt(box, 5.4f, 10.9f), Pt(box, 3.2f, 12.8f));
+                        canopy.CloseFigure();
+                        OutfitFillStroke(g, canopy, fill, stroke, sw);
+                    }
+                    OutfitStroke(g, det, sw * 0.8f, new PointF[] { Pt(box, 12f, 4.4f), Pt(box, 12f, 12.4f) }, false);
+                    using (GraphicsPath hk = new GraphicsPath())
+                    {
+                        hk.AddLine(Pt(box, 12f, 12.6f), Pt(box, 12f, 18.4f));
+                        hk.AddBezier(Pt(box, 12f, 18.4f), Pt(box, 12f, 20.8f), Pt(box, 15.2f, 20.8f), Pt(box, 15.2f, 18.6f));
+                        using (Pen pen = new Pen(stroke, sw))
+                        {
+                            pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                            g.DrawPath(pen, hk);
+                        }
+                    }
+                    break;
+                default:
+                    using (GraphicsPath p = new GraphicsPath())
+                    {
+                        p.AddEllipse(Pt(box, 5f, 5f).X, Pt(box, 5f, 5f).Y, Sf(14f), Sf(14f));
+                        OutfitFillStroke(g, p, fill, stroke, sw);
+                    }
+                    break;
+            }
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    void DrawWeatherOutfit(Graphics g, Rectangle card, CsWeatherInfo w, double temp, int band, IslandPalette.Spec pal, bool light)
+    {
+        Color tint = OutfitAccent(band);
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            using (GraphicsPath cp = HubForm.RoundedPath(card, S(14)))
+            {
+                Color c1 = MixColor(light ? pal.Bg1 : pal.Bg2, tint, light ? 0.13f : 0.17f);
+                Color c2 = MixColor(light ? pal.Bg2 : pal.Bg1, tint, light ? 0.05f : 0.055f);
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(card.X, card.Y, card.Width, card.Height + 1), c1, c2, 0f))
+                    g.FillPath(bg, cp);
+                using (Pen pen = new Pen(Color.FromArgb(light ? 74 : 64, tint), Math.Max(1f, Sf(1f)))) g.DrawPath(pen, cp);
+            }
+
+            // 左：温度计圆徽 + 标题 / 档位
+            int badgeD = S(32);
+            int badgeX = card.X + S(12), badgeY = card.Y + (card.Height - badgeD) / 2;
+            using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(badgeX, badgeY, badgeD, badgeD), S(16)))
+            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(badgeX, badgeY, badgeD, badgeD + 1),
+                MixColor(tint, Color.White, 0.34f), MixColor(tint, Color.Black, 0.12f), 90f))
+                g.FillPath(bg, bp);
+            using (SolidBrush ring = new SolidBrush(Color.FromArgb(48, 255, 255, 255))) g.FillEllipse(ring, badgeX + S(1), badgeY + S(1), badgeD - S(2), badgeD - S(2));
+            using (SolidBrush core = new SolidBrush(MixColor(tint, Color.White, 0.18f))) g.FillEllipse(core, badgeX + S(3), badgeY + S(3), badgeD - S(6), badgeD - S(6));
+            DrawOutfitThermo(g, new RectangleF(badgeX, badgeY, badgeD, badgeD), band, temp, tint);
+
+            int tx = badgeX + badgeD + S(8);
+            using (Font ft = F(9.2f, FontStyle.Regular))
+                Txt(g, I18n.T("islandOutfitTitle") + " · " + Math.Round(temp).ToString("0") + "°", ft, pal.Sub, tx, card.Y + S(8));
+            Color labelCol = light ? MixColor(tint, Color.Black, 0.28f) : MixColor(tint, Color.White, 0.34f);
+            using (Font fl = F(15.2f, FontStyle.Bold))
+                Txt(g, I18n.T("islandOutfitLabel_" + OutfitBandKeys[band]), fl, labelCol, tx, card.Y + S(24));
+
+            // 中：3–4 个服饰图形小卡
+            List<string> items = new List<string>(OutfitItems[band]);
+            bool rainy = OutfitRainy(w);
+            if (rainy)
+            {
+                if (items.Count < 4) items.Add("umbrella");
+                else items[items.Count - 1] = "umbrella";
+            }
+            int midL = card.X + S(138), midR = card.X + S(324);
+            int tw = S(40), gap = S(5), n = items.Count;
+            int total = n * tw + (n - 1) * gap;
+            int sx = midL + (midR - midL - total) / 2;
+            int tileH = card.Height - S(12), tileY = card.Y + S(6);
+            Color iconFill = light ? MixColor(tint, Color.White, 0.18f) : MixColor(tint, pal.Text, 0.16f);
+            Color iconStroke = MixColor(tint, Color.Black, light ? 0.30f : 0.38f);
+            for (int i = 0; i < n; i++)
+            {
+                Rectangle tr = new Rectangle(sx + i * (tw + gap), tileY, tw, tileH);
+                using (GraphicsPath tp = HubForm.RoundedPath(tr, S(10)))
+                {
+                    using (SolidBrush tb = new SolidBrush(light ? Color.FromArgb(168, 255, 255, 255) : Color.FromArgb(26, 255, 255, 255)))
+                        g.FillPath(tb, tp);
+                    using (Pen tpen = new Pen(Color.FromArgb(light ? 46 : 42, tint), Math.Max(1f, Sf(1f)))) g.DrawPath(tpen, tp);
+                }
+                float isz = S(23);
+                RectangleF ib = new RectangleF(tr.X + (tr.Width - isz) / 2f, tr.Y + S(4), isz, isz);
+                DrawOutfitItem(g, ib, items[i], iconFill, iconStroke);
+                using (Font fc = F(8.6f, FontStyle.Regular))
+                {
+                    string cap = I18n.T("islandOutfitItem_" + items[i]);
+                    float cw = MW(g, cap, fc);
+                    Txt(g, cap, fc, pal.Sub, tr.X + (tr.Width - cw) / 2f, tr.Y + S(30));
+                }
+            }
+
+            // 细分隔线
+            int divX = card.X + S(330);
+            using (Pen dv = new Pen(light ? Color.FromArgb(22, pal.Text) : Color.FromArgb(26, 255, 255, 255), Math.Max(1f, Sf(1f))))
+                g.DrawLine(dv, divX, card.Y + S(11), divX, card.Bottom - S(11));
+
+            // 右：穿搭公式 + 一句提示
+            int ax = card.X + S(342), avail = card.Right - ax - S(14);
+            if (avail < S(120)) return;
+            string line = I18n.T("islandOutfitLine_" + OutfitBandKeys[band]);
+            string tip = I18n.T(rainy ? "islandOutfitRainTip" : "islandOutfitTip_" + OutfitBandKeys[band]);
+            float size = 12.4f;
+            using (Font fm = F(size, FontStyle.Bold))
+            {
+                float lw = MW(g, line, fm);
+                if (lw > avail) size = Math.Max(9.6f, size * avail / lw - 0.2f);
+            }
+            using (Font f1 = F(size, FontStyle.Bold))
+                Txt(g, line, f1, pal.Text, ax, card.Y + S(10));
+            float tipSize = 9.4f;
+            using (Font tm = F(tipSize, FontStyle.Regular))
+            {
+                float twd = MW(g, tip, tm);
+                if (twd > avail) tipSize = Math.Max(7.6f, tipSize * avail / twd - 0.2f);
+            }
+            using (Font f2 = F(tipSize, FontStyle.Regular))
+                Txt(g, tip, f2, rainy ? (light ? MixColor(tint, Color.Black, 0.25f) : MixColor(tint, Color.White, 0.38f)) : pal.Sub, ax, card.Y + S(30));
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
     void PaintWeatherPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
     {
         CsWeatherInfo w = HasWeather() ? CsWeather.Current : null;
@@ -4302,6 +4799,15 @@ void ShowItemMenu(HitItem h)
                     finally { g.Restore(gs); }
                 }
             }
+        }
+
+        // 着装建议（图形化）：位于天气卡与页脚之间；天气页单独加高到 ExpHWeather 以留足空间
+        double outfitTemp;
+        if (TryWeatherTemp(w, out outfitTemp))
+        {
+            int outfitH = S(56);
+            int outfitY = footY - S(8) - outfitH;
+            DrawWeatherOutfit(g, new Rectangle(left, outfitY, right - left, outfitH), w, outfitTemp, OutfitBandIndex(outfitTemp), pal, light);
         }
 
         // 页脚

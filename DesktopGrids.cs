@@ -4513,6 +4513,40 @@ namespace DesktopGrids
             return BrandLogo.Render(size);
         }
 
+        // 版本奖章（关于页 logo / 联系作者迷你奖章）：优先读取内嵌透明底奖章 PNG，缺失时回退应用图标
+        public static Bitmap VersionMedalBitmap(int size)
+        {
+            try
+            {
+                using (Stream st = typeof(Ui).Assembly.GetManifestResourceStream("medal_personal.png"))
+                {
+                    if (st != null)
+                    {
+                        using (Bitmap src = new Bitmap(st))
+                        {
+                            if (size <= 0) size = src.Width;
+                            Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
+                            using (Graphics g = Graphics.FromImage(bmp))
+                            {
+                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                g.SmoothingMode = SmoothingMode.AntiAlias;
+                                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                                g.Clear(Color.Transparent);
+                                using (ImageAttributes ia = new ImageAttributes())
+                                {
+                                    ia.SetWrapMode(WrapMode.TileFlipXY);
+                                    g.DrawImage(src, new Rectangle(0, 0, size, size), 0, 0, src.Width, src.Height, GraphicsUnit.Pixel, ia);
+                                }
+                            }
+                            return bmp;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return AppIconBitmap(size);
+        }
+
         // 旧版 logo（橙色圆底「格」字），保留备用：如需回退，把 AppIconBitmap 改为返回 AppIconBitmapOrange 即可
         public static Bitmap AppIconBitmapOrange(int size)
         {
@@ -5315,6 +5349,48 @@ namespace DesktopGrids
             { "islandPageWeatherBar", "温度区间条：左冷右暖", "Temp range: cool → warm" },
             { "islandPageWeatherNo", "暂无天气预报数据", "No forecast data" },
             { "islandPageWeatherToday", "今天", "Today" },
+            { "islandOutfitTitle", "着装建议", "Outfit" },
+            { "islandOutfitRainTip", "今日有雨，出门记得带伞", "Rain today — take an umbrella" },
+            { "islandOutfitLabel_freezing", "严寒", "Freezing" },
+            { "islandOutfitLabel_cold", "寒冷", "Very cold" },
+            { "islandOutfitLabel_chilly", "冷", "Cold" },
+            { "islandOutfitLabel_cool", "凉", "Chilly" },
+            { "islandOutfitLabel_mild", "微凉", "Cool" },
+            { "islandOutfitLabel_comfortable", "舒适", "Pleasant" },
+            { "islandOutfitLabel_warm", "热", "Warm" },
+            { "islandOutfitLabel_hot", "炎热", "Hot" },
+            { "islandOutfitLine_freezing", "厚羽绒服 + 保暖裤 + 帽子围巾", "Heavy down + thermal pants + hat & scarf" },
+            { "islandOutfitLine_cold", "羽绒服 + 毛衣 + 保暖裤", "Down coat + sweater + thermal pants" },
+            { "islandOutfitLine_chilly", "羽绒服 + 毛衣 + 长裤", "Down coat + sweater + pants" },
+            { "islandOutfitLine_cool", "夹克或风衣 + 长袖 + 长裤", "Jacket + long sleeve + pants" },
+            { "islandOutfitLine_mild", "薄外套 + 长袖 + 长裤", "Light coat + long sleeve + pants" },
+            { "islandOutfitLine_comfortable", "长袖薄衫 + 薄长裤", "Light shirt + thin pants" },
+            { "islandOutfitLine_warm", "短袖 + 短裤/裙，清凉透气", "T-shirt + shorts/skirt, breathable" },
+            { "islandOutfitLine_hot", "轻薄短袖 + 短裤，注意防晒", "Light tee + shorts, sun protection" },
+            { "islandOutfitTip_freezing", "低于 0°C，头手保暖别忽视", "Below 0°C — cover head and hands" },
+            { "islandOutfitTip_cold", "气温很低，出门戴围巾手套", "Very cold — scarf and gloves" },
+            { "islandOutfitTip_chilly", "体感冷，风大时戴帽围巾", "Cold — add a hat and scarf" },
+            { "islandOutfitTip_cool", "早晚偏凉，加条围巾更稳妥", "Cool mornings — bring a scarf" },
+            { "islandOutfitTip_mild", "室内外温差大，方便穿脱", "Layers help with temperature swings" },
+            { "islandOutfitTip_comfortable", "体感舒适，早晚备件薄外套", "Pleasant — keep a light layer handy" },
+            { "islandOutfitTip_warm", "午后偏热，注意补水防晒", "Warm afternoon — hydrate and shade" },
+            { "islandOutfitTip_hot", "高温天气，避免长时间暴晒", "Hot — avoid long sun exposure" },
+            { "islandOutfitItem_tshirt", "短袖", "Tee" },
+            { "islandOutfitItem_longsleeve", "长袖", "Long" },
+            { "islandOutfitItem_shirt", "薄衫", "Shirt" },
+            { "islandOutfitItem_thincoat", "薄外套", "Coat" },
+            { "islandOutfitItem_jacket", "夹克", "Jacket" },
+            { "islandOutfitItem_sweater", "毛衣", "Sweater" },
+            { "islandOutfitItem_down", "羽绒服", "Down" },
+            { "islandOutfitItem_pants", "长裤", "Pants" },
+            { "islandOutfitItem_thermalpants", "保暖裤", "Thermal" },
+            { "islandOutfitItem_shorts", "短裤", "Shorts" },
+            { "islandOutfitItem_scarf", "围巾", "Scarf" },
+            { "islandOutfitItem_hat", "针织帽", "Beanie" },
+            { "islandOutfitItem_sunhat", "遮阳帽", "Sun hat" },
+            { "islandOutfitItem_gloves", "手套", "Gloves" },
+            { "islandOutfitItem_sunglasses", "墨镜", "Shades" },
+            { "islandOutfitItem_umbrella", "雨伞", "Umbrella" },
             { "islandTagIcon_doc", "文档", "Document" },
             { "islandTagIcon_folder", "文件夹", "Folder" },
             { "islandTagIcon_code", "代码", "Code" },
@@ -5463,6 +5539,13 @@ namespace DesktopGrids
             { "styleFilm",       "影视", "Film" },
             { "styleGame",       "游戏", "Game" },
             { "aboutFeature",    "开源免费 · 安全可控 · 轻量节能", "Open source & free · Safe & controllable · Lightweight & energy-efficient" },
+            { "aboutEditionPersonal", "个人版", "Personal" },
+            { "aboutContact",    "联系作者", "Contact author" },
+            { "aboutAuthorRole", "原创作者", "Author" },
+            { "aboutAuthorName", "张庆彬", "Zhang Qingbin" },
+            { "aboutAuthorEmailLabel", "邮箱", "Email" },
+            { "aboutAuthorBlogLabel", "简书", "Blog" },
+            { "aboutAuthorBlogText", "jianshu.com/u/0004b33328fe", "jianshu.com/u/0004b33328fe" },
             { "borderStyle",    "边框线型", "Border style" },
             { "solid",           "实线", "Solid" },
             { "dash",            "虚线", "Dashed" },
@@ -13071,6 +13154,13 @@ namespace DesktopGrids
         FigureTile setMale, setFemale, setCustom;   // 个人形象：图片直选
         Action refreshSelfAvatar;   // 切换形象后刷新本页头像预览
         const int ScrollReserve = 10;   // 右侧留给自绘滚动条的逻辑宽度
+        const string AboutAuthorEmail = "zhangqb6326@sina.cn";
+        const string AboutAuthorBlogUrl = "https://www.jianshu.com/u/0004b33328fe";
+        Panel aboutContactChip, aboutAuthorPop;
+        System.Windows.Forms.Timer aboutAuthorTimer;
+        Bitmap aboutMiniMedal;
+        bool aboutAuthorPinned;
+        int aboutAuthorHotLink;
         int scrollY = 0, maxScroll = 0, contentH = 0;
         Rectangle scrollThumbRect = Rectangle.Empty;
         bool scrollDrag = false, scrollHover = false;
@@ -13197,6 +13287,8 @@ namespace DesktopGrids
             {
                 clockTimer.Stop(); clockTimer.Dispose();
                 if (wheelFilter != null) { Application.RemoveMessageFilter(wheelFilter); wheelFilter = null; }
+                if (aboutAuthorTimer != null) { try { aboutAuthorTimer.Stop(); aboutAuthorTimer.Dispose(); } catch { } aboutAuthorTimer = null; }
+                if (aboutMiniMedal != null) { try { aboutMiniMedal.Dispose(); } catch { } aboutMiniMedal = null; }
             };
         }
 
@@ -13406,6 +13498,22 @@ namespace DesktopGrids
         public Panel ViewportForProbe { get { return viewport; } }
         public void ScrollToForProbe(int y) { SetScroll(y); }
         public void WheelForProbe(int delta) { OnWheelDelta(delta); }
+        public bool AboutAuthorPopVisibleForProbe { get { return aboutAuthorPop != null && !aboutAuthorPop.IsDisposed && aboutAuthorPop.Visible; } }
+        public string AboutAuthorInfoForProbe
+        {
+            get
+            {
+                return I18n.T("aboutAuthorRole") + "|" + I18n.T("aboutAuthorName") + "|" + AboutAuthorEmail + "|" + I18n.T("aboutAuthorBlogText");
+            }
+        }
+        public void SetAboutAuthorHoverForProbe(bool on)
+        {
+            if (on) { AboutHoverAuthor(true); return; }
+            if (aboutAuthorTimer != null) aboutAuthorTimer.Stop();
+            if (!aboutAuthorPinned && aboutAuthorPop != null && !aboutAuthorPop.IsDisposed) aboutAuthorPop.Visible = false;
+            if (aboutContactChip != null && !aboutContactChip.IsDisposed) aboutContactChip.Invalidate();
+        }
+        public void ToggleAboutAuthorForProbe() { AboutToggleAuthorPop(); }
 
         void Save() { AppData.SaveSettings(); if (TrayApp.Current != null) TrayApp.Current.RefreshAll(); }
 
@@ -15240,59 +15348,128 @@ namespace DesktopGrids
         }
 
         // ---------------- 关于 ----------------
+        void AboutHoverAuthor(bool on)
+        {
+            if (aboutAuthorPop == null || aboutAuthorPop.IsDisposed) return;
+            if (on)
+            {
+                if (aboutAuthorTimer != null) aboutAuthorTimer.Stop();
+                aboutAuthorPop.Visible = true;
+                aboutAuthorPop.BringToFront();
+            }
+            else if (!aboutAuthorPinned)
+            {
+                if (aboutAuthorTimer != null) aboutAuthorTimer.Start();
+            }
+            if (aboutContactChip != null && !aboutContactChip.IsDisposed) aboutContactChip.Invalidate();
+        }
+
+        void AboutToggleAuthorPop()
+        {
+            if (aboutAuthorPop == null || aboutAuthorPop.IsDisposed) return;
+            if (aboutAuthorPop.Visible && aboutAuthorPinned)
+            {
+                aboutAuthorPinned = false;
+                aboutAuthorPop.Visible = false;
+                if (aboutAuthorTimer != null) aboutAuthorTimer.Stop();
+            }
+            else
+            {
+                aboutAuthorPinned = true;
+                if (aboutAuthorTimer != null) aboutAuthorTimer.Stop();
+                aboutAuthorPop.Visible = true;
+                aboutAuthorPop.BringToFront();
+            }
+            if (aboutContactChip != null && !aboutContactChip.IsDisposed) aboutContactChip.Invalidate();
+        }
+
         void BuildAbout()
         {
-            Panel card = Card(Dpi.S(22), Dpi.S(344));
+            if (aboutAuthorTimer != null) { try { aboutAuthorTimer.Stop(); aboutAuthorTimer.Dispose(); } catch { } aboutAuthorTimer = null; }
+            aboutAuthorPinned = false; aboutAuthorHotLink = 0;
+            aboutAuthorPop = null; aboutContactChip = null;
+            if (aboutMiniMedal != null) { try { aboutMiniMedal.Dispose(); } catch { } aboutMiniMedal = null; }
 
-            // 图标 + 名称同一行，水平居中
-            int logoSize = Dpi.S(56), gap = Dpi.S(14), nameW = Dpi.S(130);
-            int groupW = logoSize + gap + nameW;
+            Panel card = Card(Dpi.S(22), Dpi.S(300));
+
+            // 版本奖章（个人版白鸽）作为关于页 logo；名称 + 个人版胶囊 + 版本号同一行
+            int logoSize = Dpi.S(76), gap = Dpi.S(16), textW = Dpi.S(218);
+            int groupW = logoSize + gap + textW;
             int startX = (card.Width - groupW) / 2;
+            if (startX < Dpi.S(16)) startX = Dpi.S(16);
             PictureBox logo = new PictureBox();
             logo.Tag = "appLogo";
-            logo.Image = Ui.AppIconBitmap(logoSize);
+            logo.Image = Ui.VersionMedalBitmap(logoSize);
             logo.SizeMode = PictureBoxSizeMode.Zoom;
             logo.Size = new Size(logoSize, logoSize);
-            logo.Location = new Point(startX, Dpi.S(40));
+            logo.Location = new Point(startX, Dpi.S(32));
             card.Controls.Add(logo);
 
+            int nameX = startX + logoSize + gap;
+            string nameText = I18n.T("appName");
+            Font nameFont = new Font("Microsoft YaHei", 20f, FontStyle.Bold);
             Label name = new Label();
-            name.Text = I18n.T("appName");
-            name.Font = new Font("Microsoft YaHei", 18f, FontStyle.Bold);
-            name.TextAlign = ContentAlignment.MiddleLeft;
+            name.Text = nameText;
+            name.Font = nameFont;
+            name.AutoSize = true;
             name.ForeColor = Theme.Text;
-            name.Location = new Point(startX + logoSize + gap, Dpi.S(40));
-            name.Size = new Size(nameW, logoSize);
+            name.Location = new Point(nameX, Dpi.S(38));
             card.Controls.Add(name);
+            Size nameSz = TextRenderer.MeasureText(nameText, nameFont, new Size(1000, 120), TextFormatFlags.NoPadding);
+
+            Font edFont = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
+            string edText = I18n.T("aboutEditionPersonal");
+            Size edSz = TextRenderer.MeasureText(edText, edFont, new Size(1000, 100), TextFormatFlags.NoPadding);
+            int pillW = edSz.Width + Dpi.S(14), pillH = Dpi.S(20);
+            Label edition = new Label();
+            edition.Text = edText;
+            edition.Font = edFont;
+            edition.AutoSize = false;
+            edition.TextAlign = ContentAlignment.MiddleCenter;
+            edition.Size = new Size(pillW, pillH);
+            edition.Location = new Point(nameX + nameSz.Width + Dpi.S(8), Dpi.S(43));
+            edition.BackColor = Theme.AccentLight;
+            edition.ForeColor = Theme.Accent;
+            card.Controls.Add(edition);
 
             Label ver = new Label();
-            ver.Text = I18n.T("version") + " " + AppData.AppVersion;
+            ver.Text = "DesktopTidy · " + I18n.T("version") + " " + AppData.AppVersion;
             ver.ForeColor = Theme.Hint;
-            ver.TextAlign = ContentAlignment.MiddleCenter;
-            ver.Location = new Point(0, Dpi.S(116));
-            ver.Size = new Size(card.Width, Dpi.S(24));
+            ver.Font = new Font("Microsoft YaHei", 9f, FontStyle.Regular);
+            ver.TextAlign = ContentAlignment.MiddleLeft;
+            ver.Location = new Point(nameX, Dpi.S(73));
+            ver.Size = new Size(Math.Max(textW, Dpi.S(240)), Dpi.S(22));
             card.Controls.Add(ver);
 
             Label sl = new Label();
+            sl.Tag = "aboutBackLabel";
             sl.Text = I18n.T("slogan");
             sl.ForeColor = Theme.Accent;
+            sl.Font = new Font("Microsoft YaHei", 10f, FontStyle.Regular);
             sl.TextAlign = ContentAlignment.MiddleCenter;
-            sl.Location = new Point(0, Dpi.S(156));
+            sl.Location = new Point(0, Dpi.S(124));
             sl.Size = new Size(card.Width, Dpi.S(24));
             card.Controls.Add(sl);
 
             Label feat = new Label();
+            feat.Tag = "aboutBackLabel";
             feat.Text = I18n.T("aboutFeature");
             feat.ForeColor = Theme.Hint;
+            feat.Font = new Font("Microsoft YaHei", 9f, FontStyle.Regular);
             feat.TextAlign = ContentAlignment.MiddleCenter;
-            feat.Location = new Point(0, Dpi.S(192));
+            feat.Location = new Point(0, Dpi.S(156));
             feat.Size = new Size(card.Width, Dpi.S(24));
             card.Controls.Add(feat);
 
-            // P0-2 检查更新：手动触发、短超时后台线程
+            // 入口行：检查更新 + 联系作者（迷你奖章）；联系作者署名默认隐藏，悬停/点击迷你奖章才显示
+            int chkW = Dpi.S(150), ctcW = Dpi.S(168), btnH = Dpi.S(36), btnGap = Dpi.S(12);
+            int rowW = chkW + btnGap + ctcW;
+            int rowX = (card.Width - rowW) / 2;
+            int rowY = Dpi.S(192);
+
             Button chk = Ui.ModernButton(I18n.T("checkUpdate"), true);
-            chk.Size = new Size(Dpi.S(150), Dpi.S(38));
-            chk.Location = new Point((card.Width - chk.Width) / 2, Dpi.S(226));
+            chk.Size = new Size(chkW, btnH);
+            chk.Location = new Point(rowX, rowY);
             chk.Click += delegate
             {
                 chk.Enabled = false;
@@ -15309,14 +15486,184 @@ namespace DesktopGrids
             };
             card.Controls.Add(chk);
 
-            // 卸载按钮居中，按钮文字居中、样式统一
-            int bw = Dpi.S(150);
-            int bx = (card.Width - bw) / 2;
+            aboutMiniMedal = Ui.VersionMedalBitmap(Dpi.S(22));
+            Panel contact = new Panel();
+            aboutContactChip = contact;
+            contact.Name = "aboutContactChip";
+            contact.Size = new Size(ctcW, btnH);
+            contact.Location = new Point(rowX + chkW + btnGap, rowY);
+            contact.BackColor = Theme.FieldBg;
+            contact.Cursor = Cursors.Hand;
+            bool contactHover = false;
+            contact.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                bool act = aboutAuthorPop != null && !aboutAuthorPop.IsDisposed && aboutAuthorPop.Visible;
+                Rectangle cr = new Rectangle(0, 0, contact.Width - 1, contact.Height - 1);
+                using (GraphicsPath gp = HubForm.RoundedPath(cr, Dpi.S(10)))
+                {
+                    using (SolidBrush b = new SolidBrush(act || contactHover ? Theme.AccentLight : Theme.RowBg))
+                        g.FillPath(b, gp);
+                    using (Pen pen = new Pen(act || contactHover ? Theme.Accent : Theme.Border, Math.Max(1f, Dpi.F)))
+                        g.DrawPath(pen, gp);
+                }
+                int isz = Dpi.S(22), ix = Dpi.S(12), iy = (contact.Height - isz) / 2;
+                if (aboutMiniMedal != null)
+                {
+                    using (ImageAttributes ia = new ImageAttributes())
+                    {
+                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                        g.DrawImage(aboutMiniMedal, new Rectangle(ix, iy, isz, isz), 0, 0, aboutMiniMedal.Width, aboutMiniMedal.Height, GraphicsUnit.Pixel, ia);
+                    }
+                }
+                using (Font f = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold))
+                using (SolidBrush tb = new SolidBrush(act || contactHover ? Theme.Accent : Theme.Text))
+                {
+                    string txt = I18n.T("aboutContact");
+                    SizeF sz = g.MeasureString(txt, f);
+                    g.DrawString(txt, f, tb, ix + isz + Dpi.S(7), (contact.Height - sz.Height) / 2f - (Dpi.F * 0.5f));
+                }
+            };
+            contact.MouseEnter += delegate { contactHover = true; contact.Invalidate(); AboutHoverAuthor(true); };
+            contact.MouseLeave += delegate { contactHover = false; contact.Invalidate(); AboutHoverAuthor(false); };
+            contact.Click += delegate { AboutToggleAuthorPop(); };
+            card.Controls.Add(contact);
+
+            // 卸载按钮居中
             Button uninstall = Ui.ModernButton(I18n.T("uninstall"), false);
-            uninstall.Size = new Size(bw, Dpi.S(38));
-            uninstall.Location = new Point(bx, Dpi.S(276));
+            uninstall.Size = new Size(chkW, btnH);
+            uninstall.Location = new Point((card.Width - uninstall.Width) / 2, Dpi.S(246));
             uninstall.Click += delegate { TrayApp.Current.UninstallNow(); };
             card.Controls.Add(uninstall);
+
+            // 作者署名浮层：默认隐藏；只有悬停/点击迷你奖章才出现，鼠标移入浮层可点击邮箱/简书
+            int popW = Dpi.S(320), popH = Dpi.S(92), arrowH = Dpi.S(8);
+            Panel pop = new Panel();
+            pop.Name = "aboutAuthorPop";
+            pop.BackColor = Theme.RowBg;
+            pop.Size = new Size(popW, popH);
+            int px = contact.Left + (contact.Width - popW) / 2;
+            px = Math.Max(Dpi.S(8), Math.Min(card.Width - popW - Dpi.S(8), px));
+            int py = Math.Max(Dpi.S(4), contact.Top - popH - Dpi.S(2));
+            pop.Location = new Point(px, py);
+            pop.Visible = false;
+            aboutAuthorPop = pop;
+
+            Action applyRegion = delegate
+            {
+                if (pop.IsDisposed) return;
+                int w = pop.Width, h = pop.Height, bodyH = h - arrowH;
+                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(0, 0, w, bodyH), Dpi.S(12)))
+                using (GraphicsPath all = new GraphicsPath())
+                {
+                    all.AddPath(bp, false);
+                    all.AddPolygon(new Point[] {
+                        new Point(w / 2 - Dpi.S(9), bodyH - Dpi.S(2)),
+                        new Point(w / 2 + Dpi.S(9), bodyH - Dpi.S(2)),
+                        new Point(w / 2, h - Dpi.S(1)) });
+                    pop.Region = new Region(all);
+                }
+            };
+            pop.SizeChanged += delegate { applyRegion(); };
+            applyRegion();
+
+            pop.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int w = pop.Width, h = pop.Height, bodyH = h - arrowH;
+                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(0, 0, w - 1, bodyH - 1), Dpi.S(12)))
+                {
+                    using (SolidBrush bg = new SolidBrush(Theme.RowBg)) g.FillPath(bg, bp);
+                    using (Pen pen = new Pen(Theme.Border, Math.Max(1f, Dpi.F))) g.DrawPath(pen, bp);
+                }
+                PointF[] tri = new PointF[] {
+                    new PointF(w / 2f - Dpi.S(9), bodyH - Dpi.S(2)),
+                    new PointF(w / 2f + Dpi.S(9), bodyH - Dpi.S(2)),
+                    new PointF(w / 2f, h - Dpi.S(1)) };
+                using (SolidBrush ab = new SolidBrush(Theme.RowBg)) g.FillPolygon(ab, tri);
+                using (Pen ap = new Pen(Theme.Border, Math.Max(1f, Dpi.F)))
+                {
+                    g.DrawLine(ap, tri[0], tri[2]);
+                    g.DrawLine(ap, tri[2], tri[1]);
+                }
+
+                int xL = Dpi.S(16), valX = Dpi.S(82);
+                int[] popRowY = { Dpi.S(9), Dpi.S(32), Dpi.S(55) };
+                string[] labs = { I18n.T("aboutAuthorRole"), I18n.T("aboutAuthorEmailLabel"), I18n.T("aboutAuthorBlogLabel") };
+                string[] vals = { I18n.T("aboutAuthorName"), AboutAuthorEmail, I18n.T("aboutAuthorBlogText") };
+                using (Font fl = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
+                using (Font fv = new Font("Microsoft YaHei", 9.2f, FontStyle.Regular))
+                using (Font fvb = new Font("Microsoft YaHei", 9.4f, FontStyle.Bold))
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        bool hot = i > 0 && aboutAuthorHotLink == i;
+                        if (hot)
+                        {
+                            Rectangle hr = new Rectangle(Dpi.S(8), popRowY[i] - Dpi.S(2), w - Dpi.S(16), Dpi.S(21));
+                            using (GraphicsPath hp = HubForm.RoundedPath(hr, Dpi.S(6)))
+                            using (SolidBrush hb = new SolidBrush(Theme.AccentLight)) g.FillPath(hb, hp);
+                        }
+                        TextRenderer.DrawText(g, labs[i], fl, new Point(xL, popRowY[i]), Theme.Accent, TextFormatFlags.NoPadding);
+                        Font fUse = i == 0 ? fvb : fv;
+                        TextRenderer.DrawText(g, vals[i], fUse, new Point(valX, popRowY[i]), Theme.Text, TextFormatFlags.NoPadding);
+                        if (hot)
+                        {
+                            Size vsz = TextRenderer.MeasureText(g, vals[i], fUse, new Size(1000, 100), TextFormatFlags.NoPadding);
+                            using (Pen up = new Pen(Theme.Accent, Math.Max(1f, Dpi.F)))
+                                g.DrawLine(up, valX, popRowY[i] + vsz.Height, valX + vsz.Width, popRowY[i] + vsz.Height);
+                        }
+                    }
+                }
+            };
+            pop.MouseEnter += delegate { if (aboutAuthorTimer != null) aboutAuthorTimer.Stop(); };
+            pop.MouseLeave += delegate
+            {
+                if (aboutAuthorHotLink != 0) { aboutAuthorHotLink = 0; pop.Cursor = Cursors.Default; pop.Invalidate(); }
+                AboutHoverAuthor(false);
+            };
+            pop.MouseMove += delegate(object s, MouseEventArgs me)
+            {
+                int hot = 0;
+                if (me.Y >= Dpi.S(30) && me.Y < Dpi.S(52)) hot = 1;
+                else if (me.Y >= Dpi.S(53) && me.Y < Dpi.S(76)) hot = 2;
+                if (hot != aboutAuthorHotLink)
+                {
+                    aboutAuthorHotLink = hot;
+                    pop.Cursor = hot > 0 ? Cursors.Hand : Cursors.Default;
+                    pop.Invalidate();
+                }
+            };
+            pop.Click += delegate
+            {
+                try
+                {
+                    if (aboutAuthorHotLink == 1) Process.Start("mailto:" + AboutAuthorEmail);
+                    else if (aboutAuthorHotLink == 2) Process.Start(AboutAuthorBlogUrl);
+                }
+                catch { }
+            };
+            card.Controls.Add(pop);
+            pop.BringToFront();
+
+            aboutAuthorTimer = new System.Windows.Forms.Timer();
+            aboutAuthorTimer.Interval = 200;
+            aboutAuthorTimer.Tick += delegate
+            {
+                if (aboutAuthorPinned || aboutAuthorPop == null || aboutAuthorPop.IsDisposed) { aboutAuthorTimer.Stop(); return; }
+                Point cp = Cursor.Position;
+                bool inChip = aboutContactChip != null && !aboutContactChip.IsDisposed &&
+                    aboutContactChip.RectangleToScreen(aboutContactChip.ClientRectangle).Contains(cp);
+                bool inPop = aboutAuthorPop.Visible && aboutAuthorPop.RectangleToScreen(aboutAuthorPop.ClientRectangle).Contains(cp);
+                if (!inChip && !inPop)
+                {
+                    aboutAuthorPop.Visible = false;
+                    aboutAuthorTimer.Stop();
+                    if (aboutContactChip != null && !aboutContactChip.IsDisposed) aboutContactChip.Invalidate();
+                }
+            };
         }
 
         // 显示检查结果（在 UI 线程调用）
