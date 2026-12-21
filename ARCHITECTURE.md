@@ -1,8 +1,8 @@
 # 格格坞 · 架构与基础规范
 
-> 面向后续开发/验收的“总纲”。项目介绍见 `README.md`；逐轮改动记录见 `docs/DEVLOG.md`。
+> 面向后续开发/验收的“总纲”。功能清单与逐轮改动见 `README.md`；产品规划、版本边界与候选功能评估见 `PLAN.md`。
 > 本文只记录**架构、边界、非功能要求与验收口径**。
-> 适用于本仓库当前代码（.NET Framework 3.5 / C# 5 / WinForms，单 exe）。
+> 适用于 `E:\OpenCode\GeGeWu` 当前代码（.NET Framework 3.5 / C# 5 / WinForms，单 exe）。
 
 ---
 
@@ -50,8 +50,6 @@ Windows 桌面效率套件，四大模块 + 便签：
 ### 2.4 关键 UI 基础件
 - DPI：`Dpi.S()` 全量换算，配置存 96 DPI 逻辑坐标。
 - 主题/皮肤：`Theme`（窗口/控件）+ `FQ`（传书）+ `ChatSkin`（聊天皮肤）；禁止在业务代码里硬编码颜色。
-- 窗口外壳：`Chrome.Install()` 自动接管普通窗体——去掉系统标题栏/边框，改用 40px 自绘标题栏（徽标+标题+34×28 三键）、圆角 14、八向缩放（边 6 / 角 10）、Win11 DWM 圆角与随主题 1px 细边；固定尺寸窗体只留关闭键。
-- 卡片弹窗：`MsgBox` 与输入框统一走 `CardForm`（无标题栏圆角卡片，主按钮暖橙、危险操作红色、主按钮在右）。
 - 弹窗统一：`Ui.ApplyDialogStyle()` / `Ui.ApplyDialogBg()`；按钮统一 `Ui.ModernButton()`；标题栏图标统一 `CsUi.HideTitleIcon()` 或 `Ui.AppIcon()`。
 - 文案：`I18n.T(key)` / `I18n.F(key,args)`，键集中在 `DesktopGrids.cs` 的 `I18n.Rows`（键, 简体中文, English）。
 - 形状：`BubblePanel.RoundRect()` 圆角；卡片圆角/描边/阴影按皮肤 token 取。
@@ -103,15 +101,18 @@ Windows 桌面效率套件，四大模块 + 便签：
 - 升级不破坏用户数据；卸载默认保留 `data`。
 
 ### R8 稳定性与可测试性（MUST）
-- 每个功能建议配套可重复的自检探针（构造真实窗口、截图、断言输出 `PASS/FAIL`）；本仓库为保持精简不随源码分发探针脚本。
+- 每个功能配可重复探针（`_test/**` 或工作区 `side_probe/**`）：构造真实窗口、`PrintWindow` 截图、断言输出 `PASS/FAIL`。
 - 构建基线：`build.bat` 成功，除已知 `Native.POINT.X/Y` 两条 CS0649 外不新增警告。
 - 提交前至少跑：本功能探针 + 受影响模块探针 + DPI 组合（如涉及布局）。
 - 明确区分“已实测”与“未实测”，禁止把未运行写成通过。
 
-### R9 开源许可
-- 本仓库源码以 **MIT License** 发布（见 `LICENSE`）：允许自由使用、修改、分发与商用，需保留版权与许可声明。
-- 随安装包分发的 `使用协议.txt`（安装器内嵌 `eula.txt`）是面向最终用户的安装使用协议；若二者不一致，以仓库 `LICENSE` 为准。
-- 第三方参考：项目为独立实现，不引入第三方源码或二进制依赖；后续如引入，须在文档中登记来源与许可。
+### R9 开源免费（待定，需产品拍板）
+- 现状：`使用协议.txt` v2.0.0 为**个人使用许可**——允许阅读/自行修改源码、禁止商用与付费分发，**不是 OSI 开源许可**，仓库也无 `LICENSE` 文件。
+- 若要按“开源免费”发布，需要：
+  1. 选定许可证（如 MIT / Apache-2.0 / GPL-3.0）并加 `LICENSE`；
+  2. 同步修改 `使用协议.txt` 与安装器内嵌协议；
+  3. 明确第三方参考（如 Mister Download Manager 为 GPL-3.0，本项目自称独立实现）的合规边界。
+- 在拍板前，文档与关于页不得宣称“开源”。
 
 ---
 
@@ -134,6 +135,7 @@ Windows 桌面效率套件，四大模块 + 便签：
 - 安装器/卸载器内嵌协议未随协议变更更新。
 - 仍有少量原生 `MessageBox` 兜底提示，未全部套用统一弹窗样式。
 - 第二篇文章的 20 张候选头像未拍板；系统头像当前 41 款（22 原有 + 19 云栖）。
+- 许可证待定（见 R9）。
 
 ---
 
@@ -146,18 +148,11 @@ DownloadManager.cs  格格极磁（任务、面板、浏览器桥、HLS）
 BtEngine.cs         BT：BEncode / Tracker / DHT / Peer / 分片校验
 GgDb.cs             嵌入式文件数据库（gege.db）
 Notes.cs            便签
-MusicPlayer.cs      音乐播放器与灵动岛 Music 桥
-Reminders.cs / CalendarData.cs / WeatherWidget.cs  提醒、日历节气、天气
-Island.cs  灵动岛（双色胶囊 + 展开标签网格 + 消息区）
-DayDetail.cs / Chrome.cs / MsgBox.cs / WidgetStyle.cs  屏幕时间、浏览器探测、统一弹窗、挂件风格
 Setup.cs / Uninstall.cs  安装 / 卸载
 QrCode.cs           二维码生成（内置）
 Logo.cs             品牌多尺寸图标
 skins/**            皮肤、头像精灵图、全身立绘（编译期内嵌）
-res/**              内置音频资源（编译期内嵌）
-browser-extension/  浏览器下载接管扩展
+_test/**            历史探针（DPI/拖拽/DB/离线/安装等）
 build.bat           一键构建（GeGeWu.exe / Uninstall.exe / Setup.exe）
-README.md           项目介绍与快速开始
-docs/DEVLOG.md      逐轮改动记录
-ARCHITECTURE.md     架构与基础规范（本文）
+README.md           功能与逐轮改动记录
 ```

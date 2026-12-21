@@ -105,6 +105,8 @@ namespace DesktopGrids
         public static int RemindActivityMin = 60;     // 活动提醒间隔（分钟，1..480）
         public static bool RemindWater = true;        // 挂件·喝水提醒开关
         public static int RemindWaterMin = 30;        // 喝水提醒间隔（分钟，1..480）
+        public static int RemindWaterCups = 0;        // 今日已喝杯数（仅灵动岛待办页）
+        public static string RemindWaterDay = "";     // 杯数所属日期 yyyy-MM-dd
         public static bool DesktopShortcut = false;   // 是否在桌面创建快捷方式（默认不勾选）
 
         // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强（低占用：均为事件驱动或按需读取）=====
@@ -181,6 +183,7 @@ namespace DesktopGrids
         public static string IslandBadgeMode = "num";  // 消息角标样式：num 数字（1–9，>9 显 9+） / dot 圆点
         public static string IslandMsgSources = "todo,wechat,ding,feishu,qq,chuanshu"; // 消息来源（顺序即优先级）
         public static string IslandTagRows = "";       // 每个标签的排数记忆："g:研发=2;desk=1"
+        public static string IslandTagIcons = "";      // 标签图标覆盖："desk=doc;g:研发工具=code"
         public static string IslandActiveTag = "desk"; // 当前激活标签："desk" 或 "g:"+方格名
         public static int CsTcpPort = 0;               // 0=默认 2425
         public static int CsUdpPort = 0;                // 0=默认 2426
@@ -245,6 +248,8 @@ namespace DesktopGrids
         public static string WeatherTemp = "";
         public static string WeatherGlyph = "";
         public static long WeatherStamp = 0;
+        public static string WeatherHourly = "";   // 逐时缓存：yyyy-MM-ddTHH:mm,temp,code,precip;...
+        public static string WeatherDaily = "";    // 7 天缓存：yyyy-MM-dd,code,lo,hi;...
 
         public static void Init()
         {
@@ -354,6 +359,8 @@ namespace DesktopGrids
                     else if (k == "remindActivityMin") { int v; if (int.TryParse(p[1].Trim(), out v)) RemindActivityMin = Math.Max(1, Math.Min(480, v)); }
                     else if (k == "remindWater") RemindWater = p[1].Trim() != "0";
                     else if (k == "remindWaterMin") { int v; if (int.TryParse(p[1].Trim(), out v)) RemindWaterMin = Math.Max(1, Math.Min(480, v)); }
+                    else if (k == "remindWaterCups") { int v; if (int.TryParse(p[1].Trim(), out v)) RemindWaterCups = Math.Max(0, Math.Min(99, v)); }
+                    else if (k == "remindWaterDay") RemindWaterDay = p[1].Trim();
                     else if (k == "desktopShortcut") DesktopShortcut = p[1].Trim() == "1";
                     else if (k == "csEnabled") CsEnabled = p[1].Trim() != "0";
                     else if (k == "dmEnabled") DmEnabled = p[1].Trim() == "1";
@@ -397,6 +404,7 @@ namespace DesktopGrids
                     else if (k == "islandBadgeMode") { string bv = p[1].Trim(); if (bv == "dot" || bv == "num") IslandBadgeMode = bv; }
                     else if (k == "islandMsgSources") IslandMsgSources = p[1].Trim();
                     else if (k == "islandTagRows") IslandTagRows = p[1].Trim();
+                    else if (k == "islandTagIcons") IslandTagIcons = p[1].Trim();
                     else if (k == "islandActiveTag") IslandActiveTag = p[1].Trim();
                     // islandPages / islandStrip 为旧版三页与常驻栏配置，已废弃不再读取
                     else if (k == "csAvatarFlash") CsAvatarFlash = p[1].Trim() != "0";
@@ -451,6 +459,8 @@ namespace DesktopGrids
                     else if (k == "weatherTemp") WeatherTemp = p[1].Trim();
                     else if (k == "weatherGlyph") WeatherGlyph = p[1].Trim();
                     else if (k == "weatherStamp") { long pv; if (long.TryParse(p[1].Trim(), out pv)) WeatherStamp = pv; }
+                    else if (k == "weatherHourly") WeatherHourly = p[1].Trim();
+                    else if (k == "weatherDaily") WeatherDaily = p[1].Trim();
                 }
             }
             catch { }
@@ -517,6 +527,8 @@ namespace DesktopGrids
                 "remindActivityMin=" + RemindActivityMin + Environment.NewLine +
                 "remindWater=" + (RemindWater ? "1" : "0") + Environment.NewLine +
                 "remindWaterMin=" + RemindWaterMin + Environment.NewLine +
+                "remindWaterCups=" + RemindWaterCups + Environment.NewLine +
+                "remindWaterDay=" + RemindWaterDay + Environment.NewLine +
                 "desktopShortcut=" + (DesktopShortcut ? "1" : "0") + Environment.NewLine +
                 "csEnabled=" + (CsEnabled ? "1" : "0") + Environment.NewLine +
                 "dmEnabled=" + (DmEnabled ? "1" : "0") + Environment.NewLine +
@@ -556,6 +568,7 @@ namespace DesktopGrids
                 "islandBadgeMode=" + IslandBadgeMode + Environment.NewLine +
                 "islandMsgSources=" + IslandMsgSources + Environment.NewLine +
                 "islandTagRows=" + IslandTagRows + Environment.NewLine +
+                "islandTagIcons=" + IslandTagIcons + Environment.NewLine +
                 "islandActiveTag=" + IslandActiveTag + Environment.NewLine +
                 "csAvatarFlash=" + (CsAvatarFlash ? "1" : "0") + Environment.NewLine +
                 "csShakeFx=" + (CsShakeFx ? "1" : "0") + Environment.NewLine +
@@ -608,7 +621,9 @@ namespace DesktopGrids
                 "weatherText=" + WeatherText + Environment.NewLine +
                 "weatherTemp=" + WeatherTemp + Environment.NewLine +
                 "weatherGlyph=" + WeatherGlyph + Environment.NewLine +
-                "weatherStamp=" + WeatherStamp + Environment.NewLine, Encoding.UTF8); }
+                "weatherStamp=" + WeatherStamp + Environment.NewLine +
+                "weatherHourly=" + WeatherHourly + Environment.NewLine +
+                "weatherDaily=" + WeatherDaily + Environment.NewLine, Encoding.UTF8); }
             catch { }
         }
 
@@ -5212,6 +5227,69 @@ namespace DesktopGrids
             { "islandRailWeather", "天气", "Weather" },
             { "islandRailWeatherOffline", "暂无天气数据", "No weather data" },
             { "islandTagAdd", "＋ 标签", "+ Tag" },
+            { "islandRailGrid", "方格", "Files" },
+            { "islandRailGridSub", "桌面文件与文件夹", "Desktop files & folders" },
+            { "islandTagIconTitle", "更换图标…", "Change icon…" },
+            { "islandTagIconPick", "选择标签图标", "Pick tag icon" },
+            { "islandTagCountFmt", "{0} 项", "{0} items" },
+            { "islandPageMusicSub", "本地播放", "Local playback" },
+            { "islandPagePlaying", "♪ 正在播放", "♪ Now playing" },
+            { "islandPagePaused", "已暂停", "Paused" },
+            { "islandPageStopped", "已停止", "Stopped" },
+            { "islandPageNoTrack", "未选择曲目", "No track selected" },
+            { "islandPageNoTrackSub", "点击「＋ 添加」选择本地音乐", "Tap Add to pick local music" },
+            { "islandPageQueue", "播放列表", "Playlist" },
+            { "islandPageSongsFmt", "{0} 首", "{0} songs" },
+            { "islandPageAdd", "＋ 添加", "+ Add" },
+            { "islandPageFolder", "文件夹", "Folder" },
+            { "islandPageEmptyQueue", "还没有歌曲，点「＋ 添加」或「文件夹」", "No songs yet — tap Add or Folder" },
+            { "islandPageLocalNote", "本地音乐", "Local music" },
+            { "islandPageTodoTitle", "待办提醒", "Reminders" },
+            { "islandPageTodoSub", "仅限喝水 · 活动提醒", "Water · Activity only" },
+            { "islandPageEnabledFmt", "{0} 项已开启", "{0} enabled" },
+            { "islandPageWater", "喝水提醒", "Water reminder" },
+            { "islandPageMove", "活动提醒", "Activity reminder" },
+            { "islandPageEveryFmt", "每 {0} 分钟", "Every {0} min" },
+            { "islandPageCupsUnit", "/ 8 杯", "/ 8 cups" },
+            { "islandPageNextFmt", "下次 {0}", "Next {0}" },
+            { "islandPageNextInFmt", "下次提醒 · 还有 {0} 分钟", "Next in {0} min" },
+            { "islandPageTodayWaterFmt", "今日已喝 {0} ml", "{0} ml today" },
+            { "islandPageGoal", "目标 1600 ml", "Goal 1600 ml" },
+            { "islandPageAddCup", "+1 杯", "+1 cup" },
+            { "islandPageDoneMove", "已活动", "Moved" },
+            { "islandPageSnooze", "稍后 10 分钟", "Snooze 10 min" },
+            { "islandPageLastMoveFmt", "上次活动 {0}", "Last move {0}" },
+            { "islandPageIntervalFmt", "间隔 {0} 分钟", "Every {0} min" },
+            { "islandPageOff", "已关闭", "Off" },
+            { "islandPageOn", "已开启", "On" },
+            { "islandPageNoRemind", "未开启任何提醒，可在偏好设置中打开", "No reminders enabled — turn them on in Settings" },
+            { "islandPageWeatherHour", "今日时段", "Today hourly" },
+            { "islandPageWeatherDay", "未来 7 天", "Next 7 days" },
+            { "islandPageWeatherNow", "现在", "Now" },
+            { "islandPagePrecipFmt", "降水 {0}%", "Rain {0}%" },
+            { "islandPageWeatherUpdatedFmt", "数据：Open-Meteo · {0} 更新", "Open-Meteo · updated {0}" },
+            { "islandPageWeatherSwipe", "滚轮查看夜间时段", "Scroll for later hours" },
+            { "islandPageWeatherBar", "温度区间条：左冷右暖", "Temp range: cool → warm" },
+            { "islandPageWeatherNo", "暂无天气预报数据", "No forecast data" },
+            { "islandPageWeatherToday", "今天", "Today" },
+            { "islandTagIcon_doc", "文档", "Document" },
+            { "islandTagIcon_folder", "文件夹", "Folder" },
+            { "islandTagIcon_code", "代码", "Code" },
+            { "islandTagIcon_terminal", "终端", "Terminal" },
+            { "islandTagIcon_chat", "聊天", "Chat" },
+            { "islandTagIcon_mail", "邮件", "Mail" },
+            { "islandTagIcon_music", "音乐", "Music" },
+            { "islandTagIcon_image", "图片", "Image" },
+            { "islandTagIcon_video", "视频", "Video" },
+            { "islandTagIcon_star", "收藏", "Star" },
+            { "islandTagIcon_heart", "喜欢", "Heart" },
+            { "islandTagIcon_home", "首页", "Home" },
+            { "islandTagIcon_settings", "设置", "Settings" },
+            { "islandTagIcon_cloud", "云端", "Cloud" },
+            { "islandTagIcon_download", "下载", "Download" },
+            { "islandTagIcon_game", "游戏", "Game" },
+            { "islandTagIcon_book", "阅读", "Book" },
+            { "islandTagIcon_calendar", "日程", "Calendar" },
             { "islandTagNew", "新建标签", "New tag" },
             { "islandTagRename", "重命名标签", "Rename tag" },
             { "islandTagName", "标签名称", "Tag name" },
@@ -9856,21 +9934,11 @@ namespace DesktopGrids
             // 灵动岛 / 壁纸挂件：按配置显示；隐藏全部、全屏自动隐藏统一由 UpdateHubVisibility 处理
             try { StartFullWatch(); UpdateHubVisibility(); } catch (Exception ex) { AppData.Log("顶部枢纽启动失败：" + ex.Message); }
             try { ReminderEngine.Start(); } catch (Exception ex) { AppData.Log("提醒引擎启动失败：" + ex.Message); }
-            // 首装：右栏自动显示待办 / 天气 / 音乐组件（仅一次），各可关闭、托盘可再唤回
+            // 天气 / 音乐 / 喝水与活动提醒均已并入灵动岛，不再在首装弹出独立组件窗口
             if (!AppData.FirstRunWidgets)
             {
                 AppData.FirstRunWidgets = true;
                 AppData.SaveSettings();
-                System.Windows.Forms.Timer wInit = new System.Windows.Forms.Timer();
-                wInit.Interval = 1500;
-                wInit.Tick += delegate
-                {
-                    wInit.Stop(); try { wInit.Dispose(); } catch { }
-                    try { if (AppData.EventsEnabled) OpenEvents(); } catch { }
-                    try { if (AppData.WeatherEnabled) OpenWeather(); } catch { }
-                    try { if (AppData.MusicEnabled) OpenMusic(); } catch { }
-                };
-                wInit.Start();
             }
             try { Notes.Load(); Notes.Restore(); } catch (Exception ex) { AppData.Log("便签初始化失败：" + ex.Message); }
             ChuanShu.EnsureStarted();
@@ -10179,10 +10247,12 @@ namespace DesktopGrids
         public void RefreshEventEntry()
         {
             if (miEvents != null) { miEvents.Available = AppData.EventsEnabled; miEvents.Visible = AppData.EventsEnabled; }
-            if (AppData.EventsEnabled) Reminders.Start();
+            if (AppData.EventsEnabled) { Reminders.Start(); ReminderEngine.Start(); }
             else
             {
                 Reminders.Stop();
+                ReminderEngine.Stop();
+                ReminderEngine.ActiveKind = 0;
                 if (eventsForm != null && !eventsForm.IsDisposed) eventsForm.Close();
             }
             try { ChuanShu.RefreshWidgets(); } catch { }
@@ -10191,11 +10261,7 @@ namespace DesktopGrids
         public void OpenEvents()
         {
             if (!AppData.EventsEnabled) return;
-            if (eventsForm == null || eventsForm.IsDisposed) eventsForm = new ReminderForm();
-            eventsForm.Show();
-            if (eventsForm.WindowState == FormWindowState.Minimized) eventsForm.WindowState = FormWindowState.Normal;
-            eventsForm.BringToFront();
-            eventsForm.Activate();
+            Island.ShowModule("todo");
         }
 
         // 极磁状态气泡（下载完成等），不受「收到消息桌面通知」开关影响
@@ -11153,8 +11219,76 @@ namespace DesktopGrids
     {
         static System.Windows.Forms.Timer tick;
         static DateTime lastActivity = DateTime.Now, lastWater = DateTime.Now;
-        static RemindToast toast;
-        public static int ActiveKind;   // 0 无 / 1 活动 / 2 喝水：提醒浮层显示期间，供灵动岛右半优先展示
+        public static int ActiveKind;   // 0 无 / 1 活动 / 2 喝水：灵动岛收起胶囊与待办页共用
+
+        public static DateTime NextActivity { get { return lastActivity.AddMinutes(Math.Max(1, AppData.RemindActivityMin)); } }
+        public static DateTime NextWater { get { return lastWater.AddMinutes(Math.Max(1, AppData.RemindWaterMin)); } }
+        public static DateTime LastActivityAt { get { return lastActivity; } }
+        public static DateTime LastWaterAt { get { return lastWater; } }
+        public static double ActivityProgress
+        {
+            get
+            {
+                double iv = Math.Max(1, AppData.RemindActivityMin);
+                return Math.Max(0, Math.Min(1, (DateTime.Now - lastActivity).TotalMinutes / iv));
+            }
+        }
+        public static double WaterProgress
+        {
+            get
+            {
+                double iv = Math.Max(1, AppData.RemindWaterMin);
+                return Math.Max(0, Math.Min(1, (DateTime.Now - lastWater).TotalMinutes / iv));
+            }
+        }
+
+        public static int CupsToday()
+        {
+            EnsureWaterDay();
+            return AppData.RemindWaterCups;
+        }
+
+        static void EnsureWaterDay()
+        {
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            if (AppData.RemindWaterDay != today)
+            {
+                AppData.RemindWaterDay = today;
+                AppData.RemindWaterCups = 0;
+            }
+        }
+
+        static void NotifyIsland()
+        {
+            try { if (Island.Form != null) { Island.Form.RefreshMsgs(); Island.Form.Invalidate(); } } catch { }
+        }
+
+        public static void DoneActivity()
+        {
+            lastActivity = DateTime.Now;
+            if (ActiveKind == 1) ActiveKind = 0;
+            NotifyIsland();
+        }
+
+        public static void AddWaterCup()
+        {
+            EnsureWaterDay();
+            AppData.RemindWaterCups = Math.Min(99, AppData.RemindWaterCups + 1);
+            lastWater = DateTime.Now;
+            if (ActiveKind == 2) ActiveKind = 0;
+            try { AppData.SaveSettings(); } catch { }
+            NotifyIsland();
+        }
+
+        public static void Snooze(bool activity, int minutes)
+        {
+            minutes = Math.Max(1, Math.Min(120, minutes));
+            int iv = Math.Max(1, activity ? AppData.RemindActivityMin : AppData.RemindWaterMin);
+            DateTime last = DateTime.Now.AddMinutes(minutes - iv);
+            if (activity) lastActivity = last; else lastWater = last;
+            ActiveKind = 0;
+            NotifyIsland();
+        }
 
         public static void Start()
         {
@@ -11174,6 +11308,8 @@ namespace DesktopGrids
 
         static void Check()
         {
+            if (!AppData.EventsEnabled) { ActiveKind = 0; return; }
+            EnsureWaterDay();
             DateTime now = DateTime.Now;
             if (AppData.RemindActivity && (now - lastActivity).TotalMinutes >= AppData.RemindActivityMin)
             {
@@ -11209,26 +11345,10 @@ namespace DesktopGrids
 
         static void Show(bool activity)
         {
-            try
-            {
-                if (toast != null && !toast.IsDisposed) toast.Close();
-                RemindToast t = new RemindToast(activity, activity ? AppData.RemindActivityMin : AppData.RemindWaterMin);
-                toast = t;
-                t.FormClosed += delegate
-                {
-                    if (toast != t) return;
-                    ActiveKind = 0;
-                    try { if (Island.Form != null) Island.Form.RefreshMsgs(); } catch { }
-                };
-                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-                int x = Math.Max(0, wa.Right - t.Width - Dpi.S(24));
-                int y = Dpi.S(64);
-                t.Location = new Point(x, y);
-                ActiveKind = activity ? 1 : 2;
-                try { if (Island.Form != null) Island.Form.RefreshMsgs(); } catch { }
-                t.Show();
-            }
-            catch { ActiveKind = 0; }
+            if (!AppData.EventsEnabled) { ActiveKind = 0; return; }
+            // 提醒并入灵动岛：不再弹出独立 RemindToast 窗口
+            ActiveKind = activity ? 1 : 2;
+            NotifyIsland();
         }
     }
 

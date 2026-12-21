@@ -8642,12 +8642,31 @@ static class CsUi
         }
     }
 
+    class CsHour
+    {
+        public DateTime Time;
+        public string Temp = "";
+        public int Code;
+        public int Precip;
+        public string Glyph = "☀";
+    }
+
+    class CsDay
+    {
+        public DateTime Date;
+        public int Code;
+        public double Lo, Hi;
+        public string Glyph = "☀";
+    }
+
     class CsWeatherInfo
     {
         public string City = "";
         public string Text = "";
         public string Temp = "";
         public string Glyph = "☀";
+        public List<CsHour> Hourly = new List<CsHour>();
+        public List<CsDay> Daily = new List<CsDay>();
     }
 
     // 底部天气：ip-api 定位 → open-meteo 取温度/天气码，失败回退 wttr.in；结果缓存 6 小时
@@ -8667,6 +8686,7 @@ static class CsUi
                 string dt = Regex.Replace(AppData.WeatherTemp ?? "", "[^0-9-]", "");
                 Current.Temp = dt.Length == 0 ? "" : dt + "°";
                 Current.Glyph = string.IsNullOrEmpty(AppData.WeatherGlyph) ? "☀" : AppData.WeatherGlyph;
+                LoadCached(Current);
             }
             if (_timer == null)
             {
@@ -8688,7 +8708,8 @@ static class CsUi
         {
             if (_busy) return;
             if (!force && Current != null && AppData.WeatherStamp > 0 &&
-                (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6) return;
+                (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6 &&
+                Current.Daily.Count > 0 && Current.Hourly.Count > 0) return;
             _busy = true;
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -8704,6 +8725,8 @@ static class CsUi
                     AppData.WeatherTemp = info.Temp;
                     AppData.WeatherGlyph = info.Glyph;
                     AppData.WeatherStamp = DateTime.Now.Ticks;
+                    if (info.Hourly.Count > 0) AppData.WeatherHourly = SaveHourly(info);
+                    if (info.Daily.Count > 0) AppData.WeatherDaily = SaveDaily(info);
                     try { AppData.SaveSettings(); } catch { }
                 }
                 if (owner != null && owner.IsHandleCreated)
@@ -8724,6 +8747,160 @@ static class CsUi
             using (Stream st = resp.GetResponseStream())
             using (StreamReader sr = new StreamReader(st, Encoding.UTF8))
                 return sr.ReadToEnd();
+        }
+
+        public static string TextFor(int code) { return TextOf(code); }
+
+        static string[] CleanArr(string arr)
+        {
+            if (string.IsNullOrEmpty(arr)) return new string[0];
+            string[] raw = arr.Split(',');
+            for (int i = 0; i < raw.Length; i++) raw[i] = raw[i].Trim().Trim('"');
+            return raw;
+        }
+
+        static string ArrOf(string block, string key)
+        {
+            Match m = Regex.Match(block, "\"" + key + "\"\\s*:\\s*\\[([^\\]]*)\\]", RegexOptions.Singleline);
+            return m.Success ? m.Groups[1].Value : "";
+        }
+
+        static void ParseForecast(string js, CsWeatherInfo info)
+        {
+            try
+            {
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                Match mh = Regex.Match(js, "\"hourly\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
+                if (mh.Success)
+                {
+                    string hb = mh.Groups[1].Value;
+                    string[] times = CleanArr(ArrOf(hb, "time"));
+                    string[] temps = CleanArr(ArrOf(hb, "temperature_2m"));
+                    string[] codes = CleanArr(ArrOf(hb, "weather_code"));
+                    string[] prec = CleanArr(ArrOf(hb, "precipitation_probability"));
+                    int n = Math.Min(times.Length, Math.Min(temps.Length, codes.Length));
+                    DateTime today = DateTime.Today;
+                    for (int i = 0; i < n; i++)
+                    {
+                        DateTime dt;
+                        if (!DateTime.TryParseExact(times[i], "yyyy-MM-ddTHH:mm", inv, System.Globalization.DateTimeStyles.None, out dt) &&
+                            !DateTime.TryParse(times[i], inv, System.Globalization.DateTimeStyles.None, out dt)) continue;
+                        if (dt.Date < today || dt.Date > today.AddDays(2)) continue;
+                        double tv; if (!double.TryParse(temps[i], System.Globalization.NumberStyles.Float, inv, out tv)) continue;
+                        int cv; if (!int.TryParse(codes[i], out cv)) cv = 3;
+                        double pv = 0;
+                        if (i < prec.Length) double.TryParse(prec[i], System.Globalization.NumberStyles.Float, inv, out pv);
+                        CsHour h = new CsHour();
+                        h.Time = dt;
+                        h.Temp = Math.Round(tv).ToString("0", inv) + "°";
+                        h.Code = cv;
+                        h.Glyph = GlyphOf(cv);
+                        h.Precip = (int)Math.Round(pv);
+                        info.Hourly.Add(h);
+                    }
+                }
+                Match md = Regex.Match(js, "\"daily\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
+                if (md.Success)
+                {
+                    string db = md.Groups[1].Value;
+                    string[] dates = CleanArr(ArrOf(db, "time"));
+                    string[] codes = CleanArr(ArrOf(db, "weather_code"));
+                    string[] his = CleanArr(ArrOf(db, "temperature_2m_max"));
+                    string[] los = CleanArr(ArrOf(db, "temperature_2m_min"));
+                    int n = Math.Min(dates.Length, Math.Min(codes.Length, Math.Min(his.Length, los.Length)));
+                    for (int i = 0; i < n && i < 7; i++)
+                    {
+                        DateTime dt;
+                        if (!DateTime.TryParseExact(dates[i], "yyyy-MM-dd", inv, System.Globalization.DateTimeStyles.None, out dt)) continue;
+                        int cv; if (!int.TryParse(codes[i], out cv)) cv = 3;
+                        double hi, lo;
+                        if (!double.TryParse(his[i], System.Globalization.NumberStyles.Float, inv, out hi)) continue;
+                        if (!double.TryParse(los[i], System.Globalization.NumberStyles.Float, inv, out lo)) continue;
+                        CsDay d = new CsDay();
+                        d.Date = dt;
+                        d.Code = cv;
+                        d.Hi = hi;
+                        d.Lo = lo;
+                        d.Glyph = GlyphOf(cv);
+                        info.Daily.Add(d);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static string SaveHourly(CsWeatherInfo info)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < info.Hourly.Count; i++)
+            {
+                CsHour h = info.Hourly[i];
+                if (sb.Length > 0) sb.Append(';');
+                sb.Append(h.Time.ToString("yyyy-MM-ddTHH:mm", inv)).Append(',')
+                  .Append(h.Temp.TrimEnd('°')).Append(',')
+                  .Append(h.Code).Append(',').Append(h.Precip);
+            }
+            return sb.ToString();
+        }
+
+        static string SaveDaily(CsWeatherInfo info)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < info.Daily.Count && i < 7; i++)
+            {
+                CsDay d = info.Daily[i];
+                if (sb.Length > 0) sb.Append(';');
+                sb.Append(d.Date.ToString("yyyy-MM-dd", inv)).Append(',')
+                  .Append(d.Code).Append(',')
+                  .Append(d.Lo.ToString("0.#", inv)).Append(',')
+                  .Append(d.Hi.ToString("0.#", inv));
+            }
+            return sb.ToString();
+        }
+
+        static void LoadCached(CsWeatherInfo info)
+        {
+            if (info == null) return;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            try
+            {
+                if (!string.IsNullOrEmpty(AppData.WeatherHourly) && info.Hourly.Count == 0)
+                {
+                    foreach (string it in AppData.WeatherHourly.Split(';'))
+                    {
+                        string[] p = it.Split(',');
+                        if (p.Length < 4) continue;
+                        DateTime dt;
+                        if (!DateTime.TryParseExact(p[0], "yyyy-MM-ddTHH:mm", inv, System.Globalization.DateTimeStyles.None, out dt)) continue;
+                        double tv; double.TryParse(p[1], System.Globalization.NumberStyles.Float, inv, out tv);
+                        int cv; int.TryParse(p[2], out cv);
+                        int pv; int.TryParse(p[3], out pv);
+                        CsHour h = new CsHour();
+                        h.Time = dt; h.Temp = Math.Round(tv).ToString("0", inv) + "°"; h.Code = cv; h.Glyph = GlyphOf(cv); h.Precip = pv;
+                        info.Hourly.Add(h);
+                    }
+                }
+                if (!string.IsNullOrEmpty(AppData.WeatherDaily) && info.Daily.Count == 0)
+                {
+                    foreach (string it in AppData.WeatherDaily.Split(';'))
+                    {
+                        string[] p = it.Split(',');
+                        if (p.Length < 4) continue;
+                        DateTime dt;
+                        if (!DateTime.TryParseExact(p[0], "yyyy-MM-dd", inv, System.Globalization.DateTimeStyles.None, out dt)) continue;
+                        int cv; int.TryParse(p[1], out cv);
+                        double lo, hi;
+                        if (!double.TryParse(p[2], System.Globalization.NumberStyles.Float, inv, out lo)) continue;
+                        if (!double.TryParse(p[3], System.Globalization.NumberStyles.Float, inv, out hi)) continue;
+                        CsDay d = new CsDay();
+                        d.Date = dt; d.Code = cv; d.Lo = lo; d.Hi = hi; d.Glyph = GlyphOf(cv);
+                        info.Daily.Add(d);
+                    }
+                }
+            }
+            catch { }
         }
 
         static string GlyphOf(int code)
@@ -8824,10 +9001,15 @@ static class CsUi
                     string u = "https://api.open-meteo.com/v1/forecast?latitude=" +
                         lat.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) + "&longitude=" +
                         lon.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) +
-                        "&current=temperature_2m,weather_code&timezone=auto";
+                        "&current=temperature_2m,weather_code" +
+                        "&hourly=temperature_2m,weather_code,precipitation_probability" +
+                        "&daily=weather_code,temperature_2m_max,temperature_2m_min" +
+                        "&forecast_days=7&timezone=auto";
                     string js = Get(u, 6000);
-                    Match mt = Regex.Match(js, "\"temperature_2m\"\\s*:\\s*(-?[0-9.]+)");
-                    Match mw = Regex.Match(js, "\"weather_code\"\\s*:\\s*([0-9]+)");
+                    Match mcur = Regex.Match(js, "\"current\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
+                    string cblock = mcur.Success ? mcur.Groups[1].Value : js;
+                    Match mt = Regex.Match(cblock, "\"temperature_2m\"\\s*:\\s*(-?[0-9.]+)");
+                    Match mw = Regex.Match(cblock, "\"weather_code\"\\s*:\\s*([0-9]+)");
                     if (mt.Success)
                     {
                         int code = 3;
@@ -8837,6 +9019,7 @@ static class CsUi
                         info.Temp = Math.Round(double.Parse(mt.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToString("0") + "°";
                         info.Text = TextOf(code);
                         info.Glyph = GlyphOf(code);
+                        ParseForecast(js, info);
                         return info;
                     }
                 }

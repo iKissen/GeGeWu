@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -54,10 +54,20 @@ static class Island
 
     public static void Hide()
     {
-        if (filter != null) { try { Application.RemoveMessageFilter(filter); } catch { } filter = null; }
+        if (filter != null) { try { Application.RemoveMessageFilter(filter); } catch { } try { filter.Dispose(); } catch { } filter = null; }
         if (form != null && !form.IsDisposed) form.Close();
         form = null;
     }
+
+    // 统一入口：从托盘 / 设置 / 组件唤起点直接展开灵动岛的对应岛内页（不再弹独立窗口）
+    public static void ShowModule(string key)
+    {
+        Show();
+        if (form != null && !form.IsDisposed) form.ShowModulePage(key);
+    }
+
+    public static bool KeyHookActive { get { return filter != null && filter.KeyHookInstalled; } }
+    public static bool WheelFilterActive { get { return filter != null; } }
 
     // 统一入口：按开关 / 隐藏全部 / 全屏的最终结果显示或隐藏
     public static void SetVisible(bool on)
@@ -133,9 +143,62 @@ static class Island
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
 }
 
-// 滚轮在本岛范围内：展开态横向滚动图标列（不抢焦点；应用级消息过滤）
-class IslandWheelFilter : IMessageFilter
+// 滚轮 / Tab：展开态且鼠标在岛内时生效（应用级消息过滤 + 低级键盘钩子，不抢其他窗口的 Tab）
+class IslandWheelFilter : IMessageFilter, IDisposable
 {
+    delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
+
+    const int WH_KEYBOARD_LL = 13;
+    IntPtr kbHook = IntPtr.Zero;
+    HookProc kbProc;
+
+    public IslandWheelFilter()
+    {
+        try
+        {
+            kbProc = KbCallback;
+            kbHook = SetWindowsHookEx(WH_KEYBOARD_LL, kbProc, IntPtr.Zero, 0);
+        }
+        catch { kbHook = IntPtr.Zero; }
+    }
+
+    public bool KeyHookInstalled { get { return kbHook != IntPtr.Zero; } }
+
+    public void Dispose()
+    {
+        if (kbHook != IntPtr.Zero)
+        {
+            try { UnhookWindowsHookEx(kbHook); } catch { }
+            kbHook = IntPtr.Zero;
+        }
+    }
+
+    IntPtr KbCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        try
+        {
+            if (nCode >= 0 && (wParam == (IntPtr)0x0100 || wParam == (IntPtr)0x0104))   // WM_KEYDOWN / WM_SYSKEYDOWN
+            {
+                int vk = Marshal.ReadInt32(lParam);
+                if (vk == 0x09)   // VK_TAB
+                {
+                    IslandForm f = Island.Form;
+                    if (f != null && !f.IsDisposed && f.Visible && f.Expanded && f.Bounds.Contains(Cursor.Position))
+                    {
+                        bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0;
+                        if (f.HandleTabKey(shift)) return (IntPtr)1;
+                    }
+                }
+            }
+        }
+        catch { }
+        return CallNextHookEx(kbHook, nCode, wParam, lParam);
+    }
+
     public bool PreFilterMessage(ref Message m)
     {
         if (m.Msg != 0x020A) return false;   // WM_MOUSEWHEEL
@@ -347,8 +410,20 @@ static class IslandMsgs
             s.Label = I18n.T("islandSrc_" + k);
             if (k == "todo")
             {
-                try { s.Count = AppData.EventsEnabled ? Reminders.TodayOpenCount() : 0; } catch { s.Count = 0; }
-                s.Hot = TodoDue();
+                // 待办并入灵动岛后只统计喝水 + 活动提醒（不再混入日历待办）
+                int due = 0;
+                try
+                {
+                    if (AppData.EventsEnabled)
+                    {
+                        DateTime now = DateTime.Now;
+                        if (AppData.RemindActivity && (ReminderEngine.ActiveKind == 1 || Math.Abs((ReminderEngine.NextActivity - now).TotalMinutes) <= 2.0)) due++;
+                        if (AppData.RemindWater && (ReminderEngine.ActiveKind == 2 || Math.Abs((ReminderEngine.NextWater - now).TotalMinutes) <= 2.0)) due++;
+                    }
+                }
+                catch { due = 0; }
+                s.Count = due;
+                s.Hot = due > 0;
             }
             else if (k == "chuanshu")
             {
@@ -875,10 +950,12 @@ class IslandForm : HubForm
 
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
-    const int ExpW = 720, ExpH = 210, SliderH = 16;
-    const int RailW = 64, RailTileSz = 24, RailGlyphSz = 14, RailSlotH = 28;
-    const int RailViewSlots = 4, RailCapW = 44, RailCapPadY = 6;   // 竖栏玻璃胶囊：固定 4 槽视口，滚轮隐式翻页
+    const int ExpW = 720, ExpH = 210;
+    const int RailW = 64, RailBarW = 11, RailBarX = 8, RailDockX = 25, RailCapW = 38, RailCapH = 124;
+    const int RailTileSz = 26, RailGlyphSz = 15, RailSlotH = 28, RailCapPadY = 6;
+    const int RailViewSlots = 4;
     const int Cols = 10, IconSz = 44, ItemH = 68, RowGap = 10;
+    const int TagIconSz = 28, TagIconGap = 13;
 
     // 状态
     bool expanded, thin, pinned, avoidHold, hoverPill, sliderDrag;
@@ -888,6 +965,7 @@ class IslandForm : HubForm
     int sliderTx, sliderTw;
     readonly List<HitItem> hits = new List<HitItem>();
     readonly Dictionary<string, Rectangle> railSlots = new Dictionary<string, Rectangle>();
+    readonly Dictionary<string, Rectangle> tagSlots = new Dictionary<string, Rectangle>();
 
     // 数据
     List<IslandGrids.Tag> tagsCache;
@@ -896,6 +974,12 @@ class IslandForm : HubForm
     string itemsKey = "";
     DateTime itemsAt = DateTime.MinValue;
     int rowsCur = 1, scrollCols = 0, railPage = 0, msgTick = 0;
+    string modulePage = "grid";       // grid / music / todo / weather
+    string weatherTab = "hour";       // hour / day
+    int weatherHourOffset = 0;
+    string hoverTagKey = "";
+    DateTime hoverTagAt = DateTime.MinValue;
+    Rectangle musicSeekRect;
     string tipText = "";
     ToolTip tip;
     ContextMenuStrip ctxMenu;
@@ -957,6 +1041,33 @@ class IslandForm : HubForm
 
     public int RailPageForProbe { get { return railPage; } }
     public int RailPagesForProbe() { return BuildRailPages().Count; }
+    public string ModulePageForProbe { get { return modulePage; } }
+    public string WeatherTabForProbe { get { return weatherTab; } }
+    public int WeatherHourOffsetForProbe { get { return weatherHourOffset; } }
+    public int GridPagesForProbe() { return PageCount(); }
+    public int GridPageForProbe() { return PageIndex() + 1; }
+
+    public string TagIconForProbe(string tagKey)
+    {
+        string title = "";
+        if (tagsCache != null) foreach (IslandGrids.Tag t in tagsCache) if (t.Key == tagKey) { title = t.Title; break; }
+        return IslandTagIcons.Get(title, tagKey);
+    }
+
+    public void SetModuleForProbe(string key)
+    {
+        modulePage = (key == "music" || key == "todo" || key == "weather") ? key : "grid";
+        if (modulePage == "music") { try { Music.EnsureEngine(); } catch { } }
+        if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; }
+        Invalidate();
+    }
+
+    public void SetWeatherTabForProbe(string tab)
+    {
+        weatherTab = tab == "day" ? "day" : "hour";
+        weatherHourOffset = 0;
+        Invalidate();
+    }
 
     // 探针用：当前离线日期文案在左半胶囊内是否放得下（与绘制同一套自动缩字号逻辑）
     public bool OfflineDateFitsForProbe()
@@ -1056,20 +1167,51 @@ class IslandForm : HubForm
         int rows = rowsCur >= 2 ? 2 : 1;
         return Math.Max(1, (items.Count + rows - 1) / rows);
     }
-    int MaxScroll() { return Math.Max(0, ColCount() - Cols); }
+    int PageCount() { return Math.Max(1, (ColCount() + Cols - 1) / Cols); }
+    int PageIndex() { return Math.Max(0, Math.Min(PageCount() - 1, scrollCols / Cols)); }
+    int MaxScroll()
+    {
+        int cont = Math.Max(0, ColCount() - Cols);
+        int pageStart = (PageCount() - 1) * Cols;
+        return Math.Max(cont, pageStart);
+    }
 
     public void ScrollBy(int d)
     {
         if (!expanded) return;
         int v = scrollCols + d;
         if (v < 0) v = 0;
-        if (v > MaxScroll()) v = MaxScroll();
+        int ms = MaxScroll();
+        if (v > ms) v = ms;
         if (v == scrollCols) return;
         scrollCols = v;
         Invalidate();
     }
 
-    // 滚轮统一入口：鼠标在左侧竖栏内翻页（隐式），否则横向滚动图标列
+    // Tab / Shift+Tab：只在方格页生效，整页翻（首尾循环）；单页返回 false 让按键透传
+    public bool GoPage(int page)
+    {
+        if (!expanded || modulePage != "grid") return false;
+        int pc = PageCount();
+        if (pc <= 1) return false;
+        int np = ((page % pc) + pc) % pc;
+        int target = np * Cols;
+        int ms = MaxScroll();
+        if (target > ms) target = ms;
+        if (target != scrollCols) { scrollCols = target; Invalidate(); }
+        return true;
+    }
+
+    public bool HandleTabKey(bool shift)
+    {
+        if (!expanded) return false;
+        if (modulePage != "grid") return false;
+        int pc = PageCount();
+        if (pc <= 1) return false;
+        return GoPage(PageIndex() + (shift ? -1 : 1));
+    }
+
+    // 滚轮统一入口：鼠标在左侧竖栏内翻页（隐式）；天气页切时段；其余横向滚动图标列
     public void HandleWheel(int delta)
     {
         if (!expanded) return;
@@ -1079,7 +1221,24 @@ class IslandForm : HubForm
         {
             if (ScrollRailBy(delta > 0 ? -1 : 1)) return;
         }
+        if (modulePage == "weather" && weatherTab == "hour")
+        {
+            ShiftWeatherHours(delta > 0 ? -1 : 1);
+            return;
+        }
+        if (modulePage != "grid") return;
         ScrollBy(delta > 0 ? -2 : 2);
+    }
+
+    public void ShiftWeatherHours(int delta)
+    {
+        CsWeatherInfo w = CsWeather.Current;
+        int n = w != null && w.Hourly != null ? w.Hourly.Count : 0;
+        int maxOff = Math.Max(0, n - 6);
+        int v = weatherHourOffset + delta;
+        if (v < 0) v = 0;
+        if (v > maxOff) v = maxOff;
+        if (v != weatherHourOffset) { weatherHourOffset = v; Invalidate(); }
     }
 
     // 竖栏翻页：true=已处理（含到边界），false=只有一页无需翻页
@@ -1133,6 +1292,10 @@ class IslandForm : HubForm
             hoverPill = true;
             if (!expanded) { thin = false; SetExpanded(true); }
         };
+        MouseLeave += delegate
+        {
+            if (AutoCollapseForProbe && !pinned && !down && !dragging) collapseTimer.Start();
+        };
         MouseDown += OnMouseDownEv;
         MouseMove += OnMouseMoveEv;
         MouseUp += OnMouseUpEv;
@@ -1142,6 +1305,8 @@ class IslandForm : HubForm
         collapseTimer = NewTimer(420, delegate
         {
             collapseTimer.Stop();
+            if (!AutoCollapseForProbe) return;
+            if (ctxMenu != null && ctxMenu.Visible) { collapseTimer.Start(); return; }
             if (down || dragging || pinned) return;
             if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) SetExpanded(false);
         });
@@ -1152,6 +1317,7 @@ class IslandForm : HubForm
         EnsureActiveTag();
         LoadItems(true);
         UpdateTargets();
+        try { CsWeather.Start(null); } catch { }
     }
 
     // ---------------- 尺寸 / 位置 ----------------
@@ -1159,11 +1325,8 @@ class IslandForm : HubForm
     {
         if (expanded)
         {
-            int rows = rowsCur >= 2 ? 2 : 1;
-            int cap = Cols * rows;
-            bool sl = items != null && items.Count > cap;
             targetW = S(ExpW);
-            targetH = S(ExpH + (sl ? SliderH : 0));
+            targetH = S(ExpH);
         }
         else if (thin) { targetW = S(160); targetH = S(6); }
         else { targetW = S(PillW); targetH = S(PillH); }
@@ -1269,6 +1432,14 @@ class IslandForm : HubForm
         finally { presenting = false; }
     }
 
+    // 分层窗走 UpdateLayeredWindow 呈现：本机消息路径下 Invalidate 不会触发 Paint 事件，
+    // 统一改为直接重绘当前帧（动画期间交给 OnAnim 逐帧 Present，避免首帧以旧尺寸闪空）
+    public new void Invalidate()
+    {
+        if (animTimer != null && animTimer.Enabled) return;
+        try { Present(); } catch { }
+    }
+
     // 探针用：按当前状态直接渲染一张带 alpha 的位图（不经窗口合成）
     public Bitmap Snapshot()
     {
@@ -1335,8 +1506,21 @@ class IslandForm : HubForm
     {
         if (expanded == on) return;
         expanded = on;
-        if (on) { thin = false; RefreshTags(true); LoadItems(true); }
+        if (on) { thin = false; RefreshTags(true); LoadItems(true); try { CsWeather.Start(null); } catch { } }
+        else { modulePage = "grid"; weatherTab = "hour"; weatherHourOffset = 0; hoverTagKey = ""; }
         UpdateTargets();
+        if (!animTimer.Enabled) animTimer.Start();
+        Invalidate();
+    }
+
+    // 外部 / 左栏统一入口：直接切到岛内页并展开（不显示独立窗口）
+    public void ShowModulePage(string key)
+    {
+        if (!expanded) { expanded = true; thin = false; RefreshTags(true); LoadItems(true); UpdateTargets(); }
+        modulePage = (key == "music" || key == "todo" || key == "weather") ? key : "grid";
+        if (modulePage == "music") { try { Music.EnsureEngine(); } catch { } }
+        if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; try { CsWeather.Start(null); } catch { } }
+        if (modulePage == "todo") { try { ReminderEngine.Start(); } catch { } }
         if (!animTimer.Enabled) animTimer.Start();
         Invalidate();
     }
@@ -1354,7 +1538,7 @@ class IslandForm : HubForm
         else
         {
             collapseTimer.Stop();
-            if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) collapseTimer.Start();
+            if (AutoCollapseForProbe && !RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) collapseTimer.Start();
         }
         Invalidate();
     }
@@ -1380,6 +1564,11 @@ class IslandForm : HubForm
     }
 
     public void SelectTag(string key) { ActivateTag(key); }
+    public bool AutoCollapseForProbe = true;
+    public void SimulateMouseLeaveForProbe()
+    {
+        if (AutoCollapseForProbe && !pinned && !down && !dragging) collapseTimer.Start();
+    }
     public void SetActiveTagForProbe(string key) { AppData.IslandActiveTag = key; scrollCols = 0; LoadItems(true); UpdateTargets(); curW = targetW; curH = targetH; ApplySize(); }
     void ActivateTag(string key)
     {
@@ -1484,6 +1673,16 @@ class IslandForm : HubForm
         if (e.Button != MouseButtons.Left) return;
         HitItem hs = HitAt(e.Location);
         if (hs != null && hs.Kind == "slider") { sliderDrag = true; UpdateSliderDrag(e.X); return; }
+        if (hs != null && hs.Kind == "music_seek")
+        {
+            if (musicSeekRect.Width > 0)
+            {
+                float ratio = (e.X - musicSeekRect.X) / (float)musicSeekRect.Width;
+                try { Music.SeekRatio(ratio); } catch { }
+                Invalidate();
+            }
+            return;
+        }
         down = true; dragging = false;
         dragStart = Cursor.Position;
         dragOrigin = Location;
@@ -1506,6 +1705,14 @@ class IslandForm : HubForm
         }
         HitItem h = HitAt(e.Location);
         Cursor = h != null ? Cursors.Hand : Cursors.Default;
+        if (expanded && modulePage == "grid")
+        {
+            string hk = "";
+            foreach (KeyValuePair<string, Rectangle> kv in tagSlots)
+                if (kv.Value.Contains(e.Location)) { hk = kv.Key; break; }
+            if (hk != hoverTagKey) { hoverTagKey = hk; hoverTagAt = DateTime.Now; }
+        }
+        else { hoverTagKey = ""; }
         if (!thin && expanded) Invalidate();
     }
 
@@ -1651,6 +1858,8 @@ class IslandForm : HubForm
         if (tag == null) return;
         ContextMenuStrip cm = new ContextMenuStrip();
         Ui.StyleMenu(cm);
+        cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagIconTitle"), null, delegate { ShowTagIconPicker(tag); }));
+        cm.Items.Add(new ToolStripSeparator());
         if (tag.Fixed)
         {
             cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagShowInExplorer"), null, delegate { IslandGrids.Open(AppData.Desktop); }));
@@ -1691,7 +1900,28 @@ class IslandForm : HubForm
         cm.Show(this, PointToClient(Cursor.Position));
     }
 
-    void ShowItemMenu(HitItem h)
+    void ShowTagIconPicker(IslandGrids.Tag tag)
+{
+    if (tag == null) return;
+    string cur = IslandTagIcons.Get(tag.Title, tag.Key);
+    using (TagIconPicker dlg = new TagIconPicker(cur))
+    {
+        dlg.Picked += delegate(string icon)
+        {
+            if (string.IsNullOrEmpty(icon)) return;
+            IslandTagIcons.Set(tag.Key, icon);
+            RefreshAll(true);
+        };
+        Point p = PointToScreen(new Point(S(RailW) + S(12), S(38)));
+        Rectangle wa = Screen.FromPoint(p).WorkingArea;
+        int x = Math.Max(wa.Left + 8, Math.Min(wa.Right - dlg.Width - 8, p.X));
+        int y = Math.Max(wa.Top + 8, Math.Min(wa.Bottom - dlg.Height - 8, p.Y));
+        dlg.Location = new Point(x, y);
+        try { dlg.ShowDialog(this); } catch { }
+    }
+}
+
+void ShowItemMenu(HitItem h)
     {
         if (h == null || string.IsNullOrEmpty(h.ItemPath)) return;
         ContextMenuStrip cm = new ContextMenuStrip();
@@ -2049,64 +2279,126 @@ class IslandForm : HubForm
             g.FillEllipse(b, r.X + (r.Width - d) / 2f, r.Y + (r.Height - d) / 2f, d, d);
     }
 
-    // ---- 展开态：左 20px 粗强调线 + 标签行 + 图标排 + 滑条 ----
-    int MeasureTag(Graphics g, IslandGrids.Tag t, bool on)
+// ---- 展开态：左栏独立强调色竖条 + 中性图标槽；顶部纯图标标签；方格页 Tab 整页翻；音乐/待办/天气岛内页 ----
+    void DrawTagIconButton(Graphics g, IslandGrids.Tag t, Rectangle r, bool on, IslandPalette.Spec pal)
     {
-        using (Font f = F(12.5f, on ? FontStyle.Bold : FontStyle.Regular))
-        using (Font fb = F(11f, FontStyle.Regular))
+        if (on)
         {
-            float w = S(22) + MW(g, t.Title, f) + S(5) + MW(g, t.Count.ToString(), fb);
-            return (int)Math.Ceiling(w);
+            int gap = Math.Max(1, S(2));
+            Rectangle outer = Rectangle.Inflate(r, gap * 2, gap * 2);
+            Rectangle inner = Rectangle.Inflate(r, gap, gap);
+            using (GraphicsPath ring = new GraphicsPath(FillMode.Alternate))
+            {
+                using (GraphicsPath op = HubForm.RoundedPath(outer, S(8) + gap * 2))
+                using (GraphicsPath ip = HubForm.RoundedPath(inner, S(8) + gap))
+                {
+                    ring.AddPath(op, false);
+                    ring.AddPath(ip, false);
+                }
+                using (SolidBrush b = new SolidBrush(pal.Accent)) g.FillPath(b, ring);
+            }
+        }
+        IslandIcons.DrawTagTile(g, IslandTagIcons.Get(t.Title, t.Key), r);
+    }
+
+    void DrawTagAddButton(Graphics g, Rectangle r, IslandPalette.Spec pal)
+    {
+        using (GraphicsPath gp = HubForm.RoundedPath(r, S(8)))
+        {
+            bool light = IsLightColor(pal.Bg1);
+            using (SolidBrush b = new SolidBrush(light ? Color.FromArgb(20, pal.Text) : Color.FromArgb(12, 255, 255, 255)))
+                g.FillPath(b, gp);
+            using (Pen pen = new Pen(Color.FromArgb(145, pal.Sub), Math.Max(1f, Sf(1.2f))))
+            {
+                pen.DashStyle = DashStyle.Dash;
+                g.DrawPath(pen, gp);
+            }
+        }
+        float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f, len = Sf(10);
+        using (Pen p = new Pen(pal.Sub, Math.Max(1.3f, Sf(1.6f))))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            g.DrawLine(p, cx - len / 2f, cy, cx + len / 2f, cy);
+            g.DrawLine(p, cx, cy - len / 2f, cx, cy + len / 2f);
         }
     }
 
-    void DrawTagPill(Graphics g, IslandGrids.Tag t, Rectangle r, bool on, IslandPalette.Spec pal)
+    void DrawTagTip(Graphics g, IslandGrids.Tag t, Rectangle tagRect, IslandPalette.Spec pal)
     {
-        using (GraphicsPath gp = HubForm.RoundedPath(r, r.Height / 2))
-        using (SolidBrush b = new SolidBrush(on ? pal.Accent : pal.Tile))
-            g.FillPath(b, gp);
-        Color fg = on ? pal.OnAccent : Color.FromArgb(228, pal.Text);
-        using (Font f = F(12.5f, on ? FontStyle.Bold : FontStyle.Regular))
-        using (Font fb = F(11f, FontStyle.Regular))
+        if (t == null) return;
+        string s = t.Title + " · " + I18n.F("islandTagCountFmt", t.Count);
+        using (Font f = F(10.5f, FontStyle.Regular))
         {
-            float cy = r.Y + r.Height / 2f;
-            float x = r.X + S(11);
-            Txt(g, t.Title, f, fg, x, cy - f.GetHeight() / 2f + S(0.5f));
-            x += MW(g, t.Title, f) + S(5);
-            Color cnt = on ? Color.FromArgb(185, pal.OnAccent) : pal.Sub;
-            Txt(g, t.Count.ToString(), fb, cnt, x, cy - fb.GetHeight() / 2f + S(1f));
-        }
-    }
-
-    int MeasureAddTag(Graphics g)
-    {
-        using (Font f = F(12f, FontStyle.Regular))
-            return (int)Math.Ceiling(S(20) + MW(g, I18n.T("islandTagAdd"), f));
-    }
-
-    void DrawAddTag(Graphics g, Rectangle r, IslandPalette.Spec pal)
-    {
-        using (GraphicsPath gp = HubForm.RoundedPath(r, r.Height / 2))
-        using (Pen pen = new Pen(Color.FromArgb(150, pal.Sub), Math.Max(1f, Sf(1f))))
-        {
-            pen.DashStyle = DashStyle.Dash;
-            g.DrawPath(pen, gp);
-        }
-        using (Font f = F(12f, FontStyle.Regular))
-        {
-            string s = I18n.T("islandTagAdd");
             float tw = MW(g, s, f);
-            Txt(g, s, f, pal.Sub, r.X + (r.Width - tw) / 2f, r.Y + r.Height / 2f - f.GetHeight() / 2f + S(0.5f));
+            int w = (int)Math.Ceiling(tw) + S(16), h = S(24);
+            int x = tagRect.X + tagRect.Width / 2 - w / 2;
+            int y = tagRect.Bottom + S(8);
+            x = Math.Max(S(8), Math.Min(S(ExpW) - S(8) - w, x));
+            Rectangle box = new Rectangle(x, y, w, h);
+            bool light = IsLightColor(pal.Bg1);
+            Color bg = light ? Color.White : MixColor(pal.Bg2, Color.Black, 0.20f);
+            Color bd = MixColor(bg, pal.Text, light ? 0.16f : 0.16f);
+            using (GraphicsPath bp = HubForm.RoundedPath(box, S(8)))
+            {
+                using (SolidBrush sb = new SolidBrush(bg)) g.FillPath(sb, bp);
+                using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, bp);
+            }
+            Txt(g, s, f, pal.Text, box.X + (box.Width - tw) / 2f, box.Y + (box.Height - f.GetHeight()) / 2f + S(0.5f));
+        }
+    }
+
+    // 1 排 / 2 排切换（顶部最右）
+    void DrawRowsSwitch(Graphics g, Rectangle r, bool two, IslandPalette.Spec pal)
+    {
+        bool light = IsLightColor(pal.Bg1);
+        Color bg = light ? Color.FromArgb(16, pal.Text) : Color.FromArgb(14, 255, 255, 255);
+        Color bd = light ? Color.FromArgb(24, pal.Text) : Color.FromArgb(20, 255, 255, 255);
+        using (GraphicsPath gp = HubForm.RoundedPath(r, S(9)))
+        {
+            using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+            using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, gp);
+        }
+        int pad = S(2), segW = (r.Width - pad * 2 - S(2)) / 2, segH = r.Height - pad * 2;
+        for (int i = 0; i < 2; i++)
+        {
+            bool on = (i == 1) == two;
+            Rectangle sr = new Rectangle(r.X + pad + i * (segW + S(2)), r.Y + pad, segW, segH);
+            if (on)
+            {
+                using (GraphicsPath sp = HubForm.RoundedPath(sr, S(7)))
+                using (SolidBrush sb = new SolidBrush(light ? Color.White : Color.FromArgb(36, 255, 255, 255))) g.FillPath(sb, sp);
+            }
+            Color ic = on ? (light ? pal.Accent : Color.White) : pal.Sub;
+            float q = Sf(4.2f), gapq = Sf(2.2f);
+            float tot = q * 2 + gapq;
+            float ox = sr.X + (sr.Width - tot) / 2f, oy = sr.Y + (sr.Height - tot) / 2f;
+            using (SolidBrush qb = new SolidBrush(ic))
+            {
+                if (i == 0)
+                {
+                    // 单排：两个小方块并排
+                    using (GraphicsPath q1 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(ox, oy + q / 2f, q, q)), Math.Max(1, S(1))))
+                        g.FillPath(qb, q1);
+                    using (GraphicsPath q2 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(ox + q + gapq, oy + q / 2f, q, q)), Math.Max(1, S(1))))
+                        g.FillPath(qb, q2);
+                }
+                else
+                {
+                    // 双排：2×2 小方块
+                    using (GraphicsPath q1 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(ox, oy, q, q)), Math.Max(1, S(1)))) g.FillPath(qb, q1);
+                    using (GraphicsPath q2 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(ox + q + gapq, oy, q, q)), Math.Max(1, S(1)))) g.FillPath(qb, q2);
+                    using (GraphicsPath q3 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(ox, oy + q + gapq, q, q)), Math.Max(1, S(1)))) g.FillPath(qb, q3);
+                    using (GraphicsPath q4 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(ox + q + gapq, oy + q + gapq, q, q)), Math.Max(1, S(1)))) g.FillPath(qb, q4);
+                }
+            }
+            int rows = i == 0 ? 1 : 2;
+            AddHit(sr, "rows", delegate { SetRows(rows); });
         }
     }
 
     int MeasureMTags(Graphics g, List<IslandMsgs.Src> ms, int max)
     {
-        if (ms == null || ms.Count == 0)
-        {
-            using (Font ft = F(12.5f, FontStyle.Regular))
-                return (int)Math.Ceiling(MW(g, "14:32", ft)) + S(6);
-        }
+        if (ms == null || ms.Count == 0) return 0;
         int n = Math.Min(max, ms.Count), more = ms.Count - n;
         int w = n * S(34) + (n - 1) * S(4);
         if (more > 0)
@@ -2117,20 +2409,12 @@ class IslandForm : HubForm
         return w;
     }
 
-    // 标签行右侧消息小标签：18px 图标 + 右上角角标，最多 3 个 +N；无消息显示时间
+    // 标签行右侧消息小标签：18px 图标 + 角标，最多 3 个 +N（有消息时优先于天气/时间）
     void DrawMTags(Graphics g, List<IslandMsgs.Src> ms, int max, int right, int top, IslandPalette.Spec pal)
     {
+        if (ms == null || ms.Count == 0) return;
         int totalW = MeasureMTags(g, ms, max);
         int x = right - totalW;
-        if (ms == null || ms.Count == 0)
-        {
-            using (Font ft = F(12.5f, FontStyle.Regular))
-            {
-                string tm = DateTime.Now.ToString("HH:mm");
-                Txt(g, tm, ft, pal.Sub, x, top + S(15) - ft.GetHeight() / 2f + S(0.5f));
-            }
-            return;
-        }
         int n = Math.Min(max, ms.Count), more = ms.Count - n;
         int cw = S(34), ch = S(26);
         int cy = top + S(2);
@@ -2164,43 +2448,369 @@ class IslandForm : HubForm
         }
     }
 
-    void DrawRowsSwitch(Graphics g, Rectangle sw, bool two, IslandPalette.Spec pal)
+    // 右上角：有天气时 天气 ⇄ 时间 轮播（天气优先），无天气只显示时间
+    void DrawWeatherTime(Graphics g, int right, int top, IslandPalette.Spec pal)
     {
-        using (GraphicsPath gp = HubForm.RoundedPath(sw, S(9)))
-        using (SolidBrush b = new SolidBrush(pal.Tile)) g.FillPath(b, gp);
-        int pad = S(2), seg = S(30), gap = S(2);
-        int bw = Math.Max(3, S(12)), bh = Math.Max(2, S(4));
-        for (int i = 0; i < 2; i++)
+        int cy = top + S(14);
+        bool showWx = HasWeather() && ((msgTick / 5) % 2 == 0);
+        if (showWx)
         {
-            bool on = (i == 1) == two;
-            Rectangle sr = new Rectangle(sw.X + pad + i * (seg + gap), sw.Y + pad, seg, sw.Height - pad * 2);
-            if (on)
-                using (GraphicsPath sp = HubForm.RoundedPath(sr, S(7)))
-                using (SolidBrush sb = new SolidBrush(pal.TileH)) g.FillPath(sb, sp);
-            Color ic = on ? pal.Text : pal.Sub;
-            float cx = sr.X + (sr.Width - bw) / 2f, cy = sr.Y + sr.Height / 2f;
-            using (SolidBrush ib = new SolidBrush(ic))
+            CsWeatherInfo w = CsWeather.Current;
+            string tmp = WxTemp();
+            string cond = w != null && w.Text != null ? w.Text.Trim() : "";
+            using (Font ft = F(15f, FontStyle.Bold))
+            using (Font fc = F(11f, FontStyle.Regular))
             {
-                if (i == 0)
+                float tw = MW(g, tmp, ft);
+                float cw = cond.Length > 0 ? MW(g, cond, fc) + S(4) : 0f;
+                float iw = S(19);
+                float total = iw + S(4) + tw + cw;
+                int x = (int)Math.Round(right - total);
+                RectangleF ir = new RectangleF(x, cy - iw / 2f, iw, iw);
+                DrawWxIcon(g, ir, w != null ? w.Glyph : "☁", false, pal);
+                Txt(g, tmp, ft, pal.Text, x + iw + S(4), cy - ft.GetHeight() / 2f + S(0.5f));
+                if (cond.Length > 0) Txt(g, cond, fc, pal.Sub, x + iw + S(4) + tw + S(4), cy - fc.GetHeight() / 2f + S(1f));
+                AddHit(new Rectangle(x - S(6), top, (int)total + S(12), S(28)), "openweather", delegate
                 {
-                    using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle((int)Math.Round(cx), (int)Math.Round(cy - bh / 2f), bw, bh), bh / 2))
-                        g.FillPath(ib, bp);
-                }
-                else
-                {
-                    int off = Math.Max(1, S(2));
-                    using (GraphicsPath b1 = HubForm.RoundedPath(new Rectangle((int)Math.Round(cx), (int)Math.Round(cy - bh - off / 2f), bw, bh), bh / 2))
-                        g.FillPath(ib, b1);
-                    using (GraphicsPath b2 = HubForm.RoundedPath(new Rectangle((int)Math.Round(cx), (int)Math.Round(cy + off / 2f), bw, bh), bh / 2))
-                        g.FillPath(ib, b2);
-                }
+                    modulePage = "weather"; weatherTab = "hour"; weatherHourOffset = 0; Invalidate();
+                });
             }
-            int rv = i + 1;
-            AddHit(sr, "rows", delegate { SetRows(rv); });
+        }
+        else
+        {
+            using (Font ft = F(13.5f, FontStyle.Regular))
+            {
+                string tm = DateTime.Now.ToString("HH:mm");
+                float tw = MW(g, tm, ft);
+                Txt(g, tm, ft, pal.Sub, right - tw, cy - ft.GetHeight() / 2f + S(0.5f));
+            }
         }
     }
 
-    // ---- 展开态左侧模块竖栏（音乐 / 待办 / 极磁 / 搜索 ｜ 传书 / 宝盒 / 天气）----
+    int PagerW() { return S(108); }
+
+    void DrawPager(Graphics g, Rectangle r, int curPage, int totalPages, IslandPalette.Spec pal)
+    {
+        bool light = IsLightColor(pal.Bg1);
+        Color bg = light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(14, 255, 255, 255);
+        Color bd = light ? Color.FromArgb(30, pal.Text) : Color.FromArgb(22, 255, 255, 255);
+        using (GraphicsPath gp = HubForm.RoundedPath(r, r.Height / 2))
+        {
+            using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+            using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, gp);
+        }
+        int cy = r.Y + r.Height / 2;
+        Color chev = pal.Sub;
+        // 左箭头
+        Rectangle leftR = new Rectangle(r.X + S(2), r.Y, S(18), r.Height);
+        float lcx = leftR.X + leftR.Width / 2f;
+        using (Pen p = new Pen(chev, Math.Max(1.3f, Sf(1.5f))))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+            g.DrawLines(p, new PointF[] { new PointF(lcx + Sf(2.2f), cy - Sf(4)), new PointF(lcx - Sf(2.2f), cy), new PointF(lcx + Sf(2.2f), cy + Sf(4)) });
+        }
+        AddHit(leftR, "pagerprev", delegate { GoPage(PageIndex() - 1); });
+        // 页码
+        string num = (curPage + 1) + " / " + totalPages;
+        using (Font fn = F(10.5f, FontStyle.Bold))
+        {
+            float nw = MW(g, num, fn);
+            float nx = leftR.Right + Sf(1f);
+            Txt(g, num, fn, pal.Text, nx, cy - fn.GetHeight() / 2f + S(0.5f));
+            // 右箭头
+            Rectangle rightR = new Rectangle((int)Math.Round(nx + nw + S(3)), r.Y, S(18), r.Height);
+            float rcx = rightR.X + rightR.Width / 2f;
+            using (Pen p = new Pen(chev, Math.Max(1.3f, Sf(1.5f))))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+                g.DrawLines(p, new PointF[] { new PointF(rcx - Sf(2.2f), cy - Sf(4)), new PointF(rcx + Sf(2.2f), cy), new PointF(rcx - Sf(2.2f), cy + Sf(4)) });
+            }
+            AddHit(rightR, "pagernext", delegate { GoPage(PageIndex() + 1); });
+            // 分隔 + Tab 键帽
+            int sx = rightR.Right + S(3);
+            using (SolidBrush sb = new SolidBrush(light ? Color.FromArgb(36, pal.Text) : Color.FromArgb(30, 255, 255, 255)))
+                g.FillRectangle(sb, sx, cy - S(6), Math.Max(1, S(1)), S(12));
+            int kw = S(28), kh = S(15);
+            Rectangle kr = new Rectangle(sx + S(5), cy - kh / 2, kw, kh);
+            using (GraphicsPath kp = HubForm.RoundedPath(kr, S(4)))
+            {
+                using (SolidBrush kb = new SolidBrush(light ? Color.FromArgb(30, pal.Text) : Color.FromArgb(28, 255, 255, 255))) g.FillPath(kb, kp);
+                using (Pen kpen = new Pen(light ? Color.FromArgb(44, pal.Text) : Color.FromArgb(36, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(kpen, kp);
+            }
+            using (Font fk = new Font("Arial", 8.5f * Sc, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sf = new StringFormat())
+            using (SolidBrush tb = new SolidBrush(pal.Sub))
+            {
+                sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                g.DrawString("Tab", fk, tb, new RectangleF(kr.X, kr.Y - S(0.5f), kr.Width, kr.Height), sf);
+            }
+            AddHit(kr, "pagernext", delegate { GoPage(PageIndex() + 1); });
+        }
+    }
+
+    // ---- 天气图标（矢量，支持当前/逐时/7 天/右上角）----
+    GraphicsPath CloudShape(RectangleF r)
+    {
+        GraphicsPath cp = new GraphicsPath();
+        cp.StartFigure();
+        cp.AddLine(Pt(r, 7, 18), Pt(r, 16.5f, 18));
+        cp.AddBezier(Pt(r, 16.5f, 18), Pt(r, 19.2f, 18), Pt(r, 21, 16.3f), Pt(r, 21, 14));
+        cp.AddBezier(Pt(r, 21, 14), Pt(r, 21, 11.6f), Pt(r, 19.3f, 9.9f), Pt(r, 17, 9.9f));
+        cp.AddBezier(Pt(r, 17, 9.9f), Pt(r, 16.6f, 6.9f), Pt(r, 14.2f, 4.9f), Pt(r, 11.4f, 4.9f));
+        cp.AddBezier(Pt(r, 11.4f, 4.9f), Pt(r, 8.4f, 4.9f), Pt(r, 6.2f, 7.1f), Pt(r, 6, 9.6f));
+        cp.AddBezier(Pt(r, 6, 9.6f), Pt(r, 4.2f, 10.0f), Pt(r, 3, 11.6f), Pt(r, 3, 13.6f));
+        cp.AddBezier(Pt(r, 3, 13.6f), Pt(r, 3, 16.3f), Pt(r, 5.2f, 18), Pt(r, 7, 18));
+        cp.CloseFigure();
+        return cp;
+    }
+
+    void DrawCloudFill(Graphics g, RectangleF r, Color col)
+    {
+        using (GraphicsPath cp = CloudShape(r))
+        using (SolidBrush b = new SolidBrush(col)) g.FillPath(b, cp);
+    }
+
+    void DrawSunIcon(Graphics g, RectangleF r, Color col, float sw)
+    {
+        float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
+        float rad = r.Width * 0.21f;
+        using (SolidBrush b = new SolidBrush(col)) g.FillEllipse(b, cx - rad, cy - rad, rad * 2, rad * 2);
+        using (Pen p = new Pen(col, Math.Max(1.2f, sw)))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            for (int i = 0; i < 8; i++)
+            {
+                double ang = Math.PI * 2 * i / 8.0;
+                float x1 = cx + (float)Math.Cos(ang) * r.Width * 0.31f;
+                float y1 = cy + (float)Math.Sin(ang) * r.Height * 0.31f;
+                float x2 = cx + (float)Math.Cos(ang) * r.Width * 0.44f;
+                float y2 = cy + (float)Math.Sin(ang) * r.Height * 0.44f;
+                g.DrawLine(p, x1, y1, x2, y2);
+            }
+        }
+    }
+
+    void DrawWxIcon(Graphics g, RectangleF r, string glyph, bool big, IslandPalette.Spec pal)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            Color sun = Color.FromArgb(255, 193, 74);
+            bool light = IsLightColor(pal.Bg1);
+            Color cloud = light ? Color.FromArgb(118, 136, 160) : Color.FromArgb(188, 203, 223);
+            Color rain = Color.FromArgb(91, 184, 245);
+            float sw = Math.Max(1.2f, r.Width * (big ? 0.065f : 0.08f));
+            string c = string.IsNullOrEmpty(glyph) ? "☁" : glyph.Substring(0, 1);
+            RectangleF rr = r;
+            if (c == "☀")
+            {
+                DrawSunIcon(g, r, sun, sw);
+            }
+            else if (c == "⛅")
+            {
+                DrawSunIcon(g, new RectangleF(r.X + r.Width * 0.34f, r.Y, r.Width * 0.66f, r.Height * 0.66f), sun, sw);
+                DrawCloudFill(g, new RectangleF(r.X, r.Y + r.Height * 0.18f, r.Width * 0.86f, r.Height * 0.82f), cloud);
+            }
+            else if (c == "☂")
+            {
+                DrawCloudFill(g, new RectangleF(r.X, r.Y, r.Width, r.Height * 0.74f), cloud);
+                using (Pen p = new Pen(rain, sw)) { p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; for (int i = 0; i < 3; i++) { float x = r.X + r.Width * (0.32f + i * 0.18f), y = r.Y + r.Height * (0.76f + (i % 2) * 0.06f); g.DrawLine(p, x, y, x - r.Width * 0.05f, y + r.Height * 0.16f); } }
+            }
+            else if (c == "❄")
+            {
+                DrawCloudFill(g, new RectangleF(r.X, r.Y, r.Width, r.Height * 0.74f), cloud);
+                using (Pen p = new Pen(Color.FromArgb(150, 220, 255), sw)) { p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; for (int i = 0; i < 3; i++) { float x = r.X + r.Width * (0.32f + i * 0.18f), y = r.Y + r.Height * 0.82f; g.DrawLine(p, x - r.Width * 0.04f, y, x + r.Width * 0.04f, y); g.DrawLine(p, x, y - r.Height * 0.05f, x, y + r.Height * 0.06f); } }
+            }
+            else if (c == "⚡")
+            {
+                DrawCloudFill(g, new RectangleF(r.X, r.Y, r.Width, r.Height * 0.72f), cloud);
+                using (SolidBrush b = new SolidBrush(sun))
+                    g.FillPolygon(b, new PointF[] { Pt(r, 13.5f, 13), Pt(r, 8.5f, 19.5f), Pt(r, 12.4f, 19.5f), Pt(r, 10.6f, 24), Pt(r, 16.6f, 16.8f), Pt(r, 12.8f, 16.8f) });
+            }
+            else if (c == "≡")
+            {
+                using (Pen p = new Pen(cloud, sw)) { p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; for (int i = 0; i < 3; i++) g.DrawLine(p, r.X + r.Width * 0.18f, r.Y + r.Height * (0.32f + i * 0.18f), r.X + r.Width * (i == 1 ? 0.78f : 0.84f), r.Y + r.Height * (0.32f + i * 0.18f)); }
+            }
+            else
+            {
+                DrawCloudFill(g, new RectangleF(r.X, r.Y + r.Height * 0.04f, r.Width, r.Height * 0.88f), cloud);
+            }
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    // ---- 方格页 ----
+    void PaintGridPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top, Point mp)
+    {
+        int tagH = S(TagIconSz), tagY = top;
+        int swW = S(66), swH = S(28);
+        Rectangle sw = new Rectangle(right - swW, top, swW, swH);
+        bool two = rowsCur >= 2;
+
+        List<IslandMsgs.Src> ms = IslandMsgs.Active();
+        int msgW = ms.Count > 0 ? MeasureMTags(g, ms, 3) : S(112);
+        int infoRight = sw.X - S(10);
+        if (ms.Count == 0) infoRight = sw.X - S(8);
+        int infoLeft = infoRight - msgW;
+        int availRight = infoLeft - S(10);
+
+        int pc = PageCount();
+        int pagerW = pc > 1 ? PagerW() : 0;
+        int tagLimit = availRight - (pc > 1 ? pagerW + S(10) : 0);
+        int gap = S(TagIconGap);
+        int x = left + S(4);
+
+        List<IslandGrids.Tag> tags = tagsCache ?? new List<IslandGrids.Tag>();
+        string activeKey = AppData.IslandActiveTag;
+        int activeIdx = -1;
+        for (int i = 0; i < tags.Count; i++) if (tags[i].Key == activeKey) { activeIdx = i; break; }
+        bool activeFits = true;
+        if (activeIdx >= 0)
+        {
+            int sum = x;
+            for (int i = 0; i <= activeIdx; i++) sum += tagH + gap;
+            activeFits = sum - gap <= tagLimit;
+        }
+        for (int i = 0; i < tags.Count; i++)
+        {
+            IslandGrids.Tag t = tags[i];
+            bool on = t.Key == activeKey;
+            if (!activeFits && i != activeIdx) continue;
+            int tx = !activeFits ? left + S(4) : x;
+            if (!activeFits && i > activeIdx) continue;
+            if (on && activeIdx >= 0 && !activeFits) tx = left + S(4);
+            if (tx + tagH > availRight) break;
+            Rectangle tr = new Rectangle(tx, tagY, tagH, tagH);
+            DrawTagIconButton(g, t, tr, on, pal);
+            tagSlots[t.Key] = tr;
+            HitItem h = new HitItem();
+            h.R = Rectangle.Inflate(tr, S(3), S(3)); h.Kind = "tag"; h.TagKey = t.Key;
+            hits.Add(h);
+            if (activeFits || !on) x = tx + tagH + gap;
+        }
+
+        // 新建标签：虚线加号方块
+        if (x + tagH <= tagLimit)
+        {
+            Rectangle ar = new Rectangle(x, tagY, tagH, tagH);
+            DrawTagAddButton(g, ar, pal);
+            AddHit(ar, "addtag", delegate
+            {
+                string s = IslandGrids.PromptText(I18n.T("islandTagNew"), "", I18n.T("islandTagName"));
+                if (s == null) return;
+                GridCfg ng = IslandGrids.NewTag(s);
+                if (ng != null) { AppData.IslandActiveTag = IslandGrids.KeyOf(ng); AppData.SaveSettings(); }
+                RefreshAll(true);
+            });
+            x += tagH + gap;
+        }
+
+        // 分页胶囊：紧跟标签；页面多时贴右侧但仍在信息区左边
+        if (pc > 1)
+        {
+            int px = Math.Min(x + S(7), availRight - pagerW);
+            if (px < left) px = left;
+            DrawPager(g, new Rectangle(px, tagY + S(2), pagerW, S(24)), PageIndex(), pc, pal);
+        }
+
+        // 右侧：消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
+        if (ms.Count > 0) DrawMTags(g, ms, 3, infoRight, top, pal);
+        else DrawWeatherTime(g, infoRight, top, pal);
+        DrawRowsSwitch(g, sw, two, pal);
+
+        // 图标排
+        int gridTop = top + tagH + S(6);
+        int areaBottom = r.Bottom - S(15);
+        int rows = two ? 2 : 1;
+        bool hasSlider = items != null && items.Count > Cols * rows;
+        int rowBlockH = rows * S(ItemH) + (rows - 1) * S(RowGap);
+        int gridStartY = two ? gridTop : gridTop + Math.Max(0, (areaBottom - gridTop - rowBlockH) / 2);
+        int cellW = Math.Max(1, (right - left) / Cols);
+        GraphicsState gs = g.Save();
+        try
+        {
+            g.SetClip(new Rectangle(r.X, gridTop, r.Width, Math.Max(1, areaBottom - gridTop)));
+            if (items == null || items.Count == 0)
+            {
+                using (Font f = F(11.5f, FontStyle.Regular))
+                {
+                    string es = En ? "No files in this tag" : "此标签暂无文件";
+                    float ew = MW(g, es, f);
+                    Txt(g, es, f, pal.Sub, left + (right - left - ew) / 2f, gridTop + S(48));
+                }
+            }
+            for (int c = 0; c < Cols; c++)
+            {
+                int col = scrollCols + c;
+                for (int ri = 0; ri < rows; ri++)
+                {
+                    int idx = col * rows + ri;
+                    if (items == null || idx < 0 || idx >= items.Count) continue;
+                    IslandGrids.Item it = items[idx];
+                    int cx = left + c * cellW + (cellW - S(IconSz)) / 2;
+                    int iy = gridStartY + ri * S(ItemH + RowGap);
+                    Rectangle ir = new Rectangle(cx, iy, S(IconSz), S(IconSz));
+                    Rectangle cr = new Rectangle(left + c * cellW, iy, cellW, S(ItemH));
+                    bool hov = cr.Contains(mp);
+                    if (hov)
+                        using (GraphicsPath hp = HubForm.RoundedPath(ir, S(11)))
+                        using (SolidBrush hb = new SolidBrush(pal.TileH)) g.FillPath(hb, hp);
+                    try
+                    {
+                        Bitmap bmp = Icons.Get(it.Path, it.IsDir);
+                        if (bmp != null) g.DrawImage(bmp, ir);
+                    }
+                    catch { }
+                    bool alwaysLabel = itemsKey == IslandGrids.DeskKey || !IslandGrids.IsProgramItem(it.Path, it.IsDir);
+                    if (alwaysLabel || hov)
+                    {
+                        using (Font fl = F(11f, FontStyle.Regular))
+                        {
+                            string lb = ClipToWidth(g, it.Label, fl, S(58));
+                            float lw = MW(g, lb, fl);
+                            Txt(g, lb, fl, Color.FromArgb(hov ? 255 : 232, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
+                        }
+                    }
+                    HitItem h = new HitItem();
+                    h.R = cr; h.Kind = "item"; h.ItemKey = itemsKey; h.ItemPath = it.Path; h.ItemIsDir = it.IsDir;
+                    string op = it.Path;
+                    h.Act = delegate { IslandGrids.Open(op); };
+                    hits.Add(h);
+                }
+            }
+        }
+        finally { g.Restore(gs); }
+
+        // 溢出滑条：固定 210 高度内底部 3px 细条
+        if (hasSlider)
+        {
+            int sy = r.Bottom - S(11);
+            int tx = left, tw2 = right - left;
+            using (GraphicsPath tp = HubForm.RoundedPath(new Rectangle(tx, sy, tw2, S(3)), S(2)))
+            using (SolidBrush tb = new SolidBrush(pal.TileH)) g.FillPath(tb, tp);
+            int totalCols = ColCount();
+            float thumbW = Math.Max(Sf(24), tw2 * (float)Cols / totalCols);
+            int msMax = MaxScroll();
+            float ratio = msMax > 0 ? Math.Min(1f, (float)scrollCols / msMax) : 0f;
+            float x0 = (tw2 - thumbW) * ratio;
+            Rectangle thumb = new Rectangle((int)(tx + x0), sy - S(1), (int)thumbW, S(5));
+            using (GraphicsPath thp = HubForm.RoundedPath(thumb, S(3)))
+            using (SolidBrush thb = new SolidBrush(pal.Accent)) g.FillPath(thb, thp);
+            sliderTx = tx; sliderTw = tw2;
+            AddHit(new Rectangle(tx - S(4), sy - S(6), tw2 + S(8), S(14)), "slider", null);
+        }
+
+        // 悬停标签：名称 · 数量
+        if (!string.IsNullOrEmpty(hoverTagKey) && (DateTime.Now - hoverTagAt).TotalMilliseconds >= 300 && tagSlots.ContainsKey(hoverTagKey))
+        {
+            IslandGrids.Tag ht = null;
+            foreach (IslandGrids.Tag t in tags) if (t.Key == hoverTagKey) { ht = t; break; }
+            if (ht != null) DrawTagTip(g, ht, tagSlots[hoverTagKey], pal);
+        }
+    }
+
+    // ---- 展开态左侧模块竖栏（独立强调色竖条 + 中性图标槽；8 项两页：滚轮翻页）----
     static Color MixColor(Color a, Color b, float t)
     {
         if (t < 0f) t = 0f; else if (t > 1f) t = 1f;
@@ -2227,13 +2837,18 @@ class IslandForm : HubForm
     {
         try
         {
-            if (key == "music") { if (TrayApp.Current != null) TrayApp.Current.OpenMusic(); }
-            else if (key == "todo") { if (TrayApp.Current != null) TrayApp.Current.OpenEvents(); }
-            else if (key == "magnet") DmForm.Open();
+            if (key == "grid" || key == "music" || key == "todo" || key == "weather")
+            {
+                string next = (key != "grid" && modulePage == key) ? "grid" : key;
+                if (next == "grid") { modulePage = "grid"; }
+                else ShowModulePage(next);
+                Invalidate();
+                return;
+            }
+            if (key == "magnet") DmForm.Open();
             else if (key == "search") { if (TrayApp.Current != null) TrayApp.Current.Search(); }
             else if (key == "chat") ChuanShu.Open();
             else if (key == "box") { if (TrayApp.Current != null) TrayApp.Current.OpenBox(); }
-            else if (key == "weather") { if (TrayApp.Current != null) TrayApp.Current.OpenWeather(); }
         }
         catch { }
     }
@@ -2242,6 +2857,7 @@ class IslandForm : HubForm
     {
         List<RailItem> top = new List<RailItem>();
         List<RailItem> bottom = new List<RailItem>();
+        top.Add(MakeRail("grid", "grid", I18n.T("islandRailGrid"), I18n.T("islandRailGridSub"), "", modulePage == "grid", false));
         if (AppData.MusicEnabled)
         {
             string sub = I18n.T("islandRailMusicSub");
@@ -2255,16 +2871,35 @@ class IslandForm : HubForm
                 sub = I18n.T("islandRailPaused");
                 if (!string.IsNullOrEmpty(Music.Track)) sub += " · " + Music.Track;
             }
-            top.Add(MakeRail("music", "music", I18n.T("islandRailMusic"), sub, "", Music.Playing, Music.Playing));
+            top.Add(MakeRail("music", "music", I18n.T("islandRailMusic"), sub, "", modulePage == "music", Music.Playing));
         }
         if (AppData.EventsEnabled)
         {
-            int n = 0;
-            try { n = Reminders.TodayOpenCount(); } catch { }
-            string badge = n > 0 ? (n > 9 ? "9+" : n.ToString()) : "";
-            string sub = n > 0 ? I18n.F("islandRailTodoFmt", n) : I18n.T("islandRailTodoNone");
-            top.Add(MakeRail("todo", "todo", I18n.T("islandRailTodo"), sub, badge, false, false));
+            int en = (AppData.RemindActivity ? 1 : 0) + (AppData.RemindWater ? 1 : 0);
+            string badge = en > 0 ? en.ToString() : "";
+            string sub = "";
+            if (ReminderEngine.ActiveKind == 1) sub = I18n.T("islandRemindActivity");
+            else if (ReminderEngine.ActiveKind == 2) sub = I18n.T("islandRemindWater");
+            else sub = I18n.F("islandPageEnabledFmt", en);
+            top.Add(MakeRail("todo", "todo", I18n.T("islandRailTodo"), sub, badge, modulePage == "todo", false));
         }
+        if (AppData.WeatherEnabled)
+        {
+            string sub = I18n.T("islandRailWeatherOffline");
+            if (HasWeather())
+            {
+                CsWeatherInfo w = CsWeather.Current;
+                if (w != null)
+                {
+                    string t = (w.Temp ?? "").Trim();
+                    string tx = (w.Text ?? "").Trim();
+                    if (t.Length > 0) sub = tx.Length > 0 ? t + " · " + tx : t;
+                    else if (tx.Length > 0) sub = tx;
+                }
+            }
+            top.Add(MakeRail("weather", "weather", I18n.T("islandRailWeather"), sub, "", modulePage == "weather", false));
+        }
+        // 第一页固定 4 项：方格 / 音乐 / 待办 / 天气；其余工具进入第二页（滚轮翻）
         if (AppData.DmEnabled)
         {
             int run = 0;
@@ -2301,10 +2936,9 @@ class IslandForm : HubForm
                     : (speed / 1024).ToString("F0") + " KB/s";
                 sub = I18n.F("islandRailMagnetFmt", run, ps, sp);
             }
-            top.Add(MakeRail("magnet", "download", I18n.T("islandRailMagnet"), sub, badge, false, false));
+            bottom.Add(MakeRail("magnet", "download", I18n.T("islandRailMagnet"), sub, badge, false, false));
         }
-        top.Add(MakeRail("search", "search", I18n.T("islandRailSearch"), I18n.T("islandRailSearchSub"), "", false, false));
-
+        bottom.Add(MakeRail("search", "search", I18n.T("islandRailSearch"), I18n.T("islandRailSearchSub"), "", false, false));
         if (AppData.CsEnabled)
         {
             int n = 0;
@@ -2315,31 +2949,14 @@ class IslandForm : HubForm
         }
         if (AppData.BoxEnabled)
             bottom.Add(MakeRail("box", "box", I18n.T("islandRailBox"), I18n.T("islandRailBoxSub"), "", false, false));
-        if (AppData.WeatherEnabled)
-        {
-            string sub = I18n.T("islandRailWeatherOffline");
-            if (HasWeather())
-            {
-                CsWeatherInfo w = CsWeather.Current;
-                if (w != null)
-                {
-                    string t = (w.Temp ?? "").Trim();
-                    string tx = (w.Text ?? "").Trim();
-                    if (t.Length > 0) sub = tx.Length > 0 ? t + " · " + tx : t;
-                    else if (tx.Length > 0) sub = tx;
-                }
-            }
-            bottom.Add(MakeRail("weather", "weather", I18n.T("islandRailWeather"), sub, "", false, false));
-        }
 
         List<RailItem> l = new List<RailItem>();
         l.AddRange(top);
-        if (top.Count > 0 && bottom.Count > 0) l.Add(null);   // 高频 4 项 ｜ 工具 3 项
+        if (top.Count > 0 && bottom.Count > 0) l.Add(null);
         l.AddRange(bottom);
         return l;
     }
 
-    // 竖栏分页：每页最多 RailViewSlots 项（组间以 null 分隔；当前正好 高频 4 项 / 工具 3 项两页）
     List<List<RailItem>> BuildRailPages()
     {
         List<List<RailItem>> pages = new List<List<RailItem>>();
@@ -2358,83 +2975,31 @@ class IslandForm : HubForm
         return pages;
     }
 
-    // 自绘线性矢量图标（24×24 设计框），复用旧版灵动岛的图标路径
     void DrawRailIcon(Graphics g, string kind, RectangleF r, Color col, float sw)
     {
-        if (kind == "weather") { DrawCloud(g, r, col, sw); return; }
-        SmoothingMode old = g.SmoothingMode;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        try
-        {
-            using (Pen p = new Pen(col, Math.Max(1.1f, sw)))
-            {
-                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
-                switch (kind)
-                {
-                    case "music":
-                        g.DrawLine(p, Pt(r, 9, 18), Pt(r, 9, 6));
-                        g.DrawLine(p, Pt(r, 19, 16), Pt(r, 19, 4));
-                        g.DrawLine(p, Pt(r, 9, 6), Pt(r, 19, 4));
-                        using (SolidBrush mb = new SolidBrush(col))
-                        {
-                            g.FillEllipse(mb, r.X + r.Width * 4.3f / 24f, r.Y + r.Height * 15.7f / 24f, r.Width * 4.6f / 24f, r.Height * 4.6f / 24f);
-                            g.FillEllipse(mb, r.X + r.Width * 14.3f / 24f, r.Y + r.Height * 13.7f / 24f, r.Width * 4.6f / 24f, r.Height * 4.6f / 24f);
-                        }
-                        break;
-                    case "todo":
-                        using (GraphicsPath tp = HubForm.RoundedPath(
-                            new Rectangle((int)Math.Round(r.X + r.Width * 4f / 24f), (int)Math.Round(r.Y + r.Height * 4f / 24f),
-                                (int)Math.Round(r.Width * 16f / 24f), (int)Math.Round(r.Height * 16f / 24f)),
-                            Math.Max(2, (int)Math.Round(r.Width * 4f / 24f))))
-                            g.DrawPath(p, tp);
-                        g.DrawLines(p, new PointF[] { Pt(r, 8.3f, 12.2f), Pt(r, 10.8f, 14.7f), Pt(r, 15.6f, 9.4f) });
-                        break;
-                    case "box":
-                        g.DrawRectangle(p, r.X + r.Width * 4f / 24f, r.Y + r.Height * 9f / 24f, r.Width * 16f / 24f, r.Height * 11f / 24f);
-                        g.DrawLines(p, new PointF[] { Pt(r, 3, 9), Pt(r, 5, 4), Pt(r, 19, 4), Pt(r, 21, 9), Pt(r, 3, 9) });
-                        g.DrawLine(p, Pt(r, 12, 4), Pt(r, 12, 9));
-                        g.DrawEllipse(p, r.X + r.Width * 6.2f / 24f, r.Y + r.Height * 9.4f / 24f, r.Width * 4.6f / 24f, r.Height * 3.6f / 24f);
-                        g.DrawEllipse(p, r.X + r.Width * 13.2f / 24f, r.Y + r.Height * 9.4f / 24f, r.Width * 4.6f / 24f, r.Height * 3.6f / 24f);
-                        break;
-                    case "chat":
-                        using (GraphicsPath sp = new GraphicsPath())
-                        {
-                            sp.AddLines(new PointF[] { Pt(r, 21, 4), Pt(r, 10.5f, 14.5f), Pt(r, 14.5f, 21), Pt(r, 10.5f, 14.5f), Pt(r, 4, 10.5f) });
-                            sp.CloseFigure();
-                            g.DrawPath(p, sp);
-                        }
-                        break;
-                    case "search":
-                        g.DrawEllipse(p, r.X + r.Width * 4.5f / 24f, r.Y + r.Height * 4.5f / 24f, r.Width * 13f / 24f, r.Height * 13f / 24f);
-                        g.DrawLine(p, Pt(r, 16, 16), Pt(r, 20.5f, 20.5f));
-                        break;
-                    case "download":
-                        g.DrawEllipse(p, r.X + r.Width * 3.5f / 24f, r.Y + r.Height * 3.5f / 24f, r.Width * 17f / 24f, r.Height * 17f / 24f);
-                        g.DrawLine(p, Pt(r, 12, 7.5f), Pt(r, 12, 15.5f));
-                        g.DrawLines(p, new PointF[] { Pt(r, 8.8f, 12.6f), Pt(r, 12, 15.8f), Pt(r, 15.2f, 12.6f) });
-                        break;
-                }
-            }
-        }
-        finally { g.SmoothingMode = old; }
+        IslandIcons.DrawGlyph(g, kind, r, col, sw);
     }
 
+    // 侧栏白色状态角标（数字 / 百分比）
     void DrawRailBadge(Graphics g, Rectangle tile, string text, IslandPalette.Spec pal, Color ringCol)
     {
         using (Font fb = F(7.5f, FontStyle.Bold))
         {
             float tw = MW(g, text, fb);
-            int h = S(12);
+            int h = S(13);
             int bw = Math.Max(h, (int)Math.Ceiling(tw) + S(5));
-            Rectangle br = new Rectangle(tile.Right + S(5) - bw, tile.Y - S(4), bw, h);
-            int ring = Math.Max(1, S(1));
+            Rectangle br = new Rectangle(tile.Right - S(2) - bw, tile.Y - S(4), bw, h);
+            int ring = Math.Max(1, S(2));
             int rad = h / 2;
             using (GraphicsPath sp = HubForm.RoundedPath(Rectangle.Inflate(br, ring, ring), rad + ring))
             using (SolidBrush sb = new SolidBrush(ringCol)) g.FillPath(sb, sp);
+            bool light = IsLightColor(pal.Bg1);
+            Color bg = light ? Color.FromArgb(31, 43, 63) : Color.FromArgb(242, 246, 252);
+            Color fg = light ? Color.White : Color.FromArgb(23, 32, 51);
             using (GraphicsPath bp = HubForm.RoundedPath(br, rad))
-            using (SolidBrush bb = new SolidBrush(pal.Accent)) g.FillPath(bb, bp);
+            using (SolidBrush bb = new SolidBrush(bg)) g.FillPath(bb, bp);
             using (StringFormat sf = new StringFormat())
-            using (SolidBrush tb = new SolidBrush(pal.OnAccent))
+            using (SolidBrush tb = new SolidBrush(fg))
             {
                 sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
@@ -2446,22 +3011,19 @@ class IslandForm : HubForm
     // 音乐播放中：图标右上角小均衡器胶囊
     void DrawRailEq(Graphics g, Rectangle tile, IslandPalette.Spec pal)
     {
-        int w = S(14), h = S(10);
-        Rectangle r = new Rectangle(tile.Right + S(5) - w, tile.Y - S(4), w, h);
-        bool light = IsLightColor(pal.Bg1);
-        Color bd = light ? MixColor(pal.Accent, pal.Bg1, 0.35f) : MixColor(pal.Bg2, pal.Text, 0.22f);
-        Color bg = light ? pal.Bg1 : MixColor(pal.Bg2, Color.Black, 0.22f);
-        using (GraphicsPath op = HubForm.RoundedPath(r, h / 2))
-        using (SolidBrush ob = new SolidBrush(bd)) g.FillPath(ob, op);
-        int inset = Math.Max(1, S(1));
-        Rectangle ir = Rectangle.Inflate(r, -inset, -inset);
-        using (GraphicsPath ip = HubForm.RoundedPath(ir, Math.Max(1, ir.Height / 2)))
+        int w = S(15), h = S(11);
+        Rectangle r = new Rectangle(tile.Right - S(2) - w, tile.Y - S(4), w, h);
+        Color bg = pal.Accent;
+        Color bar = Color.White;
+        using (GraphicsPath op = HubForm.RoundedPath(Rectangle.Inflate(r, Math.Max(1, S(2)), Math.Max(1, S(2))), h / 2 + S(2)))
+        using (SolidBrush ob = new SolidBrush(pal.Bg2)) g.FillPath(ob, op);
+        using (GraphicsPath ip = HubForm.RoundedPath(r, h / 2))
         using (SolidBrush ib = new SolidBrush(bg)) g.FillPath(ib, ip);
         float barW = Math.Max(1.2f, Sf(1.5f));
         int cx = r.X + r.Width / 2;
         int baseY = r.Y + r.Height / 2;
         int[] hs = { S(4), S(6), S(3) };
-        using (SolidBrush bb = new SolidBrush(pal.Accent))
+        using (SolidBrush bb = new SolidBrush(bar))
         {
             for (int i = 0; i < 3; i++)
             {
@@ -2482,79 +3044,96 @@ class IslandForm : HubForm
         if (railPage < 0 || railPage >= pages.Count) railPage = 0;
         if (pages.Count == 0) return;
         List<RailItem> pageItems = pages[railPage];
-        int railW = S(RailW), slotH = S(RailSlotH), padY = S(RailCapPadY);
-        int capW = S(RailCapW), capH = padY * 2 + RailViewSlots * slotH;
-        int capX = r.X + (railW - capW) / 2, capY = r.Y + (r.Height - capH) / 2;
-        Rectangle capR = new Rectangle(capX, capY, capW, capH);
-        int rad = Math.Max(1, capW / 2);
         bool light = IsLightColor(pal.Bg1);
-        Color railTop = MixColor(pal.Bg1, pal.Bg2, 0.42f);
-        Color railBot = MixColor(pal.Bg1, pal.Bg2, 0.88f);
-        Color railMid = MixColor(railTop, railBot, 0.5f);
-        Color tileHov = MixColor(railMid, pal.Text, 0.16f);
-        Color tileHovBd = MixColor(railMid, pal.Text, 0.24f);
-        Color glyph = MixColor(pal.Sub, pal.Text, 0.38f);
-        Color ringCol = railMid;
 
-        // 紧凑玻璃胶囊：左 3px 强调色 + 渐变底，仅 4 槽高；更多模块靠滚轮隐式翻页
-        using (GraphicsPath cp = HubForm.RoundedPath(capR, rad))
+        int slotH = S(RailSlotH), padY = S(RailCapPadY);
+        int capW = S(RailCapW), capH = padY * 2 + RailViewSlots * slotH;
+        int dockX = r.X + S(RailDockX), dockY = r.Y + (r.Height - capH) / 2;
+        Rectangle capR = new Rectangle(dockX, dockY, capW, capH);
+        int capRad = Math.Max(1, capW / 2);
+
+        // 独立强调色竖条：不承载图标、不跟图标槽同底
+        int barW = S(RailBarW), barH = S(112);
+        Rectangle barR = new Rectangle(r.X + S(RailBarX), r.Y + (r.Height - barH) / 2, barW, barH);
+        int barRad = Math.Max(2, barW / 2);
+        // 柔和阴影
+        using (GraphicsPath sp = HubForm.RoundedPath(new Rectangle(barR.X, barR.Y + S(4), barR.Width, barR.Height), barRad))
+        using (SolidBrush sh = new SolidBrush(Color.FromArgb(light ? 30 : 46, 0, 0, 0))) g.FillPath(sh, sp);
+        using (GraphicsPath bp = HubForm.RoundedPath(barR, barRad))
         {
-            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, capR.Width, capR.Height + 1), railTop, railBot, 90f))
+            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(barR.X, barR.Y, barR.Width, barR.Height + 1),
+                MixColor(pal.Accent, Color.White, 0.38f), MixColor(pal.Accent, Color.Black, 0.08f), 90f))
+                g.FillPath(bg, bp);
+            // 顶部高光
+            GraphicsState hs = g.Save();
+            try
+            {
+                g.SetClip(bp, CombineMode.Intersect);
+                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(barR.X, barR.Y, barR.Width, S(18) + 1), Color.FromArgb(120, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                    g.FillRectangle(hb, barR.X, barR.Y, barR.Width, S(18));
+            }
+            finally { g.Restore(hs); }
+        }
+
+        // 中性图标槽：独立胶囊底，不带强调色条
+        Color dockTop = light ? Color.White : MixColor(pal.Bg1, Color.White, 0.055f);
+        Color dockBot = light ? MixColor(pal.Bg2, Color.White, 0.58f) : MixColor(pal.Bg1, pal.Bg2, 0.62f);
+        Color dockBd = light ? MixColor(pal.Bg2, pal.Text, 0.08f) : Color.FromArgb(24, 255, 255, 255);
+        Color dockMid = MixColor(dockTop, dockBot, 0.5f);
+        using (GraphicsPath cp = HubForm.RoundedPath(capR, capRad))
+        {
+            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, capR.Width, capR.Height + 1), dockTop, dockBot, 90f))
                 g.FillPath(bg, cp);
+            using (Pen pen = new Pen(dockBd, Math.Max(1f, Sf(1f)))) g.DrawPath(pen, cp);
             GraphicsState st = g.Save();
             try
             {
                 g.SetClip(cp, CombineMode.Intersect);
-                int bandW = Math.Max(1, S(3));
-                using (LinearGradientBrush ab = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, bandW, capR.Height + 1), MixColor(pal.Accent, Color.White, 0.18f), pal.Accent, 90f))
-                    g.FillRectangle(ab, capR.X, capR.Y, bandW, capR.Height);
-                int hh = Math.Max(2, S(16));
-                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, capR.Width, hh + 1), Color.FromArgb(light ? 36 : 20, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                    g.FillRectangle(hb, capR.X, capR.Y, capR.Width, hh);
+                using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(capR.X, capR.Y, capR.Width, S(20) + 1), Color.FromArgb(light ? 150 : 18, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                    g.FillRectangle(hb, capR.X, capR.Y, capR.Width, S(20));
             }
             finally { g.Restore(st); }
-            using (Pen bp = new Pen(MixColor(railBot, pal.Text, 0.14f), Math.Max(1f, Sf(1f)))) g.DrawPath(bp, cp);
         }
 
-        int cx = capX + capW / 2 + S(1);
-        int tileSz = S(RailTileSz), tileRad = S(7);
+        int cx = capR.X + capR.Width / 2;
+        int tileSz = S(RailTileSz), tileRad = S(9);
         int contentH = pageItems.Count * slotH;
-        int y = capY + padY + Math.Max(0, (RailViewSlots * slotH - contentH) / 2);
+        int y = dockY + padY + Math.Max(0, (RailViewSlots * slotH - contentH) / 2);
         float glyphSz = Sf(RailGlyphSz);
-        float sw = Math.Max(1.15f, Sf(1.35f));
+        float sw = Math.Max(1.2f, Sf(1.55f));
+        Color idleGlyph = light ? MixColor(pal.Sub, pal.Text, 0.25f) : Color.FromArgb(174, 189, 210);
+        Color selectBgTop = light ? Color.White : Color.FromArgb(54, 255, 255, 255);
+        Color selectBgBot = light ? MixColor(pal.Bg2, Color.White, 0.42f) : Color.FromArgb(26, 255, 255, 255);
+        Color selectBd = light ? MixColor(pal.Bg2, pal.Text, 0.08f) : Color.FromArgb(36, 255, 255, 255);
 
         foreach (RailItem it in pageItems)
         {
-            it.Slot = new Rectangle(capX, y, capW, slotH);
+            it.Slot = new Rectangle(capR.X, y, capR.Width, slotH);
             railSlots[it.Key] = it.Slot;
             int ty = y + (slotH - tileSz) / 2;
             it.Tile = new Rectangle(cx - tileSz / 2, ty, tileSz, tileSz);
             bool hov = it.Slot.Contains(mp);
             if (hov) hover = it;
 
-            Color fg = it.Active ? pal.OnAccent : (hov ? pal.Text : glyph);
+            Color fg = it.Active ? (light ? pal.Accent : Color.White) : (hov ? pal.Text : idleGlyph);
             if (it.Active)
             {
                 using (GraphicsPath tp = HubForm.RoundedPath(it.Tile, tileRad))
                 {
-                    using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(it.Tile.X, it.Tile.Y, it.Tile.Width, it.Tile.Height + 1), MixColor(pal.Accent, Color.White, 0.16f), pal.Accent, 90f))
+                    using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(it.Tile.X, it.Tile.Y, it.Tile.Width, it.Tile.Height + 1), selectBgTop, selectBgBot, 90f))
                         g.FillPath(lb, tp);
-                    Color border = MixColor(pal.Accent, Color.White, 0.28f);
-                    using (Pen bp = new Pen(border, Math.Max(1f, Sf(1f)))) g.DrawPath(bp, tp);
+                    using (Pen bp = new Pen(selectBd, Math.Max(1f, Sf(1f)))) g.DrawPath(bp, tp);
                 }
             }
             else if (hov)
             {
                 using (GraphicsPath tp = HubForm.RoundedPath(it.Tile, tileRad))
-                {
-                    using (SolidBrush sb = new SolidBrush(tileHov)) g.FillPath(sb, tp);
-                    using (Pen bp = new Pen(tileHovBd, Math.Max(1f, Sf(1f)))) g.DrawPath(bp, tp);
-                }
+                using (SolidBrush sb = new SolidBrush(light ? Color.FromArgb(20, pal.Text) : Color.FromArgb(18, 255, 255, 255))) g.FillPath(sb, tp);
             }
             RectangleF gr = new RectangleF(it.Tile.X + (it.Tile.Width - glyphSz) / 2f, it.Tile.Y + (it.Tile.Height - glyphSz) / 2f, glyphSz, glyphSz);
             DrawRailIcon(g, it.Icon, gr, fg, sw);
             if (it.Eq) DrawRailEq(g, it.Tile, pal);
-            else if (!string.IsNullOrEmpty(it.Badge)) DrawRailBadge(g, it.Tile, it.Badge, pal, ringCol);
+            else if (!string.IsNullOrEmpty(it.Badge)) DrawRailBadge(g, it.Tile, it.Badge, pal, dockMid);
 
             string key = it.Key;
             AddHit(it.Slot, "rail", delegate { OpenModule(key); });
@@ -2588,7 +3167,7 @@ class IslandForm : HubForm
             if (w > maxW) w = maxW;
             if (w < S(40)) return;
             int y = it.Slot.Y + (it.Slot.Height - h) / 2;
-            int minY = r.Y + S(48); // 避开顶部标签行，提示浮在标签下方
+            int minY = r.Y + S(48);
             if (y < minY) y = minY;
             if (y + h > r.Bottom - S(6)) y = r.Bottom - S(6) - h;
             Rectangle box = new Rectangle(x, y, w, h);
@@ -2608,6 +3187,837 @@ class IslandForm : HubForm
             {
                 float sx = tx + nameW + gap2;
                 Txt(g, subShow, fs, MixColor(pal.Sub, pal.Text, 0.45f), sx, box.Y + (box.Height - fs.GetHeight()) / 2f + S(0.8f));
+            }
+        }
+    }
+
+    // ---- 岛内页通用页头 ----
+    void DrawPageHeader(Graphics g, int left, int right, int top, string title, string sub, string pillText, bool accentPill, IslandPalette.Spec pal)
+    {
+        int cy = top + S(11);
+        using (Font ft = F(13f, FontStyle.Bold))
+        {
+            float tw = MW(g, title, ft);
+            Txt(g, title, ft, pal.Text, left + S(2), cy - ft.GetHeight() / 2f + S(0.5f));
+            if (!string.IsNullOrEmpty(sub))
+            {
+                using (Font fs = F(10.5f, FontStyle.Regular))
+                    Txt(g, sub, fs, pal.Sub, left + S(2) + tw + S(8), cy - fs.GetHeight() / 2f + S(1f));
+            }
+        }
+        if (!string.IsNullOrEmpty(pillText))
+        {
+            using (Font fp = F(10f, FontStyle.Regular))
+            {
+                float pw = MW(g, pillText, fp);
+                int w = (int)Math.Ceiling(pw) + S(18), h = S(21);
+                Rectangle pr = new Rectangle(right - w, cy - h / 2, w, h);
+                bool light = IsLightColor(pal.Bg1);
+                Color bg = accentPill
+                    ? (light ? MixColor(pal.Bg1, pal.Accent, 0.16f) : Color.FromArgb(36, pal.Accent))
+                    : (light ? Color.FromArgb(16, pal.Text) : Color.FromArgb(15, 255, 255, 255));
+                Color bd = accentPill ? MixColor(pal.Accent, Color.White, 0.18f) : (light ? Color.FromArgb(24, pal.Text) : Color.FromArgb(22, 255, 255, 255));
+                using (GraphicsPath gp = HubForm.RoundedPath(pr, h / 2))
+                {
+                    using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+                    using (Pen pen = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(pen, gp);
+                }
+                Color tc = accentPill ? (light ? MixColor(pal.Accent, pal.Text, 0.3f) : MixColor(pal.Accent, Color.White, 0.55f)) : pal.Sub;
+                Txt(g, pillText, fp, tc, pr.X + (pr.Width - pw) / 2f, pr.Y + (pr.Height - fp.GetHeight()) / 2f + S(0.5f));
+            }
+        }
+    }
+
+    // ---- 岛内页：音乐 ----
+    void DrawAlbumArt(Graphics g, Rectangle r, bool hasTrack)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            using (GraphicsPath gp = HubForm.RoundedPath(r, S(18)))
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width, r.Height), hasTrack ? Color.FromArgb(255, 197, 111) : Color.FromArgb(120, 132, 156), hasTrack ? Color.FromArgb(98, 70, 196) : Color.FromArgb(60, 68, 88), 55f))
+                    g.FillPath(bg, gp);
+                GraphicsState st = g.Save();
+                try
+                {
+                    g.SetClip(gp, CombineMode.Intersect);
+                    if (hasTrack)
+                    {
+                        using (SolidBrush sun = new SolidBrush(Color.FromArgb(235, 255, 242, 191)))
+                            g.FillEllipse(sun, r.X + r.Width * 0.58f, r.Y + r.Height * 0.12f, r.Width * 0.23f, r.Height * 0.23f);
+                        using (LinearGradientBrush hill = new LinearGradientBrush(new RectangleF(r.X, r.Y + r.Height * 0.55f, r.Width, r.Height * 0.6f), Color.FromArgb(76, 55, 127), Color.FromArgb(33, 26, 59), 90f))
+                        using (GraphicsPath hp = new GraphicsPath())
+                        {
+                            hp.AddBezier(r.X, r.Y + r.Height * 0.70f, r.X + r.Width * 0.25f, r.Y + r.Height * 0.56f, r.X + r.Width * 0.5f, r.Y + r.Height * 0.58f, r.X + r.Width * 0.72f, r.Y + r.Height * 0.66f);
+                            hp.AddBezier(r.X + r.Width * 0.72f, r.Y + r.Height * 0.66f, r.X + r.Width * 0.88f, r.Y + r.Height * 0.72f, r.X + r.Width * 0.95f, r.Y + r.Height * 0.68f, r.X + r.Width, r.Y + r.Height * 0.63f);
+                            hp.AddLine(r.X + r.Width, r.Y + r.Height, r.X, r.Y + r.Height);
+                            hp.CloseFigure();
+                            g.FillPath(hill, hp);
+                        }
+                        // 半透明唱片圈 + 音符
+                        using (SolidBrush disc = new SolidBrush(Color.FromArgb(58, 28, 23, 48)))
+                            g.FillEllipse(disc, r.X + r.Width * 0.30f, r.Y + r.Height * 0.29f, r.Width * 0.42f, r.Height * 0.42f);
+                        using (SolidBrush hole = new SolidBrush(Color.FromArgb(200, 255, 255, 255)))
+                            g.FillEllipse(hole, r.X + r.Width * 0.44f, r.Y + r.Height * 0.44f, r.Width * 0.14f, r.Height * 0.14f);
+                    }
+                    using (Pen ripple = new Pen(Color.FromArgb(110, 255, 255, 255), Math.Max(1.4f, Sf(1.8f))))
+                    {
+                        ripple.StartCap = LineCap.Round; ripple.EndCap = LineCap.Round;
+                        g.DrawBezier(ripple, r.X + r.Width * 0.16f, r.Y + r.Height * 0.46f, r.X + r.Width * 0.26f, r.Y + r.Height * 0.41f, r.X + r.Width * 0.34f, r.Y + r.Height * 0.42f, r.X + r.Width * 0.40f, r.Y + r.Height * 0.48f);
+                        using (Pen ripple2 = new Pen(Color.FromArgb(70, 255, 255, 255), Math.Max(1.1f, Sf(1.5f))))
+                            g.DrawBezier(ripple2, r.X + r.Width * 0.24f, r.Y + r.Height * 0.56f, r.X + r.Width * 0.31f, r.Y + r.Height * 0.53f, r.X + r.Width * 0.37f, r.Y + r.Height * 0.54f, r.X + r.Width * 0.42f, r.Y + r.Height * 0.57f);
+                    }
+                }
+                finally { g.Restore(st); }
+                using (Pen rim = new Pen(Color.FromArgb(36, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(rim, gp);
+            }
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    static string FmtSec(int sec)
+    {
+        if (sec < 0) sec = 0;
+        return (sec / 60).ToString("00") + ":" + (sec % 60).ToString("00");
+    }
+
+    void DrawTransportIcon(Graphics g, string kind, RectangleF r, Color col)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
+            using (SolidBrush b = new SolidBrush(col))
+            {
+                if (kind == "prev")
+                {
+                    g.FillRectangle(b, r.X + r.Width * 0.22f, r.Y + r.Height * 0.24f, r.Width * 0.10f, r.Height * 0.52f);
+                    g.FillPolygon(b, new PointF[] { new PointF(r.X + r.Width * 0.80f, cy), new PointF(r.X + r.Width * 0.34f, r.Y + r.Height * 0.24f), new PointF(r.X + r.Width * 0.34f, r.Y + r.Height * 0.76f) });
+                }
+                else if (kind == "next")
+                {
+                    g.FillRectangle(b, r.X + r.Width * 0.68f, r.Y + r.Height * 0.24f, r.Width * 0.10f, r.Height * 0.52f);
+                    g.FillPolygon(b, new PointF[] { new PointF(r.X + r.Width * 0.20f, cy), new PointF(r.X + r.Width * 0.66f, r.Y + r.Height * 0.24f), new PointF(r.X + r.Width * 0.66f, r.Y + r.Height * 0.76f) });
+                }
+                else if (kind == "pause")
+                {
+                    g.FillRectangle(b, r.X + r.Width * 0.26f, r.Y + r.Height * 0.22f, r.Width * 0.16f, r.Height * 0.56f);
+                    g.FillRectangle(b, r.X + r.Width * 0.58f, r.Y + r.Height * 0.22f, r.Width * 0.16f, r.Height * 0.56f);
+                }
+                else
+                {
+                    g.FillPolygon(b, new PointF[] { new PointF(r.X + r.Width * 0.30f, r.Y + r.Height * 0.20f), new PointF(r.X + r.Width * 0.30f, r.Y + r.Height * 0.80f), new PointF(r.X + r.Width * 0.80f, cy) });
+                }
+            }
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    void DrawRoundButton(Graphics g, Rectangle r, bool primary, bool big, Action act, string kind, string iconKind, string label, IslandPalette.Spec pal)
+    {
+        bool light = IsLightColor(pal.Bg1);
+        using (GraphicsPath gp = HubForm.RoundedPath(r, r.Height / 2))
+        {
+            if (primary)
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width, r.Height + 1), MixColor(pal.Accent, Color.White, 0.18f), pal.Accent, 90f))
+                    g.FillPath(bg, gp);
+                using (Pen bp = new Pen(MixColor(pal.Accent, Color.White, 0.42f), Math.Max(1f, Sf(1f)))) g.DrawPath(bp, gp);
+            }
+            else
+            {
+                using (SolidBrush b = new SolidBrush(light ? Color.FromArgb(22, pal.Text) : Color.FromArgb(18, 255, 255, 255))) g.FillPath(b, gp);
+                using (Pen bp = new Pen(light ? Color.FromArgb(30, pal.Text) : Color.FromArgb(22, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(bp, gp);
+            }
+        }
+        Color fg = primary ? pal.OnAccent : pal.Text;
+        if (!string.IsNullOrEmpty(label))
+        {
+            using (Font f = F(10f, FontStyle.Bold))
+            {
+                float tw = MW(g, label, f);
+                Txt(g, label, f, fg, r.X + (r.Width - tw) / 2f, r.Y + (r.Height - f.GetHeight()) / 2f + S(0.5f));
+            }
+        }
+        else
+        {
+            float isz = big ? S(15) : S(11);
+            DrawTransportIcon(g, iconKind, new RectangleF(r.X + (r.Width - isz) / 2f, r.Y + (r.Height - isz) / 2f, isz, isz), fg);
+        }
+        AddHit(r, kind, act);
+    }
+
+    void PaintMusicPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
+    {
+        int cw = right - left;
+        bool playing = Music.Playing;
+        bool hasTrack = Music.HasTrack;
+        string title = I18n.T("islandPageNoTrack");
+        string artist = I18n.T("islandPageNoTrackSub");
+        string ptitle = Music.Track ?? "";
+        if (hasTrack && ptitle.Length == 0 && Music.Index >= 0 && Music.Index < Music.PlaylistNames.Length)
+            ptitle = Path.GetFileNameWithoutExtension(Music.PlaylistNames[Music.Index]);
+        if (hasTrack && ptitle.Length > 0)
+        {
+            title = ptitle;
+            string ar = Music.Artist ?? "";
+            if (ar.Length > 0) artist = ar;
+            else
+            {
+                // 文件名 "歌名 - 歌手" 时分离歌手
+                string raw = Music.Index >= 0 && Music.Index < Music.PlaylistNames.Length ? Path.GetFileNameWithoutExtension(Music.PlaylistNames[Music.Index]) : "";
+                int dash = raw.LastIndexOf(" - ");
+                artist = dash > 0 ? raw.Substring(dash + 3).Trim() : I18n.T("islandPageLocalNote");
+            }
+        }
+        string pill = playing ? I18n.T("islandPagePlaying") : (hasTrack ? I18n.T("islandPagePaused") : I18n.T("islandPageStopped"));
+        DrawPageHeader(g, left, right, top, I18n.T("islandRailMusic"), I18n.T("islandPageMusicSub"), pill, playing, pal);
+
+        int bodyY = top + S(36);
+        int alb = Math.Min(S(108), Math.Min(r.Bottom - S(14) - bodyY, S(120)));
+        if (alb < S(60)) alb = S(60);
+        Rectangle albumR = new Rectangle(left, bodyY, alb, alb);
+        DrawAlbumArt(g, albumR, hasTrack);
+
+        int qw = Math.Min(S(156), Math.Max(S(110), cw / 4));
+        int qx = right - qw;
+        Rectangle queueR = new Rectangle(qx, bodyY, qw, alb);
+        bool light = IsLightColor(pal.Bg1);
+        Color qbg = light ? Color.FromArgb(120, Color.White) : Color.FromArgb(13, 255, 255, 255);
+        Color qbd = light ? Color.FromArgb(24, pal.Text) : Color.FromArgb(18, 255, 255, 255);
+        using (GraphicsPath qp = HubForm.RoundedPath(queueR, S(13)))
+        {
+            using (SolidBrush qb = new SolidBrush(qbg)) g.FillPath(qb, qp);
+            using (Pen qpen = new Pen(qbd, Math.Max(1f, Sf(1f)))) g.DrawPath(qpen, qp);
+        }
+        int qhX = qx + S(10), qhY = bodyY + S(7);
+        using (Font fqh = F(10f, FontStyle.Bold))
+        using (Font fqc = F(9f, FontStyle.Regular))
+        {
+            Txt(g, I18n.T("islandPageQueue"), fqh, pal.Text, qhX, qhY);
+            string cnt = I18n.F("islandPageSongsFmt", Music.PlaylistNames.Length);
+            float cw2 = MW(g, cnt, fqc);
+            Txt(g, cnt, fqc, pal.Sub, qx + qw - S(10) - cw2, qhY + S(1));
+        }
+        int listY = bodyY + S(24);
+        int count = Music.PlaylistNames.Length;
+        if (count == 0)
+        {
+            using (Font fe = F(9.5f, FontStyle.Regular))
+            {
+                string es = I18n.T("islandPageEmptyQueue");
+                float ew = MW(g, es, fe);
+                float maxw = qw - S(20);
+                if (ew > maxw) es = ClipToWidth(g, es, fe, maxw);
+                ew = MW(g, es, fe);
+                Txt(g, es, fe, pal.Sub, qx + (qw - ew) / 2f, bodyY + alb / 2f - fe.GetHeight() / 2f);
+            }
+        }
+        else
+        {
+            int curIdx = Music.Index;
+            int showN = Math.Min(3, Math.Max(1, (queueR.Bottom - listY - S(2)) / S(26)));
+            int start = Math.Max(0, Math.Min(curIdx - showN / 2, count - showN));
+            if (start < 0) start = 0;
+            Color[] qcols = { Color.FromArgb(255, 170, 70), Color.FromArgb(120, 120, 240), Color.FromArgb(64, 185, 210) };
+            for (int i = 0; i < showN && start + i < count; i++)
+            {
+                int idx = start + i;
+                int ry = listY + i * S(26);
+                Rectangle rowR = new Rectangle(qx + S(5), ry, qw - S(10), S(25));
+                bool on = idx == Music.Index;
+                if (on)
+                {
+                    using (GraphicsPath rp = HubForm.RoundedPath(rowR, S(7)))
+                    using (SolidBrush rb = new SolidBrush(light ? MixColor(pal.Bg1, pal.Accent, 0.14f) : Color.FromArgb(34, pal.Accent))) g.FillPath(rb, rp);
+                }
+                Rectangle covR = new Rectangle(rowR.X + S(3), rowR.Y + S(2), S(21), S(21));
+                using (GraphicsPath cp = HubForm.RoundedPath(covR, S(6)))
+                using (LinearGradientBrush cb = new LinearGradientBrush(new Rectangle(covR.X, covR.Y, covR.Width, covR.Height + 1), MixColor(qcols[idx % qcols.Length], Color.White, 0.2f), qcols[idx % qcols.Length], 90f))
+                    g.FillPath(cb, cp);
+                using (Font fn = F(9f, FontStyle.Bold))
+                using (StringFormat sf = new StringFormat())
+                using (SolidBrush wb = new SolidBrush(Color.White))
+                {
+                    sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString("♪", fn, wb, new RectangleF(covR.X, covR.Y - S(0.5f), covR.Width, covR.Height), sf);
+                }
+                string full = Music.PlaylistNames[idx] ?? "";
+                string nm = Path.GetFileNameWithoutExtension(full);
+                string ar2 = I18n.T("islandPageLocalNote");
+                int dash = nm.LastIndexOf(" - ");
+                if (dash > 0) { ar2 = nm.Substring(dash + 3).Trim(); nm = nm.Substring(0, dash).Trim(); }
+                int tx = covR.Right + S(6);
+                int tw2 = rowR.Right - S(5) - tx;
+                using (Font fb = F(9.5f, FontStyle.Bold))
+                using (Font fa = F(8f, FontStyle.Regular))
+                {
+                    string nmShow = ClipToWidth(g, nm, fb, Math.Max(S(20), tw2));
+                    Txt(g, nmShow, fb, on ? MixColor(pal.Accent, pal.Text, light ? 0.36f : 0.3f) : pal.Text, tx, rowR.Y + S(3));
+                    string arShow = ClipToWidth(g, ar2, fa, Math.Max(S(20), tw2));
+                    Txt(g, arShow, fa, pal.Sub, tx, rowR.Y + S(13));
+                }
+                if (on)
+                {
+                    using (SolidBrush db = new SolidBrush(pal.Accent)) g.FillEllipse(db, rowR.Right - S(9), rowR.Y + S(10), S(4), S(4));
+                }
+                int playIdx = idx;
+                AddHit(rowR, "music_track", delegate { Music.PlayIndex(playIdx); });
+            }
+        }
+
+        // 中间曲目信息与控件
+        int tx0 = albumR.Right + S(17);
+        int tw0 = Math.Max(S(120), qx - S(17) - tx0);
+        int ty0 = bodyY + S(2);
+        using (Font ft = F(17f, FontStyle.Bold))
+            Txt(g, ClipToWidth(g, title, ft, tw0 - S(24)), ft, pal.Text, tx0, ty0);
+        using (Font fa = F(10.5f, FontStyle.Regular))
+            Txt(g, ClipToWidth(g, artist, fa, tw0 - S(24)), fa, pal.Sub, tx0, ty0 + S(23));
+        using (Font fh = F(15f, FontStyle.Regular))
+            Txt(g, "♡", fh, MixColor(pal.Accent, Color.White, 0.1f), tx0 + tw0 - S(16), ty0 + S(1));
+
+        // 进度条
+        int py = bodyY + S(51);
+        Rectangle barR = new Rectangle(tx0, py, tw0, S(4));
+        using (GraphicsPath bp = HubForm.RoundedPath(barR, S(2)))
+        using (SolidBrush bb = new SolidBrush(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(36, 255, 255, 255))) g.FillPath(bb, bp);
+        float ratio = Music.LenSec > 0 ? Math.Max(0f, Math.Min(1f, (float)Music.PosSec / Music.LenSec)) : 0f;
+        int fillW = (int)Math.Round(tw0 * ratio);
+        if (fillW > 0)
+        {
+            using (GraphicsPath fp = HubForm.RoundedPath(new Rectangle(tx0, py, Math.Max(S(4), fillW), S(4)), S(2)))
+            using (LinearGradientBrush fb = new LinearGradientBrush(new Rectangle(tx0, py, Math.Max(1, fillW), S(4) + 1), MixColor(pal.Accent, Color.White, 0.3f), pal.Accent, 0f))
+                g.FillPath(fb, fp);
+        }
+        float thumbX = tx0 + tw0 * ratio;
+        float td = Sf(9);
+        using (SolidBrush hb = new SolidBrush(Color.White)) g.FillEllipse(hb, thumbX - td / 2f, py + S(2) - td / 2f, td, td);
+        using (Pen ring = new Pen(pal.Accent, Math.Max(1.2f, Sf(2f)))) g.DrawEllipse(ring, thumbX - td / 2f - Sf(1f), py + S(2) - td / 2f - Sf(1f), td + Sf(2f), td + Sf(2f));
+        musicSeekRect = new Rectangle(tx0 - S(4), py - S(8), tw0 + S(8), S(20));
+        AddHit(musicSeekRect, "music_seek", null);
+        using (Font ft2 = F(9.5f, FontStyle.Regular))
+        {
+            Txt(g, FmtSec(Music.PosSec), ft2, pal.Sub, tx0, py + S(8));
+            string total = FmtSec(Music.LenSec);
+            float totW = MW(g, total, ft2);
+            Txt(g, total, ft2, pal.Sub, tx0 + tw0 - totW, py + S(8));
+        }
+
+        // 控制按钮
+        int by = Math.Min(bodyY + S(80), r.Bottom - S(32));
+        int prevS = S(27), playS = S(34), gap = S(9);
+        Rectangle pr = new Rectangle(tx0, by + (playS - prevS) / 2, prevS, prevS);
+        DrawRoundButton(g, pr, false, false, delegate { if (Music.Prev != null) Music.Prev(); Invalidate(); }, "music_prev", "prev", "", pal);
+        Rectangle plr = new Rectangle(pr.Right + gap, by, playS, playS);
+        DrawRoundButton(g, plr, true, true, delegate { if (Music.Toggle != null) Music.Toggle(); Invalidate(); }, "music_play", playing ? "pause" : "play", "", pal);
+        Rectangle nr = new Rectangle(plr.Right + gap, pr.Y, prevS, prevS);
+        DrawRoundButton(g, nr, false, false, delegate { if (Music.Next != null) Music.Next(); Invalidate(); }, "music_next", "next", "", pal);
+
+        int bx = nr.Right + S(14);
+        int bw = S(54), bh = S(24);
+        if (bx + bw <= tx0 + tw0)
+        {
+            DrawRoundButton(g, new Rectangle(bx, by + (playS - bh) / 2, bw, bh), false, false, delegate { Music.AddFiles(); Invalidate(); }, "music_add", "", I18n.T("islandPageAdd"), pal);
+            bx += bw + S(6);
+            int fw = S(44);
+            if (bx + fw <= tx0 + tw0)
+                DrawRoundButton(g, new Rectangle(bx, by + (playS - bh) / 2, fw, bh), false, false, delegate { Music.AddFolder(); Invalidate(); }, "music_folder", "", I18n.T("islandPageFolder"), pal);
+        }
+    }
+
+    // ---- 岛内页：待办（仅喝水 + 活动提醒）----
+    void DrawTodoSwitch(Graphics g, Rectangle r, bool on, Color onCol, IslandPalette.Spec pal)
+    {
+        bool light = IsLightColor(pal.Bg1);
+        using (GraphicsPath gp = HubForm.RoundedPath(r, r.Height / 2))
+        using (SolidBrush b = new SolidBrush(on ? onCol : (light ? Color.FromArgb(50, pal.Text) : Color.FromArgb(38, 255, 255, 255))))
+            g.FillPath(b, gp);
+        float d = r.Height - S(4);
+        float dx = on ? r.Right - d - S(2) : r.X + S(2);
+        using (SolidBrush kb = new SolidBrush(Color.White)) g.FillEllipse(kb, dx, r.Y + S(2), d, d);
+    }
+
+    void DrawTodoCard(Graphics g, Rectangle card, bool water, IslandPalette.Spec pal)
+    {
+        bool light = IsLightColor(pal.Bg1);
+        Color tint = water ? Color.FromArgb(52, 168, 255) : pal.Accent;
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            using (GraphicsPath cp = HubForm.RoundedPath(card, S(16)))
+            {
+                using (SolidBrush bg = new SolidBrush(light ? MixColor(pal.Bg1, tint, 0.10f) : MixColor(pal.Bg2, tint, 0.13f)))
+                    g.FillPath(bg, cp);
+                using (Pen pen = new Pen(Color.FromArgb(water ? 66 : 74, tint), Math.Max(1f, Sf(1.1f)))) g.DrawPath(pen, cp);
+            }
+        }
+        finally { g.SmoothingMode = old; }
+
+        int pad = S(12);
+        int cx = card.X + pad, cy = card.Y + S(10);
+        int isz = S(31);
+        Color iconC1 = water ? Color.FromArgb(94, 210, 255) : MixColor(pal.Accent, Color.White, 0.18f);
+        Color iconC2 = water ? Color.FromArgb(36, 142, 232) : MixColor(pal.Accent, Color.Black, 0.05f);
+        using (GraphicsPath ip = HubForm.RoundedPath(new Rectangle(cx, cy, isz, isz), S(9)))
+        using (LinearGradientBrush ib = new LinearGradientBrush(new Rectangle(cx, cy, isz, isz), iconC1, iconC2, 55f))
+            g.FillPath(ib, ip);
+        // 图标符号
+        RectangleF ir = new RectangleF(cx, cy, isz, isz);
+        if (water)
+        {
+            using (GraphicsPath dp = new GraphicsPath())
+            using (SolidBrush wb = new SolidBrush(Color.White))
+            {
+                dp.AddBezier(Pt(ir, 12, 4.5f), Pt(ir, 16.4f, 10f), Pt(ir, 18.2f, 12.8f), Pt(ir, 18.2f, 15.1f));
+                dp.AddBezier(Pt(ir, 18.2f, 15.1f), Pt(ir, 18.2f, 18.6f), Pt(ir, 15.4f, 20.6f), Pt(ir, 12, 20.6f));
+                dp.AddBezier(Pt(ir, 12, 20.6f), Pt(ir, 8.6f, 20.6f), Pt(ir, 5.8f, 18.6f), Pt(ir, 5.8f, 15.1f));
+                dp.AddBezier(Pt(ir, 5.8f, 15.1f), Pt(ir, 5.8f, 12.8f), Pt(ir, 7.6f, 10f), Pt(ir, 12, 4.5f));
+                dp.CloseFigure();
+                g.FillPath(wb, dp);
+                using (Pen hp = new Pen(Color.FromArgb(110, 255, 255, 255), Math.Max(1.1f, Sf(1.4f))))
+                {
+                    hp.StartCap = LineCap.Round; hp.EndCap = LineCap.Round;
+                    g.DrawArc(hp, cx + isz * 0.31f, cy + isz * 0.43f, isz * 0.28f, isz * 0.30f, 20, 80);
+                }
+            }
+        }
+        else
+        {
+            using (Pen wp = new Pen(Color.White, Math.Max(1.4f, Sf(1.9f))))
+            using (SolidBrush wb = new SolidBrush(Color.White))
+            {
+                wp.StartCap = LineCap.Round; wp.EndCap = LineCap.Round; wp.LineJoin = LineJoin.Round;
+                g.FillEllipse(wb, cx + isz * 0.50f, cy + isz * 0.16f, isz * 0.17f, isz * 0.17f);
+                g.DrawLine(wp, cx + isz * 0.42f, cy + isz * 0.38f, cx + isz * 0.56f, cy + isz * 0.34f);
+                g.DrawLine(wp, cx + isz * 0.44f, cy + isz * 0.40f, cx + isz * 0.30f, cy + isz * 0.64f);
+                g.DrawLine(wp, cx + isz * 0.46f, cy + isz * 0.42f, cx + isz * 0.62f, cy + isz * 0.50f);
+                g.DrawLine(wp, cx + isz * 0.30f, cy + isz * 0.64f, cx + isz * 0.44f, cy + isz * 0.82f);
+                g.DrawLine(wp, cx + isz * 0.72f, cy + isz * 0.86f, cx + isz * 0.70f, cy + isz * 0.60f);
+            }
+        }
+
+        bool enabled = water ? AppData.RemindWater : AppData.RemindActivity;
+        int min = Math.Max(1, water ? AppData.RemindWaterMin : AppData.RemindActivityMin);
+        int titleX = cx + isz + S(8);
+        using (Font ft = F(12.5f, FontStyle.Bold))
+            Txt(g, I18n.T(water ? "islandPageWater" : "islandPageMove"), ft, pal.Text, titleX, cy + S(1));
+        using (Font fs = F(9.5f, FontStyle.Regular))
+            Txt(g, I18n.F("islandPageEveryFmt", min), fs, pal.Sub, titleX, cy + S(17));
+
+        // 开关
+        Rectangle swR = new Rectangle(card.Right - S(13) - S(28), cy + S(7), S(28), S(16));
+        DrawTodoSwitch(g, swR, enabled, water ? Color.FromArgb(47, 157, 234) : pal.Accent, pal);
+        bool isWater = water;
+        AddHit(Rectangle.Inflate(swR, S(5), S(5)), "todo_toggle", delegate
+        {
+            ReminderEngine.SetEnabled(!isWater, !(isWater ? AppData.RemindWater : AppData.RemindActivity));
+            Invalidate();
+        });
+
+        // 主要数据行
+        int my = card.Y + S(50);
+        int cups = water ? ReminderEngine.CupsToday() : 0;
+        if (water)
+        {
+            using (Font fb = F(19f, FontStyle.Bold))
+            using (Font fu = F(10.5f, FontStyle.Regular))
+            {
+                string cs = cups.ToString();
+                float bw = MW(g, cs, fb);
+                Txt(g, cs, fb, pal.Text, cx, my);
+                Txt(g, I18n.T("islandPageCupsUnit"), fu, pal.Sub, cx + bw + S(5), my + S(7));
+                int cupX = cx + (int)bw + S(5) + (int)MW(g, I18n.T("islandPageCupsUnit"), fu) + S(12);
+                for (int i = 0; i < 8 && cupX + i * S(10) < card.Right - S(90); i++)
+                {
+                    bool full = i < Math.Min(8, cups);
+                    Rectangle cr = new Rectangle(cupX + i * S(10), my + S(3), S(7), S(9));
+                    using (GraphicsPath cgp = HubForm.RoundedPath(cr, S(2)))
+                    using (SolidBrush cb = new SolidBrush(full ? Color.FromArgb(74, 196, 246) : (light ? Color.FromArgb(32, pal.Text) : Color.FromArgb(34, 255, 255, 255))))
+                        g.FillPath(cb, cgp);
+                }
+            }
+            using (Font fn = F(9.5f, FontStyle.Regular))
+            {
+                string nx = enabled ? I18n.F("islandPageNextFmt", ReminderEngine.NextWater.ToString("HH:mm")) : I18n.T("islandPageOff");
+                float nw = MW(g, nx, fn);
+                Txt(g, nx, fn, pal.Sub, card.Right - S(13) - nw, my + S(7));
+            }
+        }
+        else
+        {
+            DateTime next = ReminderEngine.NextActivity;
+            int remMin = (int)Math.Ceiling((next - DateTime.Now).TotalMinutes);
+            if (remMin < 0) remMin = 0;
+            using (Font fb = F(19f, FontStyle.Bold))
+                Txt(g, next.ToString("HH:mm"), fb, pal.Text, cx, my);
+            using (Font fn = F(9.5f, FontStyle.Regular))
+            {
+                string nx = enabled ? I18n.F("islandPageNextInFmt", remMin) : I18n.T("islandPageOff");
+                float nw = MW(g, nx, fn);
+                Txt(g, nx, fn, pal.Sub, card.Right - S(13) - nw, my + S(9));
+            }
+        }
+
+        // 进度线
+        int ly = card.Y + S(82);
+        int lw = card.Width - pad * 2;
+        using (GraphicsPath lp = HubForm.RoundedPath(new Rectangle(cx, ly, lw, S(4)), S(2)))
+        using (SolidBrush lb = new SolidBrush(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(24, 255, 255, 255))) g.FillPath(lb, lp);
+        double ratio = water ? Math.Min(1.0, cups / 8.0) : ReminderEngine.ActivityProgress;
+        int fw = (int)Math.Round(lw * ratio);
+        if (fw > 0)
+        {
+            using (GraphicsPath fp = HubForm.RoundedPath(new Rectangle(cx, ly, Math.Max(S(4), fw), S(4)), S(2)))
+            using (LinearGradientBrush fb = new LinearGradientBrush(new Rectangle(cx, ly, Math.Max(1, fw), S(4) + 1), water ? Color.FromArgb(124, 219, 255) : MixColor(pal.Accent, Color.White, 0.25f), water ? Color.FromArgb(47, 157, 234) : pal.Accent, 0f))
+                g.FillPath(fb, fp);
+        }
+
+        // 次行
+        using (Font fs = F(9f, FontStyle.Regular))
+        {
+            string l1 = water ? I18n.F("islandPageTodayWaterFmt", cups * 200) : I18n.F("islandPageLastMoveFmt", ReminderEngine.LastActivityAt.ToString("HH:mm"));
+            string l2 = water ? I18n.T("islandPageGoal") : I18n.F("islandPageIntervalFmt", min);
+            Txt(g, l1, fs, pal.Sub, cx, ly + S(7));
+            float w2 = MW(g, l2, fs);
+            Txt(g, l2, fs, pal.Sub, card.Right - pad - w2, ly + S(7));
+        }
+
+        // 操作按钮
+        int ay = card.Bottom - S(10) - S(24);
+        int bw2 = water ? S(62) : S(72), bw3 = S(88), gap = S(7);
+        Color btnC1 = water ? Color.FromArgb(100, 212, 255) : MixColor(pal.Accent, Color.White, 0.18f);
+        Color btnC2 = water ? Color.FromArgb(42, 152, 232) : pal.Accent;
+        Rectangle b1 = new Rectangle(cx, ay, bw2, S(24));
+        using (GraphicsPath gp = HubForm.RoundedPath(b1, S(12)))
+        using (LinearGradientBrush gb = new LinearGradientBrush(new Rectangle(b1.X, b1.Y, b1.Width, b1.Height + 1), btnC1, btnC2, 90f))
+            g.FillPath(gb, gp);
+        string t1 = water ? I18n.T("islandPageAddCup") : I18n.T("islandPageDoneMove");
+        using (Font f = F(10f, FontStyle.Bold))
+        {
+            float tw = MW(g, t1, f);
+            Txt(g, t1, f, water ? Color.FromArgb(5, 33, 51) : pal.OnAccent, b1.X + (b1.Width - tw) / 2f, b1.Y + (b1.Height - f.GetHeight()) / 2f + S(0.5f));
+        }
+        AddHit(b1, water ? "todo_cup" : "todo_done", delegate
+        {
+            if (isWater) ReminderEngine.AddWaterCup(); else ReminderEngine.DoneActivity();
+            Invalidate();
+        });
+        Rectangle b2 = new Rectangle(b1.Right + gap, ay, bw3, S(24));
+        using (GraphicsPath gp = HubForm.RoundedPath(b2, S(12)))
+        {
+            using (SolidBrush bg = new SolidBrush(light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(15, 255, 255, 255))) g.FillPath(bg, gp);
+            using (Pen pen = new Pen(light ? Color.FromArgb(28, pal.Text) : Color.FromArgb(24, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(pen, gp);
+        }
+        string t2 = I18n.T("islandPageSnooze");
+        using (Font f = F(10f, FontStyle.Regular))
+        {
+            float tw = MW(g, t2, f);
+            Txt(g, t2, f, pal.Text, b2.X + (b2.Width - tw) / 2f, b2.Y + (b2.Height - f.GetHeight()) / 2f + S(0.5f));
+        }
+        AddHit(b2, water ? "todo_snooze_water" : "todo_snooze_move", delegate
+        {
+            ReminderEngine.Snooze(!isWater, 10);
+            Invalidate();
+        });
+    }
+
+    void PaintTodoPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
+    {
+        int en = (AppData.RemindActivity ? 1 : 0) + (AppData.RemindWater ? 1 : 0);
+        DrawPageHeader(g, left, right, top, I18n.T("islandPageTodoTitle"), I18n.T("islandPageTodoSub"), I18n.F("islandPageEnabledFmt", en), false, pal);
+        int gap = S(14);
+        int cw = (right - left - gap) / 2;
+        int cardH = Math.Min(S(139), r.Bottom - S(14) - (top + S(31)));
+        if (cardH < S(108)) cardH = S(108);
+        Rectangle wc = new Rectangle(left, top + S(31), cw, cardH);
+        Rectangle mc = new Rectangle(wc.Right + gap, wc.Y, right - (wc.Right + gap), cardH);
+        DrawTodoCard(g, wc, true, pal);
+        DrawTodoCard(g, mc, false, pal);
+        if (en == 0)
+        {
+            using (Font f = F(9.5f, FontStyle.Regular))
+            {
+                string s = I18n.T("islandPageNoRemind");
+                float tw = MW(g, s, f);
+                Txt(g, s, f, pal.Sub, left + (right - left - tw) / 2f, r.Bottom - S(16));
+            }
+        }
+    }
+
+    // ---- 岛内页：天气（今日时段 / 未来 7 天）----
+    void DrawWeatherTabs(Graphics g, int right, int top, IslandPalette.Spec pal)
+    {
+        int w = S(128), h = S(24);
+        Rectangle tr = new Rectangle(right - w, top, w, h);
+        bool light = IsLightColor(pal.Bg1);
+        using (GraphicsPath gp = HubForm.RoundedPath(tr, S(9)))
+        using (SolidBrush b = new SolidBrush(light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(18, 255, 255, 255))) g.FillPath(b, gp);
+        int pad = S(2), segW = (w - pad * 2 - S(2)) / 2, segH = h - pad * 2;
+        for (int i = 0; i < 2; i++)
+        {
+            bool on = (i == 0) == (weatherTab == "hour");
+            Rectangle sr = new Rectangle(tr.X + pad + i * (segW + S(2)), tr.Y + pad, segW, segH);
+            if (on)
+            {
+                using (GraphicsPath sp = HubForm.RoundedPath(sr, S(7)))
+                using (SolidBrush sb = new SolidBrush(light ? Color.White : Color.FromArgb(38, 255, 255, 255))) g.FillPath(sb, sp);
+            }
+            string txt = I18n.T(i == 0 ? "islandPageWeatherHour" : "islandPageWeatherDay");
+            using (Font f = F(10f, on ? FontStyle.Bold : FontStyle.Regular))
+            {
+                float tw = MW(g, txt, f);
+                Txt(g, txt, f, on ? pal.Text : pal.Sub, sr.X + (sr.Width - tw) / 2f, sr.Y + (sr.Height - f.GetHeight()) / 2f + S(0.5f));
+            }
+            string tab = i == 0 ? "hour" : "day";
+            AddHit(sr, i == 0 ? "wx_hour" : "wx_day", delegate { weatherTab = tab; weatherHourOffset = 0; Invalidate(); });
+        }
+    }
+
+    string WeekName(DateTime d, bool todayWord)
+    {
+        if (todayWord && d.Date == DateTime.Today) return I18n.T("islandPageWeatherToday");
+        if (En)
+        {
+            string[] we = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+            return we[(int)d.DayOfWeek];
+        }
+        string[] wz = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+        return wz[(int)d.DayOfWeek];
+    }
+
+    void PaintWeatherPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
+    {
+        CsWeatherInfo w = HasWeather() ? CsWeather.Current : null;
+        bool light = IsLightColor(pal.Bg1);
+        int headCy = top + S(12);
+        if (w != null)
+        {
+            int x = left + S(2);
+            float isz = S(22);
+            DrawWxIcon(g, new RectangleF(x, headCy - isz / 2f, isz, isz), w.Glyph, false, pal);
+            x += (int)isz + S(6);
+            using (Font fc = F(12f, FontStyle.Bold))
+            {
+                string city = string.IsNullOrEmpty(w.City) ? (AppData.WeatherCity ?? "") : w.City;
+                float cw = MW(g, city, fc);
+                Txt(g, city, fc, pal.Text, x, headCy - fc.GetHeight() / 2f + S(0.5f));
+                x += (int)cw + S(7);
+            }
+            using (Font ft = F(17f, FontStyle.Bold))
+            {
+                string tmp = w.Temp ?? "";
+                float tw2 = MW(g, tmp, ft);
+                Txt(g, tmp, ft, pal.Text, x, headCy - ft.GetHeight() / 2f + S(0.5f));
+                x += (int)tw2 + S(6);
+            }
+            using (Font fcd = F(10.5f, FontStyle.Regular))
+            {
+                string cond = w.Text ?? "";
+                float cw2 = MW(g, cond, fcd);
+                Txt(g, cond, fcd, pal.Sub, x, headCy - fcd.GetHeight() / 2f + S(1f));
+                x += (int)cw2 + S(8);
+            }
+            if (w.Daily != null && w.Daily.Count > 0)
+            {
+                CsDay d0 = w.Daily[0];
+                using (Font fhl = F(10f, FontStyle.Regular))
+                {
+                    string hl = (En ? "H " : "最高 ") + Math.Round(d0.Hi).ToString("0") + "° / " + (En ? "L " : "最低 ") + Math.Round(d0.Lo).ToString("0") + "°";
+                    Txt(g, hl, fhl, pal.Sub, x, headCy - fhl.GetHeight() / 2f + S(1.5f));
+                }
+            }
+        }
+        DrawWeatherTabs(g, right, top + S(1), pal);
+
+        if (w == null)
+        {
+            using (Font f = F(12f, FontStyle.Regular))
+            {
+                string s = I18n.T("islandPageWeatherNo");
+                float tw = MW(g, s, f);
+                Txt(g, s, f, pal.Sub, left + (right - left - tw) / 2f, top + S(86));
+            }
+            return;
+        }
+
+        string updatedH = (AppData.WeatherStamp > 0) ? new DateTime(AppData.WeatherStamp).ToString("HH:mm") : "--:--";
+        string footL = I18n.F("islandPageWeatherUpdatedFmt", updatedH);
+        int footY = r.Bottom - S(22);
+        int cyTop = top + S(35);
+
+        if (weatherTab == "hour")
+        {
+            List<CsHour> hs = w.Hourly ?? new List<CsHour>();
+            int baseIdx = -1;
+            if (hs.Count > 0)
+            {
+                DateTime nowH = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, 0, 0);
+                for (int i = 0; i < hs.Count; i++) if (hs[i].Time >= nowH) { baseIdx = i; break; }
+                if (baseIdx < 0) baseIdx = 0;
+            }
+            int maxOff = Math.Max(0, hs.Count - 6);
+            if (weatherHourOffset < 0) weatherHourOffset = 0;
+            if (weatherHourOffset > maxOff) weatherHourOffset = maxOff;
+            if (hs.Count == 0)
+            {
+                using (Font f = F(11.5f, FontStyle.Regular))
+                {
+                    string es = I18n.T("islandPageWeatherNo");
+                    float ew = MW(g, es, f);
+                    Txt(g, es, f, pal.Sub, left + (right - left - ew) / 2f, top + S(88));
+                }
+            }
+            else
+            {
+                int gap = S(7);
+                int cellW = (right - left - gap * 5) / 6;
+                int cellH = Math.Min(S(121), footY - S(8) - cyTop);
+                int start = baseIdx + weatherHourOffset;
+                DateTime nowH = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, 0, 0);
+                for (int i = 0; i < 6; i++)
+                {
+                    int idx = start + i;
+                    Rectangle cr = new Rectangle(left + i * (cellW + gap), cyTop, cellW, cellH);
+                    if (idx >= hs.Count) continue;
+                    CsHour h = hs[idx];
+                    bool isNow = h.Time == nowH;
+                    using (GraphicsPath cp = HubForm.RoundedPath(cr, S(14)))
+                    {
+                        Color bg = isNow
+                            ? (light ? MixColor(pal.Bg1, pal.Accent, 0.14f) : MixColor(pal.Bg2, pal.Accent, 0.17f))
+                            : (light ? Color.FromArgb(14, pal.Text) : Color.FromArgb(12, 255, 255, 255));
+                        using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, cp);
+                        using (Pen pen = new Pen(isNow ? Color.FromArgb(86, pal.Accent) : (light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(16, 255, 255, 255)), Math.Max(1f, Sf(1f))))
+                            g.DrawPath(pen, cp);
+                    }
+                    int ccx = cr.X + cr.Width / 2;
+                    using (Font ft = F(10f, isNow ? FontStyle.Bold : FontStyle.Regular))
+                    {
+                        string tl = isNow ? I18n.T("islandPageWeatherNow") : h.Time.ToString("HH:mm");
+                        float tw = MW(g, tl, ft);
+                        Txt(g, tl, ft, isNow ? MixColor(pal.Accent, Color.White, light ? 0f : 0.45f) : pal.Sub, ccx - tw / 2f, cr.Y + S(9));
+                    }
+                    float wisz = S(27);
+                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(28), wisz, wisz), h.Glyph, true, pal);
+                    using (Font ftt = F(16f, FontStyle.Bold))
+                    {
+                        float tw = MW(g, h.Temp, ftt);
+                        Txt(g, h.Temp, ftt, pal.Text, ccx - tw / 2f, cr.Y + S(61));
+                    }
+                    using (Font fr = F(9f, FontStyle.Regular))
+                    {
+                        string rainTxt = I18n.F("islandPagePrecipFmt", h.Precip);
+                        float tw = MW(g, rainTxt, fr);
+                        Txt(g, rainTxt, fr, pal.Sub, ccx - tw / 2f, cr.Y + cr.Height - S(22));
+                    }
+                }
+            }
+        }
+        else
+        {
+            List<CsDay> ds = w.Daily ?? new List<CsDay>();
+            if (ds.Count == 0)
+            {
+                using (Font f = F(11.5f, FontStyle.Regular))
+                {
+                    string es = I18n.T("islandPageWeatherNo");
+                    float ew = MW(g, es, f);
+                    Txt(g, es, f, pal.Sub, left + (right - left - ew) / 2f, top + S(88));
+                }
+            }
+            else
+            {
+                int gap = S(7);
+                int cellW = (right - left - gap * 6) / 7;
+                int cellH = Math.Min(S(123), footY - S(8) - cyTop);
+                double mn = ds[0].Lo, mx = ds[0].Hi;
+                for (int i = 1; i < ds.Count; i++) { if (ds[i].Lo < mn) mn = ds[i].Lo; if (ds[i].Hi > mx) mx = ds[i].Hi; }
+                if (mx - mn < 1) mx = mn + 1;
+                for (int i = 0; i < ds.Count && i < 7; i++)
+                {
+                    CsDay d = ds[i];
+                    Rectangle cr = new Rectangle(left + i * (cellW + gap), cyTop, cellW, cellH);
+                    bool isToday = d.Date.Date == DateTime.Today;
+                    using (GraphicsPath cp = HubForm.RoundedPath(cr, S(14)))
+                    {
+                        Color bg = isToday
+                            ? (light ? MixColor(pal.Bg1, pal.Accent, 0.14f) : MixColor(pal.Bg2, pal.Accent, 0.17f))
+                            : (light ? Color.FromArgb(14, pal.Text) : Color.FromArgb(12, 255, 255, 255));
+                        using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, cp);
+                        using (Pen pen = new Pen(isToday ? Color.FromArgb(86, pal.Accent) : (light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(16, 255, 255, 255)), Math.Max(1f, Sf(1f))))
+                            g.DrawPath(pen, cp);
+                    }
+                    int ccx = cr.X + cr.Width / 2;
+                    using (Font fd = F(11f, FontStyle.Bold))
+                    {
+                        string dn = WeekName(d.Date, true);
+                        float tw = MW(g, dn, fd);
+                        Txt(g, dn, fd, isToday ? MixColor(pal.Accent, Color.White, light ? 0f : 0.5f) : pal.Text, ccx - tw / 2f, cr.Y + S(8));
+                    }
+                    using (Font fdt = F(8.5f, FontStyle.Regular))
+                    {
+                        string dt = d.Date.ToString("MM/dd");
+                        float tw = MW(g, dt, fdt);
+                        Txt(g, dt, fdt, pal.Sub, ccx - tw / 2f, cr.Y + S(23));
+                    }
+                    float wisz = S(25);
+                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(38), wisz, wisz), d.Glyph, true, pal);
+                    using (Font fh = F(13.5f, FontStyle.Bold))
+                    using (Font fl = F(10f, FontStyle.Regular))
+                    {
+                        string hi = Math.Round(d.Hi).ToString("0") + "°";
+                        string lo = Math.Round(d.Lo).ToString("0") + "°";
+                        float hw = MW(g, hi, fh), lw = MW(g, lo, fl);
+                        float sx = ccx - (hw + S(5) + lw) / 2f;
+                        Txt(g, hi, fh, pal.Text, sx, cr.Y + S(66));
+                        Txt(g, lo, fl, pal.Sub, sx + hw + S(5), cr.Y + S(70));
+                    }
+                    // 温度区间条
+                    int barW = Math.Min(S(44), Math.Max(S(20), cellW - S(24)));
+                    int barX = ccx - barW / 2, barY = cr.Y + S(92);
+                    Rectangle track = new Rectangle(barX, barY, barW, S(3));
+                    using (GraphicsPath tp = HubForm.RoundedPath(track, S(2)))
+                    using (SolidBrush tb = new SolidBrush(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(28, 255, 255, 255))) g.FillPath(tb, tp);
+                    float p0 = (float)((d.Lo - mn) / (mx - mn));
+                    float p1 = (float)((d.Hi - mn) / (mx - mn));
+                    int fillX = barX + (int)Math.Round(barW * p0);
+                    int fillR = barX + Math.Max((int)Math.Round(barW * p1), (int)Math.Round(barW * p0) + 1);
+                    Rectangle seg = new Rectangle(fillX, barY, Math.Max(2, fillR - fillX), S(3));
+                    GraphicsState gs = g.Save();
+                    try
+                    {
+                        using (GraphicsPath clip = HubForm.RoundedPath(seg, S(2)))
+                        {
+                            g.SetClip(clip, CombineMode.Intersect);
+                            using (LinearGradientBrush gb = new LinearGradientBrush(new Rectangle(barX, barY, barW, S(3) + 1), Color.FromArgb(89, 182, 255), Color.FromArgb(255, 191, 77), 0f))
+                                g.FillRectangle(gb, track);
+                        }
+                    }
+                    finally { g.Restore(gs); }
+                }
+            }
+        }
+
+        // 页脚
+        using (Font ff = F(8.5f, FontStyle.Regular))
+        {
+            Txt(g, footL, ff, MixColor(pal.Sub, pal.Bg2, 0.25f), left, footY);
+            string rightTxt = weatherTab == "hour" ? I18n.T("islandPageWeatherSwipe") : I18n.T("islandPageWeatherBar");
+            float rw = MW(g, rightTxt, ff);
+            Txt(g, rightTxt, ff, MixColor(pal.Sub, pal.Bg2, 0.25f), right - rw, footY);
+            if (weatherTab == "hour")
+            {
+                CsWeatherInfo ww = CsWeather.Current;
+                int hn = ww != null && ww.Hourly != null ? ww.Hourly.Count : 0;
+                if (hn > 6)
+                {
+                    AddHit(new Rectangle((int)(right - rw - S(6)), (int)(footY - S(4)), (int)rw + S(12), S(20)), "wx_hour_next", delegate { ShiftWeatherHours(1); });
+                }
             }
         }
     }
@@ -2632,140 +4042,18 @@ class IslandForm : HubForm
         }
 
         int left = r.X + S(RailW) + S(8), right = r.X + r.Width - S(18), top = r.Y + S(12);
-        Point mp = PointToClient(Cursor.Position);
+        Point mp;
+        try { mp = PointToClient(Cursor.Position); } catch { mp = new Point(-1, -1); }
         RailItem hoverRail = null;
         DrawRail(g, r, pal, mp, out hoverRail);
-        int tagH = S(28), tagY = top + S(1);
-        int swW = S(66), swH = S(28);
-        Rectangle sw = new Rectangle(right - swW, top, swW, swH);
-        bool two = rowsCur >= 2;
+        tagSlots.Clear();
 
-        List<IslandMsgs.Src> ms = IslandMsgs.Active();
-        int msgW = MeasureMTags(g, ms, 3);
-        int msgRight = sw.X - S(8);
-        int msgLeft = msgRight - msgW;
-        int availRight = msgLeft - S(8);
+        if (modulePage == "music") PaintMusicPage(g, r, pal, left, right, top);
+        else if (modulePage == "todo") PaintTodoPage(g, r, pal, left, right, top);
+        else if (modulePage == "weather") PaintWeatherPage(g, r, pal, left, right, top);
+        else PaintGridPage(g, r, pal, left, right, top, mp);
 
-        // 标签行
-        int x = left;
-        int addW = MeasureAddTag(g);
-        List<IslandGrids.Tag> tags = tagsCache ?? new List<IslandGrids.Tag>();
-        string activeKey = AppData.IslandActiveTag;
-        int activeIdx = -1;
-        for (int i = 0; i < tags.Count; i++) if (tags[i].Key == activeKey) { activeIdx = i; break; }
-        bool activeFits = false;
-        int reserveForActive = 0;
-        if (activeIdx >= 0)
-        {
-            reserveForActive = MeasureTag(g, tags[activeIdx], true) + S(6);
-            int sum = 0;
-            for (int i = 0; i <= activeIdx; i++) sum += MeasureTag(g, tags[i], tags[i].Key == activeKey) + S(6);
-            activeFits = left + sum + addW <= availRight;
-        }
-        bool activeDrawn = false;
-        for (int i = 0; i < tags.Count; i++)
-        {
-            IslandGrids.Tag t = tags[i];
-            bool on = t.Key == activeKey;
-            if (!activeFits && i != activeIdx && on) continue;
-            if (!activeFits && i > activeIdx && !activeDrawn) continue;
-            int tw = MeasureTag(g, t, on);
-            int limit = activeFits || activeDrawn ? availRight : availRight - reserveForActive;
-            if (x + tw > limit) continue;
-            DrawTagPill(g, t, new Rectangle(x, tagY, tw, tagH), on, pal);
-            HitItem h = new HitItem();
-            h.R = new Rectangle(x, tagY, tw, tagH); h.Kind = "tag"; h.TagKey = t.Key;
-            hits.Add(h);
-            if (on) activeDrawn = true;
-            x += tw + S(6);
-        }
-        if (x + addW <= availRight)
-        {
-            DrawAddTag(g, new Rectangle(x, tagY, addW, tagH), pal);
-            AddHit(new Rectangle(x, tagY, addW, tagH), "addtag", delegate
-            {
-                string s = IslandGrids.PromptText(I18n.T("islandTagNew"), "", I18n.T("islandTagName"));
-                if (s == null) return;
-                GridCfg ng = IslandGrids.NewTag(s);
-                if (ng != null) { AppData.IslandActiveTag = IslandGrids.KeyOf(ng); AppData.SaveSettings(); }
-                RefreshAll(true);
-            });
-        }
-
-        // 右侧消息小标签 + 排数切换
-        DrawMTags(g, ms, 3, msgRight, top, pal);
-        DrawRowsSwitch(g, sw, two, pal);
-
-        // 图标排：1 排时在内容区垂直居中，2 排顶部对齐（统一高 210）
-        int gridTop = top + S(30) + S(10);
-        int rows = two ? 2 : 1;
-        bool hasSlider = items.Count > Cols * rows;
-        int areaBottom = r.Bottom - S(12) - (hasSlider ? S(SliderH) : 0);
-        int rowBlockH = rows * S(ItemH) + (rows - 1) * S(RowGap);
-        int gridStartY = two ? gridTop : gridTop + Math.Max(0, (areaBottom - gridTop - rowBlockH) / 2);
-        int cellW = Math.Max(1, (right - left) / Cols);
-        GraphicsState gs = g.Save();
-        g.SetClip(new Rectangle(r.X, gridTop, r.Width, Math.Max(1, areaBottom - gridTop)));
-        for (int c = 0; c < Cols; c++)
-        {
-            int col = scrollCols + c;
-            for (int ri = 0; ri < rows; ri++)
-            {
-                int idx = col * rows + ri;
-                if (idx < 0 || idx >= items.Count) continue;
-                IslandGrids.Item it = items[idx];
-                int cx = left + c * cellW + (cellW - S(IconSz)) / 2;
-                int iy = gridStartY + ri * S(ItemH + RowGap);
-                Rectangle ir = new Rectangle(cx, iy, S(IconSz), S(IconSz));
-                Rectangle cr = new Rectangle(left + c * cellW, iy, cellW, S(ItemH));
-                bool hov = cr.Contains(mp);
-                if (hov)
-                    using (GraphicsPath hp = HubForm.RoundedPath(ir, S(11)))
-                    using (SolidBrush hb = new SolidBrush(pal.TileH)) g.FillPath(hb, hp);
-                try
-                {
-                    Bitmap bmp = Icons.Get(it.Path, it.IsDir);
-                    if (bmp != null) g.DrawImage(bmp, ir);
-                }
-                catch { }
-                // 文档标签全是文件/文件夹，一律常显名称；其它标签里程序项只显示图标，悬停再出名称
-                bool alwaysLabel = itemsKey == IslandGrids.DeskKey || !IslandGrids.IsProgramItem(it.Path, it.IsDir);
-                if (alwaysLabel || hov)
-                {
-                    using (Font fl = F(11f, FontStyle.Regular))
-                    {
-                        string lb = ClipToWidth(g, it.Label, fl, S(58));
-                        float lw = MW(g, lb, fl);
-                        Txt(g, lb, fl, Color.FromArgb(hov ? 255 : 232, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
-                    }
-                }
-                HitItem h = new HitItem();
-                h.R = cr; h.Kind = "item"; h.ItemKey = itemsKey; h.ItemPath = it.Path; h.ItemIsDir = it.IsDir;
-                string op = it.Path;
-                h.Act = delegate { IslandGrids.Open(op); };
-                hits.Add(h);
-            }
-        }
-        g.Restore(gs);
-
-        // 溢出滑条：可见列 / 总列数
-        if (hasSlider)
-        {
-            int sy = r.Bottom - S(12) - S(7);
-            int tx = left, tw2 = right - left;
-            using (GraphicsPath tp = HubForm.RoundedPath(new Rectangle(tx, sy - S(2), tw2, S(4)), S(2)))
-            using (SolidBrush tb = new SolidBrush(pal.TileH)) g.FillPath(tb, tp);
-            int totalCols = ColCount();
-            float thumbW = Math.Max(Sf(24), tw2 * (float)Cols / totalCols);
-            float x0 = MaxScroll() > 0 ? (tw2 - thumbW) * scrollCols / MaxScroll() : 0f;
-            Rectangle thumb = new Rectangle((int)(tx + x0), sy - S(3), (int)thumbW, S(6));
-            using (GraphicsPath thp = HubForm.RoundedPath(thumb, S(3)))
-            using (SolidBrush thb = new SolidBrush(pal.Accent)) g.FillPath(thb, thp);
-            sliderTx = tx; sliderTw = tw2;
-            AddHit(new Rectangle(tx - S(4), sy - S(8), tw2 + S(8), S(16)), "slider", null);
-        }
-
-        if (hoverRail != null && !sliderDrag) DrawRailTip(g, r, hoverRail, pal);
+        if (hoverRail != null && !sliderDrag && (modulePage != "grid" || string.IsNullOrEmpty(hoverTagKey))) DrawRailTip(g, r, hoverRail, pal);
     }
 
     // ================= 绘制入口 =================
@@ -2783,4 +4071,496 @@ class IslandForm : HubForm
     }
 
     void OnPaint(object sender, PaintEventArgs ev) { Present(); }
+}
+
+// ================= 标签图标 / 彩色图标渲染（18 款） =================
+static class IslandIcons
+{
+    public static readonly string[] Keys = new string[]
+    {
+        "doc", "folder", "code", "terminal", "chat", "mail", "music", "image", "video",
+        "star", "heart", "home", "settings", "cloud", "download", "game", "book", "calendar"
+    };
+
+    static PointF Pt(RectangleF r, float x, float y)
+    {
+        return new PointF(r.X + r.Width * x / 24f, r.Y + r.Height * y / 24f);
+    }
+
+    static void Colors(string key, out Color c1, out Color c2)
+    {
+        switch (key)
+        {
+            case "doc": c1 = Color.FromArgb(101, 153, 255); c2 = Color.FromArgb(49, 102, 232); break;
+            case "folder": c1 = Color.FromArgb(255, 198, 84); c2 = Color.FromArgb(240, 137, 8); break;
+            case "code": c1 = Color.FromArgb(150, 132, 255); c2 = Color.FromArgb(89, 74, 232); break;
+            case "terminal": c1 = Color.FromArgb(56, 201, 188); c2 = Color.FromArgb(20, 142, 134); break;
+            case "chat": c1 = Color.FromArgb(68, 218, 152); c2 = Color.FromArgb(14, 162, 112); break;
+            case "mail": c1 = Color.FromArgb(99, 198, 255); c2 = Color.FromArgb(28, 132, 233); break;
+            case "music": c1 = Color.FromArgb(255, 128, 162); c2 = Color.FromArgb(229, 58, 111); break;
+            case "image": c1 = Color.FromArgb(255, 181, 111); c2 = Color.FromArgb(240, 113, 39); break;
+            case "video": c1 = Color.FromArgb(255, 113, 131); c2 = Color.FromArgb(215, 51, 90); break;
+            case "star": c1 = Color.FromArgb(255, 216, 90); c2 = Color.FromArgb(242, 162, 0); break;
+            case "heart": c1 = Color.FromArgb(255, 120, 134); c2 = Color.FromArgb(226, 47, 79); break;
+            case "home": c1 = Color.FromArgb(88, 214, 202); c2 = Color.FromArgb(30, 158, 148); break;
+            case "settings": c1 = Color.FromArgb(154, 171, 193); c2 = Color.FromArgb(92, 113, 142); break;
+            case "cloud": c1 = Color.FromArgb(130, 206, 255); c2 = Color.FromArgb(56, 148, 232); break;
+            case "download": c1 = Color.FromArgb(78, 214, 184); c2 = Color.FromArgb(21, 148, 122); break;
+            case "game": c1 = Color.FromArgb(183, 132, 255); c2 = Color.FromArgb(119, 70, 224); break;
+            case "book": c1 = Color.FromArgb(86, 205, 242); c2 = Color.FromArgb(34, 134, 214); break;
+            case "calendar": c1 = Color.FromArgb(255, 146, 99); c2 = Color.FromArgb(230, 70, 44); break;
+            default: c1 = Color.FromArgb(255, 198, 84); c2 = Color.FromArgb(240, 137, 8); break;
+        }
+    }
+
+    public static void DrawTagTile(Graphics g, string key, Rectangle r)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            Color c1, c2;
+            Colors(key, out c1, out c2);
+            int rad = Math.Max(2, (int)Math.Round(r.Width * 8f / 28f));
+            using (GraphicsPath gp = HubForm.RoundedPath(r, rad))
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width + 1, r.Height + 1), c1, c2, 55f))
+                    g.FillPath(bg, gp);
+                GraphicsState st = g.Save();
+                try
+                {
+                    g.SetClip(gp, CombineMode.Intersect);
+                    using (LinearGradientBrush hb = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width, r.Height / 2 + 1), Color.FromArgb(92, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                        g.FillRectangle(hb, r.X, r.Y, r.Width, r.Height / 2);
+                }
+                finally { g.Restore(st); }
+                using (Pen rim = new Pen(Color.FromArgb(44, 255, 255, 255), Math.Max(1f, r.Width * 0.035f))) g.DrawPath(rim, gp);
+            }
+            float isz = r.Width * 17f / 28f;
+            RectangleF ir = new RectangleF(r.X + (r.Width - isz) / 2f, r.Y + (r.Height - isz) / 2f, isz, isz);
+            DrawGlyph(g, key, ir, Color.White, Math.Max(1.25f, r.Width * 0.064f));
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    public static void DrawGlyph(Graphics g, string key, RectangleF r, Color col, float sw)
+    {
+        if (string.IsNullOrEmpty(key)) key = "folder";
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            using (Pen p = new Pen(col, sw))
+            using (SolidBrush b = new SolidBrush(col))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+                switch (key)
+                {
+                    case "doc":
+                        g.DrawLines(p, new PointF[] { Pt(r, 6, 3), Pt(r, 14, 3), Pt(r, 19, 8), Pt(r, 19, 21), Pt(r, 6, 21), Pt(r, 6, 3) });
+                        g.DrawLines(p, new PointF[] { Pt(r, 14, 3), Pt(r, 14, 8), Pt(r, 19, 8) });
+                        g.DrawLine(p, Pt(r, 9, 12), Pt(r, 16, 12));
+                        g.DrawLine(p, Pt(r, 9, 16), Pt(r, 16, 16));
+                        break;
+                    case "folder":
+                        g.DrawLines(p, new PointF[] { Pt(r, 3, 7), Pt(r, 9, 7), Pt(r, 11.5f, 9.5f), Pt(r, 21, 9.5f), Pt(r, 21, 19.5f), Pt(r, 3, 19.5f), Pt(r, 3, 7) });
+                        g.DrawLine(p, Pt(r, 3, 12.5f), Pt(r, 21, 12.5f));
+                        break;
+                    case "code":
+                        g.DrawLines(p, new PointF[] { Pt(r, 8, 7), Pt(r, 3, 12), Pt(r, 8, 17) });
+                        g.DrawLines(p, new PointF[] { Pt(r, 16, 7), Pt(r, 21, 12), Pt(r, 16, 17) });
+                        g.DrawLine(p, Pt(r, 14, 5), Pt(r, 10, 19));
+                        break;
+                    case "terminal":
+                        g.DrawLines(p, new PointF[] { Pt(r, 4, 5), Pt(r, 20, 5), Pt(r, 20, 19), Pt(r, 4, 19), Pt(r, 4, 5) });
+                        g.DrawLines(p, new PointF[] { Pt(r, 7.5f, 9), Pt(r, 11, 12), Pt(r, 7.5f, 15) });
+                        g.DrawLine(p, Pt(r, 12.5f, 15.5f), Pt(r, 16.5f, 15.5f));
+                        break;
+                    case "chat":
+                        g.DrawLines(p, new PointF[] { Pt(r, 8, 19.5f), Pt(r, 9, 15.5f) });
+                        using (GraphicsPath bp = new GraphicsPath())
+                        {
+                            bp.AddArc(r.X + r.Width * 4 / 24f, r.Y + r.Height * 4 / 24f, r.Width * 2 / 24f, r.Height * 2 / 24f, 180, 90);
+                            bp.AddArc(r.X + r.Width * 18 / 24f, r.Y + r.Height * 4 / 24f, r.Width * 2 / 24f, r.Height * 2 / 24f, 270, 90);
+                            bp.AddArc(r.X + r.Width * 18 / 24f, r.Y + r.Height * 13 / 24f, r.Width * 2 / 24f, r.Height * 2 / 24f, 0, 90);
+                            bp.AddArc(r.X + r.Width * 4 / 24f, r.Y + r.Height * 13 / 24f, r.Width * 2 / 24f, r.Height * 2 / 24f, 90, 90);
+                            bp.CloseFigure();
+                            g.DrawPath(p, bp);
+                        }
+                        g.FillEllipse(b, r.X + r.Width * 8 / 24f, r.Y + r.Height * 9.5f / 24f, sw, sw);
+                        g.FillEllipse(b, r.X + r.Width * 11.5f / 24f, r.Y + r.Height * 9.5f / 24f, sw, sw);
+                        g.FillEllipse(b, r.X + r.Width * 15 / 24f, r.Y + r.Height * 9.5f / 24f, sw, sw);
+                        break;
+                    case "mail":
+                        g.DrawRectangle(p, r.X + r.Width * 3 / 24f, r.Y + r.Height * 5.5f / 24f, r.Width * 18 / 24f, r.Height * 13 / 24f);
+                        g.DrawLines(p, new PointF[] { Pt(r, 4, 7), Pt(r, 12, 13.5f), Pt(r, 20, 7) });
+                        break;
+                    case "music":
+                        g.DrawLine(p, Pt(r, 9, 17.5f), Pt(r, 9, 6));
+                        g.DrawLine(p, Pt(r, 18, 15.5f), Pt(r, 18, 4));
+                        g.DrawLines(p, new PointF[] { Pt(r, 9, 6), Pt(r, 18, 4), Pt(r, 18, 8), Pt(r, 9, 10) });
+                        g.FillEllipse(b, r.X + r.Width * 4.5f / 24f, r.Y + r.Height * 15f / 24f, r.Width * 5 / 24f, r.Height * 4.5f / 24f);
+                        g.FillEllipse(b, r.X + r.Width * 13.5f / 24f, r.Y + r.Height * 13f / 24f, r.Width * 5 / 24f, r.Height * 4.5f / 24f);
+                        break;
+                    case "image":
+                        g.DrawRectangle(p, r.X + r.Width * 3 / 24f, r.Y + r.Height * 4.5f / 24f, r.Width * 18 / 24f, r.Height * 15 / 24f);
+                        g.FillEllipse(b, r.X + r.Width * 6.5f / 24f, r.Y + r.Height * 7.5f / 24f, r.Width * 3 / 24f, r.Height * 3 / 24f);
+                        g.DrawLines(p, new PointF[] { Pt(r, 4.5f, 17), Pt(r, 9.5f, 12), Pt(r, 13.5f, 15.5f), Pt(r, 16.5f, 12.5f), Pt(r, 20, 16.5f) });
+                        break;
+                    case "video":
+                        g.DrawRectangle(p, r.X + r.Width * 3 / 24f, r.Y + r.Height * 5.5f / 24f, r.Width * 18 / 24f, r.Height * 13 / 24f);
+                        g.FillPolygon(b, new PointF[] { Pt(r, 10, 8.5f), Pt(r, 10, 15.5f), Pt(r, 16, 12) });
+                        break;
+                    case "star":
+                        PointF[] sp = new PointF[10];
+                        for (int i = 0; i < 10; i++)
+                        {
+                            double ang = -Math.PI / 2 + Math.PI * i / 5.0;
+                            float rad = (i % 2 == 0) ? 9.2f : 4.0f;
+                            sp[i] = new PointF(r.X + r.Width * (12f + (float)Math.Cos(ang) * rad) / 24f, r.Y + r.Height * (12.4f + (float)Math.Sin(ang) * rad) / 24f);
+                        }
+                        g.DrawPolygon(p, sp);
+                        break;
+                    case "heart":
+                        using (GraphicsPath hp = new GraphicsPath())
+                        {
+                            hp.AddBezier(Pt(r, 12, 20), Pt(r, 5, 15), Pt(r, 3, 11.5f), Pt(r, 3, 8.5f));
+                            hp.AddBezier(Pt(r, 3, 8.5f), Pt(r, 3, 5.5f), Pt(r, 5.4f, 4), Pt(r, 8, 4));
+                            hp.AddBezier(Pt(r, 8, 4), Pt(r, 10, 4), Pt(r, 11.4f, 5.4f), Pt(r, 12, 7));
+                            hp.AddBezier(Pt(r, 12, 7), Pt(r, 12.6f, 5.4f), Pt(r, 14, 4), Pt(r, 16, 4));
+                            hp.AddBezier(Pt(r, 16, 4), Pt(r, 18.6f, 4), Pt(r, 21, 5.5f), Pt(r, 21, 8.5f));
+                            hp.AddBezier(Pt(r, 21, 8.5f), Pt(r, 21, 11.5f), Pt(r, 19, 15), Pt(r, 12, 20));
+                            hp.CloseFigure();
+                            g.DrawPath(p, hp);
+                        }
+                        break;
+                    case "home":
+                        g.DrawLines(p, new PointF[] { Pt(r, 3, 11.5f), Pt(r, 12, 4), Pt(r, 21, 11.5f) });
+                        g.DrawLines(p, new PointF[] { Pt(r, 5.5f, 10.5f), Pt(r, 5.5f, 20), Pt(r, 18.5f, 20), Pt(r, 18.5f, 10.5f) });
+                        g.DrawRectangle(p, r.X + r.Width * 10 / 24f, r.Y + r.Height * 14 / 24f, r.Width * 4 / 24f, r.Height * 6 / 24f);
+                        break;
+                    case "settings":
+                        g.DrawEllipse(p, r.X + r.Width * 8 / 24f, r.Y + r.Height * 8 / 24f, r.Width * 8 / 24f, r.Height * 8 / 24f);
+                        for (int i = 0; i < 8; i++)
+                        {
+                            double ang = Math.PI * 2 * i / 8.0;
+                            g.DrawLine(p, r.X + r.Width * (12 + (float)Math.Cos(ang) * 6f) / 24f, r.Y + r.Height * (12 + (float)Math.Sin(ang) * 6f) / 24f,
+                                r.X + r.Width * (12 + (float)Math.Cos(ang) * 9.2f) / 24f, r.Y + r.Height * (12 + (float)Math.Sin(ang) * 9.2f) / 24f);
+                        }
+                        break;
+                    case "cloud":
+                        using (GraphicsPath cp = new GraphicsPath())
+                        {
+                            cp.AddLine(Pt(r, 7, 18.5f), Pt(r, 16.5f, 18.5f));
+                            cp.AddBezier(Pt(r, 16.5f, 18.5f), Pt(r, 19.2f, 18.5f), Pt(r, 21, 16.8f), Pt(r, 21, 14.5f));
+                            cp.AddBezier(Pt(r, 21, 14.5f), Pt(r, 21, 12.1f), Pt(r, 19.3f, 10.4f), Pt(r, 17, 10.4f));
+                            cp.AddBezier(Pt(r, 17, 10.4f), Pt(r, 16.6f, 7.4f), Pt(r, 14.2f, 5.4f), Pt(r, 11.4f, 5.4f));
+                            cp.AddBezier(Pt(r, 11.4f, 5.4f), Pt(r, 8.4f, 5.4f), Pt(r, 6.2f, 7.6f), Pt(r, 6, 10.1f));
+                            cp.AddBezier(Pt(r, 6, 10.1f), Pt(r, 4.2f, 10.5f), Pt(r, 3, 12.1f), Pt(r, 3, 14.1f));
+                            cp.AddBezier(Pt(r, 3, 14.1f), Pt(r, 3, 16.8f), Pt(r, 5.2f, 18.5f), Pt(r, 7, 18.5f));
+                            g.DrawPath(p, cp);
+                        }
+                        break;
+                    case "download":
+                        g.DrawLine(p, Pt(r, 12, 4), Pt(r, 12, 15.5f));
+                        g.DrawLines(p, new PointF[] { Pt(r, 8, 11.5f), Pt(r, 12, 15.5f), Pt(r, 16, 11.5f) });
+                        g.DrawLines(p, new PointF[] { Pt(r, 5, 17.5f), Pt(r, 5, 20), Pt(r, 19, 20), Pt(r, 19, 17.5f) });
+                        break;
+                    case "game":
+                        g.DrawRectangle(p, r.X + r.Width * 3 / 24f, r.Y + r.Height * 7 / 24f, r.Width * 18 / 24f, r.Height * 11 / 24f);
+                        g.DrawLine(p, Pt(r, 7.5f, 10.5f), Pt(r, 7.5f, 14.5f));
+                        g.DrawLine(p, Pt(r, 5.5f, 12.5f), Pt(r, 9.5f, 12.5f));
+                        g.FillEllipse(b, r.X + r.Width * 15.2f / 24f, r.Y + r.Height * 10.2f / 24f, sw, sw);
+                        g.FillEllipse(b, r.X + r.Width * 17.5f / 24f, r.Y + r.Height * 13f / 24f, sw, sw);
+                        break;
+                    case "book":
+                        g.DrawLines(p, new PointF[] { Pt(r, 4, 6), Pt(r, 12, 8), Pt(r, 20, 6), Pt(r, 20, 19), Pt(r, 12, 21), Pt(r, 4, 19), Pt(r, 4, 6) });
+                        g.DrawLine(p, Pt(r, 12, 8), Pt(r, 12, 21));
+                        g.DrawLine(p, Pt(r, 7, 9.5f), Pt(r, 9.5f, 10));
+                        g.DrawLine(p, Pt(r, 14.5f, 10), Pt(r, 17, 9.5f));
+                        break;
+                    case "calendar":
+                        g.DrawRectangle(p, r.X + r.Width * 4 / 24f, r.Y + r.Height * 5 / 24f, r.Width * 16 / 24f, r.Height * 15 / 24f);
+                        g.DrawLine(p, Pt(r, 4, 10), Pt(r, 20, 10));
+                        g.DrawLine(p, Pt(r, 8, 3), Pt(r, 8, 7));
+                        g.DrawLine(p, Pt(r, 16, 3), Pt(r, 16, 7));
+                        g.FillEllipse(b, r.X + r.Width * 8 / 24f, r.Y + r.Height * 13 / 24f, sw, sw);
+                        g.FillEllipse(b, r.X + r.Width * 12 / 24f, r.Y + r.Height * 13 / 24f, sw, sw);
+                        g.FillEllipse(b, r.X + r.Width * 16 / 24f, r.Y + r.Height * 13 / 24f, sw, sw);
+                        break;
+                    case "grid":
+                        float gs = r.Width * 0.36f, gr2 = Math.Max(1f, r.Width * 0.07f);
+                        using (GraphicsPath g1 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(r.X + r.Width * 0.10f, r.Y + r.Height * 0.10f, gs, gs)), Math.Max(1, (int)Math.Round(gr2)))) g.FillPath(b, g1);
+                        using (GraphicsPath g2 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(r.X + r.Width * 0.54f, r.Y + r.Height * 0.10f, gs, gs)), Math.Max(1, (int)Math.Round(gr2)))) g.FillPath(b, g2);
+                        using (GraphicsPath g3 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(r.X + r.Width * 0.10f, r.Y + r.Height * 0.54f, gs, gs)), Math.Max(1, (int)Math.Round(gr2)))) g.FillPath(b, g3);
+                        using (GraphicsPath g4 = HubForm.RoundedPath(Rectangle.Round(new RectangleF(r.X + r.Width * 0.54f, r.Y + r.Height * 0.54f, gs, gs)), Math.Max(1, (int)Math.Round(gr2)))) g.FillPath(b, g4);
+                        break;
+                    case "todo":
+                        g.DrawRectangle(p, r.X + r.Width * 4 / 24f, r.Y + r.Height * 4 / 24f, r.Width * 16 / 24f, r.Height * 16 / 24f);
+                        g.DrawLines(p, new PointF[] { Pt(r, 8, 12.5f), Pt(r, 11, 15.5f), Pt(r, 16.5f, 9) });
+                        break;
+                    case "search":
+                        g.DrawEllipse(p, r.X + r.Width * 3.5f / 24f, r.Y + r.Height * 3.5f / 24f, r.Width * 12 / 24f, r.Height * 12 / 24f);
+                        g.DrawLine(p, Pt(r, 15.5f, 15.5f), Pt(r, 20.5f, 20.5f));
+                        break;
+                    case "box":
+                        g.DrawLines(p, new PointF[] { Pt(r, 4, 8), Pt(r, 12, 4), Pt(r, 20, 8), Pt(r, 20, 17), Pt(r, 12, 21), Pt(r, 4, 17), Pt(r, 4, 8) });
+                        g.DrawLines(p, new PointF[] { Pt(r, 4, 8), Pt(r, 12, 12), Pt(r, 20, 8) });
+                        g.DrawLine(p, Pt(r, 12, 12), Pt(r, 12, 21));
+                        break;
+                    case "weather":
+                        using (GraphicsPath cp = new GraphicsPath())
+                        {
+                            cp.AddLine(Pt(r, 7, 18.5f), Pt(r, 16.5f, 18.5f));
+                            cp.AddBezier(Pt(r, 16.5f, 18.5f), Pt(r, 19.2f, 18.5f), Pt(r, 21, 16.8f), Pt(r, 21, 14.5f));
+                            cp.AddBezier(Pt(r, 21, 14.5f), Pt(r, 21, 12.1f), Pt(r, 19.3f, 10.4f), Pt(r, 17, 10.4f));
+                            cp.AddBezier(Pt(r, 17, 10.4f), Pt(r, 16.6f, 7.4f), Pt(r, 14.2f, 5.4f), Pt(r, 11.4f, 5.4f));
+                            cp.AddBezier(Pt(r, 11.4f, 5.4f), Pt(r, 8.4f, 5.4f), Pt(r, 6.2f, 7.6f), Pt(r, 6, 10.1f));
+                            cp.AddBezier(Pt(r, 6, 10.1f), Pt(r, 4.2f, 10.5f), Pt(r, 3, 12.1f), Pt(r, 3, 14.1f));
+                            cp.AddBezier(Pt(r, 3, 14.1f), Pt(r, 3, 16.8f), Pt(r, 5.2f, 18.5f), Pt(r, 7, 18.5f));
+                            g.DrawPath(p, cp);
+                        }
+                        break;
+                    case "magnet":
+                        g.DrawLines(p, new PointF[] { Pt(r, 5, 5), Pt(r, 5, 12), Pt(r, 6, 16), Pt(r, 12, 19), Pt(r, 18, 16), Pt(r, 19, 12), Pt(r, 19, 5) });
+                        g.DrawLine(p, Pt(r, 5, 5), Pt(r, 9, 5));
+                        g.DrawLine(p, Pt(r, 15, 5), Pt(r, 19, 5));
+                        g.DrawLine(p, Pt(r, 5, 10), Pt(r, 9, 10));
+                        g.DrawLine(p, Pt(r, 15, 10), Pt(r, 19, 10));
+                        break;
+                    default:
+                        g.DrawLines(p, new PointF[] { Pt(r, 3, 7), Pt(r, 9, 7), Pt(r, 11.5f, 9.5f), Pt(r, 21, 9.5f), Pt(r, 21, 19.5f), Pt(r, 3, 19.5f), Pt(r, 3, 7) });
+                        break;
+                }
+            }
+        }
+        finally { g.SmoothingMode = old; }
+    }
+}
+
+static class IslandTagIcons
+{
+    public static string DefaultFor(string tagTitle, string tagKey)
+    {
+        if (tagKey == IslandGrids.DeskKey) return "doc";
+        string s = (tagTitle ?? "").ToLowerInvariant();
+        if (s.Contains("研发") || s.Contains("代码") || s.Contains("dev") || s.Contains("编程")) return "code";
+        if (s.Contains("运维") || s.Contains("服务器") || s.Contains("ops") || s.Contains("工具")) return "terminal";
+        if (s.Contains("资料") || s.Contains("文件") || s.Contains("目录") || s.Contains("文档")) return "folder";
+        if (s.Contains("影音") || s.Contains("视频") || s.Contains("媒体")) return "video";
+        if (s.Contains("图片") || s.Contains("相册") || s.Contains("设计") || s.Contains("image")) return "image";
+        if (s.Contains("游戏") || s.Contains("game")) return "game";
+        if (s.Contains("音乐") || s.Contains("music")) return "music";
+        if (s.Contains("学习") || s.Contains("书") || s.Contains("book")) return "book";
+        if (s.Contains("聊天") || s.Contains("沟通") || s.Contains("chat")) return "chat";
+        if (s.Contains("邮件") || s.Contains("mail")) return "mail";
+        if (s.Contains("日程") || s.Contains("日历") || s.Contains("calendar")) return "calendar";
+        if (s.Contains("云") || s.Contains("cloud")) return "cloud";
+        if (s.Contains("下载") || s.Contains("download")) return "download";
+        if (s.Contains("收藏") || s.Contains("星") || s.Contains("star")) return "star";
+        if (s.Contains("喜欢") || s.Contains("心") || s.Contains("heart")) return "heart";
+        if (s.Contains("设置") || s.Contains("系统") || s.Contains("settings")) return "settings";
+        if (s.Contains("首页") || s.Contains("家") || s.Contains("home")) return "home";
+        return "folder";
+    }
+
+    static bool Valid(string icon)
+    {
+        if (string.IsNullOrEmpty(icon)) return false;
+        for (int i = 0; i < IslandIcons.Keys.Length; i++) if (IslandIcons.Keys[i] == icon) return true;
+        return false;
+    }
+
+    public static string Get(string tagTitle, string tagKey)
+    {
+        string ov = LoadOverride(tagKey);
+        if (Valid(ov)) return ov;
+        return DefaultFor(tagTitle, tagKey);
+    }
+
+    static string LoadOverride(string tagKey)
+    {
+        string s = AppData.IslandTagIcons ?? "";
+        foreach (string it in s.Split(';'))
+        {
+            if (string.IsNullOrEmpty(it)) continue;
+            int eq = it.IndexOf('=');
+            if (eq <= 0) continue;
+            string k = it.Substring(0, eq).Trim();
+            string v = it.Substring(eq + 1).Trim();
+            if (k == (tagKey ?? "")) return v;
+        }
+        return "";
+    }
+
+    public static void Set(string tagKey, string icon)
+    {
+        if (string.IsNullOrEmpty(tagKey) || !Valid(icon)) return;
+        StringBuilder sb = new StringBuilder();
+        string s = AppData.IslandTagIcons ?? "";
+        foreach (string it in s.Split(';'))
+        {
+            if (string.IsNullOrEmpty(it)) continue;
+            int eq = it.IndexOf('=');
+            if (eq <= 0) continue;
+            string k = it.Substring(0, eq).Trim();
+            if (k == tagKey) continue;
+            if (sb.Length > 0) sb.Append(';');
+            sb.Append(k).Append('=').Append(it.Substring(eq + 1).Trim());
+        }
+        if (sb.Length > 0) sb.Append(';');
+        sb.Append(tagKey).Append('=').Append(icon);
+        AppData.IslandTagIcons = sb.ToString();
+        try { AppData.SaveSettings(); } catch { }
+    }
+}
+
+// 18 款彩色标签图标选择器（9×2 网格，无系统标题栏）
+class TagIconPicker : Form
+{
+    public event Action<string> Picked;
+    string current;
+    int hover = -1;
+    readonly Rectangle[] cells = new Rectangle[18];
+    Font fTitle, fCell;
+    IslandPalette.Spec pal;
+
+    public TagIconPicker(string currentIcon)
+    {
+        current = currentIcon ?? "";
+        pal = IslandPalette.Get(AppData.IslandPalette);
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        KeyPreview = true;
+        DoubleBuffered = true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        BackColor = pal.Bg1;
+        Text = I18n.T("islandTagIconPick");
+        int cols = 9, cw = Dpi.S(58), gap = Dpi.S(4), pad = Dpi.S(14), ch = Dpi.S(56);
+        ClientSize = new Size(pad * 2 + cols * cw + (cols - 1) * gap, pad * 2 + Dpi.S(22) + Dpi.S(8) + ch * 2 + Dpi.S(6));
+        fTitle = new Font("Microsoft YaHei UI", 11.5f * Dpi.F, FontStyle.Bold, GraphicsUnit.Pixel);
+        fCell = new Font("Microsoft YaHei UI", 8.5f * Dpi.F, FontStyle.Regular, GraphicsUnit.Pixel);
+        int y0 = pad + Dpi.S(22) + Dpi.S(8);
+        int idx = 0;
+        for (int row = 0; row < 2; row++)
+            for (int col = 0; col < cols && idx < 18; col++, idx++)
+                cells[idx] = new Rectangle(pad + col * (cw + gap), y0 + row * (ch + Dpi.S(6)), cw, ch);
+        Shown += delegate { try { Activate(); } catch { } };
+        Deactivate += delegate { try { Close(); } catch { } };
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        try
+        {
+            using (GraphicsPath gp = HubForm.RoundedPath(new Rectangle(0, 0, Width, Height), Dpi.S(16)))
+            {
+                Region old = Region;
+                Region = new Region(gp);
+                if (old != null) old.Dispose();
+            }
+        }
+        catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, Width, Height + 1), pal.Bg1, pal.Bg2, 90f))
+                g.FillRectangle(bg, 0, 0, Width, Height);
+            int pad = Dpi.S(14);
+            using (SolidBrush tb = new SolidBrush(pal.Text))
+                g.DrawString(I18n.T("islandTagIconPick"), fTitle, tb, pad, pad + Dpi.S(1));
+            using (Font fh = new Font("Microsoft YaHei UI", 9f * Dpi.F, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush sb = new SolidBrush(pal.Sub))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Far;
+                g.DrawString("Esc", fh, sb, new RectangleF(pad, pad + Dpi.S(3), Width - pad * 2, Dpi.S(18)), sf);
+            }
+            for (int i = 0; i < 18; i++)
+            {
+                Rectangle cr = cells[i];
+                string key = IslandIcons.Keys[i];
+                bool on = key == current;
+                if (i == hover)
+                {
+                    using (GraphicsPath hp = HubForm.RoundedPath(cr, Dpi.S(10)))
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(24, pal.Text))) g.FillPath(hb, hp);
+                }
+                int tz = Dpi.S(28);
+                Rectangle tr = new Rectangle(cr.X + (cr.Width - tz) / 2, cr.Y + Dpi.S(4), tz, tz);
+                if (on)
+                {
+                    int gap = Math.Max(1, Dpi.S(2));
+                    using (GraphicsPath rp = HubForm.RoundedPath(Rectangle.Inflate(tr, gap * 2, gap * 2), Dpi.S(8) + gap * 2))
+                    using (Pen pen = new Pen(pal.Accent, Math.Max(1.4f, Dpi.S(2)))) g.DrawPath(pen, rp);
+                }
+                IslandIcons.DrawTagTile(g, key, tr);
+                string nm = I18n.T("islandTagIcon_" + key);
+                SizeF sz = g.MeasureString(nm, fCell);
+                using (SolidBrush lb = new SolidBrush(on ? pal.Text : pal.Sub))
+                    g.DrawString(nm, fCell, lb, cr.X + (cr.Width - sz.Width) / 2f, tr.Bottom + Dpi.S(6));
+            }
+            using (Pen bp = new Pen(Color.FromArgb(IslandForm_IsLight(pal.Bg1) ? 34 : 26, pal.Sub), Math.Max(1f, Dpi.S(1))))
+            using (GraphicsPath gp = HubForm.RoundedPath(new Rectangle(0, 0, Width - 1, Height - 1), Dpi.S(16)))
+                g.DrawPath(bp, gp);
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    bool IslandForm_IsLight(Color c) { return c.R * 299 + c.G * 587 + c.B * 114 > 150000; }
+
+    int CellAt(Point p)
+    {
+        for (int i = 0; i < 18; i++) if (cells[i].Contains(p)) return i;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        int h = CellAt(e.Location);
+        if (h != hover) { hover = h; Cursor = h >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (hover != -1) { hover = -1; Invalidate(); }
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if (e.Button != MouseButtons.Left) return;
+        int i = CellAt(e.Location);
+        if (i < 0) return;
+        string key = IslandIcons.Keys[i];
+        if (Picked != null) Picked(key);
+        Close();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.KeyCode == Keys.Escape) Close();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            if (fTitle != null) fTitle.Dispose();
+            if (fCell != null) fCell.Dispose();
+        }
+        base.Dispose(disposing);
+    }
 }

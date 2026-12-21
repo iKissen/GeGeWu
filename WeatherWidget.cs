@@ -14,11 +14,7 @@ static class Weather
     public static void Open()
     {
         if (!AppData.WeatherEnabled) return;
-        if (form == null || form.IsDisposed) form = new WeatherWidget();
-        form.Show();
-        if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
-        form.BringToFront();
-        form.Activate();
+        Island.ShowModule("weather");
     }
 
     public static void CloseIfDisabled()

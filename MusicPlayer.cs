@@ -13,21 +13,60 @@ static class Music
     static MusicForm form;
 
     public static bool IsOpen { get { return form != null && !form.IsDisposed && form.Visible; } }
+    public static bool HasEngine { get { return form != null && !form.IsDisposed; } }
 
     // 灵动岛读取播放状态的轻量桥（由 MusicForm 维护）：没打开过播放器时全部为默认值
     public static string Track = "", Artist = "";
     public static bool HasTrack, Playing;
     public static int PosSec, LenSec;
+    public static int Index = -1;
+    public static string[] PlaylistNames = new string[0];
     public static Action Toggle, Next, Prev;
+
+    // 隐藏实例：灵动岛内嵌音乐页直接使用引擎，不再弹出独立播放器窗口
+    public static void EnsureEngine()
+    {
+        if (!AppData.MusicEnabled) return;
+        if (form == null || form.IsDisposed) form = new MusicForm();
+    }
+
+    public static void SyncPlaylist(List<string> pl)
+    {
+        string[] names = new string[pl.Count];
+        for (int i = 0; i < pl.Count; i++) names[i] = Path.GetFileName(pl[i]);
+        bool same = names.Length == PlaylistNames.Length;
+        if (same) for (int i = 0; i < names.Length; i++) if (names[i] != PlaylistNames[i]) { same = false; break; }
+        if (!same) PlaylistNames = names;
+    }
+
+    public static void PlayIndex(int i)
+    {
+        EnsureEngine();
+        if (form != null) form.PlayIndexPublic(i);
+    }
+
+    public static void AddFiles()
+    {
+        EnsureEngine();
+        if (form != null) form.AddFilesPublic();
+    }
+
+    public static void AddFolder()
+    {
+        EnsureEngine();
+        if (form != null) form.AddFolderPublic();
+    }
+
+    public static void SeekRatio(float ratio)
+    {
+        if (form != null) form.SeekRatioPublic(ratio);
+    }
 
     public static void Open()
     {
         if (!AppData.MusicEnabled) return;
-        if (form == null || form.IsDisposed) form = new MusicForm();
-        form.Show();
-        if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
-        form.BringToFront();
-        form.Activate();
+        EnsureEngine();
+        Island.ShowModule("music");
     }
 
     public static void CloseIfDisabled()
@@ -238,7 +277,23 @@ class MusicForm : Form
             if (bi != null) AddPaths(new string[] { bi });
         }
         ApplyDisplayMode();   // 无曲目时默认进入屏保式波形
+        Music.Index = index;
+        Music.SyncPlaylist(playlist);
         VisibleChanged += delegate { ApplyDisplayMode(); };
+    }
+
+    public void AddFilesPublic() { AddFiles(); }
+    public void AddFolderPublic() { AddFolder(); }
+    public void PlayIndexPublic(int i) { PlayAt(i); }
+    public void SeekRatioPublic(float ratio)
+    {
+        if (!opened || lengthMs <= 0) return;
+        if (ratio < 0f) ratio = 0f; else if (ratio > 1f) ratio = 1f;
+        int v = (int)Math.Max(0, Math.Min(seek.Maximum, Math.Round(lengthMs * ratio)));
+        seek.Value = v;
+        if (UsePcm) pcm.Seek(v);
+        else if (UseWmp) wmp.Seek(v);
+        else { Mci("seek " + Alias + " to " + v); if (playing && !paused) Mci("play " + Alias); }
     }
 
     Label LrcLabel(Color c, float size)
@@ -307,7 +362,7 @@ class MusicForm : Form
             d.Title = I18n.T("musicAdd");
             d.Filter = "音频|*.mp3;*.wav;*.wma;*.m4a;*.aac;*.flac";
             d.Multiselect = true;
-            if (d.ShowDialog(this) != DialogResult.OK) return;
+            if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
             AddPaths(d.FileNames, true);
         }
     }
@@ -317,7 +372,7 @@ class MusicForm : Form
         using (FolderBrowserDialog d = new FolderBrowserDialog())
         {
             d.Description = I18n.T("musicAddFolder");
-            if (d.ShowDialog(this) != DialogResult.OK) return;
+            if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
             List<string> found = new List<string>();
             try
             {
@@ -376,6 +431,8 @@ class MusicForm : Form
             added++;
         }
         suppressCombo = false;
+        Music.SyncPlaylist(playlist);
+        Music.Index = index;
         if (added == 0) return;
         // 用户主动选的文件：切到新加的第一首并立即播放，避免「选了没反应/列表里看不到」
         if (autoPlay && firstNew >= 0)
@@ -430,10 +487,13 @@ class MusicForm : Form
         if (i < 0) i = playlist.Count - 1;
         if (i >= playlist.Count) i = 0;
         index = i;
+        Music.Index = i;
+        Music.SyncPlaylist(playlist);
         if (combo.SelectedIndex != i) { suppressCombo = true; combo.SelectedIndex = i; suppressCombo = false; }
         StopInternal();
         string path = playlist[i];
         LoadMeta(path);
+        SyncIsland();
         bool isWav = Path.GetExtension(path).ToLowerInvariant() == ".wav";
         string type = isWav ? "waveaudio" : "mpegvideo";
         Mci("open \"" + path + "\" type " + type + " alias " + Alias);
@@ -458,6 +518,7 @@ class MusicForm : Form
                 playBtn.Text = "⏸";
                 UpdateLength();
                 UpdateLrc(0);
+                SyncIsland();
                 return;
             }
             now.Text = I18n.T("musicCannotPlay");
@@ -472,6 +533,7 @@ class MusicForm : Form
         playBtn.Text = "⏸";
         UpdateLength();
         UpdateLrc(0);
+        SyncIsland();
     }
 
     void LoadMeta(string path)
@@ -781,6 +843,8 @@ class MusicForm : Form
         Music.Artist = artist != null ? artist.Text : "";
         Music.HasTrack = index >= 0 && index < playlist.Count;
         Music.Playing = opened && playing && !paused;
+        Music.Index = index;
+        Music.SyncPlaylist(playlist);
     }
 
     void TogglePlay()
