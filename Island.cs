@@ -39,10 +39,11 @@ static class Island
 
     public static void Toggle()
     {
-        AppData.IslandEnabled = !AppData.IslandEnabled;
+        // 灵动岛为常驻主入口，不再允许关闭；保留方法仅确保其可见
+        AppData.IslandEnabled = true;
         AppData.SaveSettings();
         if (TrayApp.Current != null) TrayApp.Current.RefreshIslandState();
-        else SetVisible(AppData.IslandEnabled);
+        else SetVisible(true);
     }
 
     public static void Show()
@@ -75,7 +76,7 @@ static class Island
         if (on) Show(); else Hide();
     }
 
-    public static void SyncFromSettings() { SetVisible(AppData.IslandEnabled); }
+    public static void SyncFromSettings() { SetVisible(true); }   // 常驻，不随旧配置关闭
 
     // 配色 / 消息来源切换后立刻重绘，不必重启
     public static void Refresh()

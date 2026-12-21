@@ -176,7 +176,7 @@ namespace DesktopGrids
         public static int CsRefreshMin = 5;            // 自动重扫间隔（分钟）
         public static string CsHotkeyToggle = "Ctrl+Alt+I"; // 传书主窗显隐全局热键
         public static bool CsOnboarded = false;      // 新手引导是否已完成/跳过（仅首次打开传书弹一次）
-        public static bool IslandEnabled = true;     // 灵动岛：顶部可折叠胶囊，兼作桌面标签容器（默认开，托盘可关）
+        public static bool IslandEnabled = true;     // 灵动岛：常驻主入口（不可关闭；字段仅保留兼容旧配置，加载时强制为 true）
         public static string IslandPalette = "obsidian"; // 8 套双色胶囊配色：obsidian(默认)/pearl/sakura/mint/sky/amber/violet/cocoa
         public static string IslandAnchor = "tc";      // 停靠锚点：tc 顶部居中 / tl 顶部左 / tr 顶部右 / bc 底部居中
         public static int IslandScale = 100;           // 大小：80 / 100 / 140
@@ -394,7 +394,7 @@ namespace DesktopGrids
                     else if (k == "csRefreshMin") { int rm; if (int.TryParse(p[1].Trim(), out rm) && rm >= 1 && rm <= 120) CsRefreshMin = rm; }
                     else if (k == "csHotkeyToggle") CsHotkeyToggle = p[1].Trim();
                     else if (k == "csOnboarded") CsOnboarded = p[1].Trim() != "0";
-                    else if (k == "islandEnabled") IslandEnabled = p[1].Trim() == "1";
+                    else if (k == "islandEnabled") IslandEnabled = true;   // 旧配置里关闭过灵动岛也强制恢复常驻
                     else if (k == "islandPalette")
                     {
                         string pv = p[1].Trim();
@@ -467,6 +467,7 @@ namespace DesktopGrids
             }
             catch { }
             if (!global::IslandPalette.IsValid(IslandPalette)) IslandPalette = "obsidian";
+            IslandEnabled = true;   // 灵动岛为常驻主入口，旧配置 islandEnabled=0 一律忽略
             // 旧配置的该键为空串时补上默认快捷短语
             if (CsAutoAway && CsStatus != "away") CsAutoAway = false;
             if (string.IsNullOrEmpty(CsCustomPhrases)) CsCustomPhrases = "我在开会;我在忙;请稍等";
@@ -563,7 +564,7 @@ namespace DesktopGrids
                 "csRefreshMin=" + CsRefreshMin + Environment.NewLine +
                 "csHotkeyToggle=" + (CsHotkeyToggle ?? "Ctrl+Alt+I") + Environment.NewLine +
                 "csOnboarded=" + (CsOnboarded ? "1" : "0") + Environment.NewLine +
-                "islandEnabled=" + (IslandEnabled ? "1" : "0") + Environment.NewLine +
+                "islandEnabled=1" + Environment.NewLine +
                 "islandPalette=" + IslandPalette + Environment.NewLine +
                 "islandAnchor=" + IslandAnchor + Environment.NewLine +
                 "islandScale=" + IslandScale + Environment.NewLine +
@@ -5166,6 +5167,7 @@ namespace DesktopGrids
             { "desktopShortcut", "创建桌面快捷方式", "Create desktop shortcut" },
             { "wallWidget",     "显示壁纸挂件", "Show wallpaper widget" },
             { "islandWidget",   "显示灵动岛", "Show dynamic island" },
+            { "islandAlwaysOnHint", "灵动岛为常驻主入口，不可关闭", "Dynamic island is always on" },
             { "islandPaletteTitle", "胶囊配色", "Capsule palette" },
             { "islandPalette_smoked", "烟熏玻璃 · 金", "Smoked glass · Gold" },
             { "islandPalette_obsidian", "曜石黑 · 暖橙", "Obsidian (amber)" },
@@ -10511,7 +10513,7 @@ namespace DesktopGrids
             try
             {
                 bool show = !fullscreenNow;
-                Island.SetVisible(show && AppData.IslandEnabled);
+                Island.SetVisible(show);   // 灵动岛常驻，不提供关闭开关；仅全屏/隐藏全部时临时收起
                 if (wallWidget == null || wallWidget.IsDisposed) return;
                 if (show && AppData.ShowWallWidget)
                 {
@@ -10525,7 +10527,7 @@ namespace DesktopGrids
 
         public void RefreshIslandState()
         {
-            if (miIsland != null) miIsland.Checked = AppData.IslandEnabled;
+            if (miIsland != null) miIsland.Checked = true;
             UpdateHubVisibility();
         }
 
@@ -10688,9 +10690,7 @@ namespace DesktopGrids
 
             // ---- 2. 灵动岛 ▸ ----
             miIsland = new ToolStripMenuItem(I18n.T("trayIsland"), Ui.MenuIcon("mini"));
-            miIsland.Checked = AppData.IslandEnabled;
-            ToolStripMenuItem islShow = new ToolStripMenuItem(I18n.T("islandWidget"), Ui.MenuIcon("mini"), delegate { Island.Toggle(); });
-            miIsland.DropDownItems.Add(islShow);
+            miIsland.Checked = true;   // 常驻，不提供「显示灵动岛」关闭项
 
             miIslandPalette = new ToolStripMenuItem(I18n.T("islandPaletteTitle"));
             for (int ip = 0; ip < IslandPalette.Keys.Length; ip++)
@@ -10840,8 +10840,7 @@ namespace DesktopGrids
                 if (miUndo != null) miUndo.Enabled = FileUndo.CanUndo;
                 for (int si = 0; si < sKeys.Length; si++) sItems[si].Checked = AppData.CsStatus == sKeys[si];
                 miCsToggle.Text = CsToggleText();
-                miIsland.Checked = AppData.IslandEnabled;
-                islShow.Checked = AppData.IslandEnabled;
+                miIsland.Checked = true;
                 pinIt.Checked = AppData.IslandPinned;
                 RefreshIslandPaletteMenu();
                 foreach (ToolStripItem ti in anchorRoot.DropDownItems)
@@ -13766,20 +13765,14 @@ namespace DesktopGrids
             wchk.CheckedChanged += delegate { TrayApp.Current.SetWallWidget(wchk.Checked); };
             c3.Controls.Add(wchk);
 
-            CheckBox ichk = new CheckBox();
-            ichk.Text = I18n.T("islandWidget");
-            ichk.ForeColor = Theme.Text;
-            ichk.BackColor = Color.Transparent;
-            ichk.AutoSize = true;
-            ichk.Checked = AppData.IslandEnabled;
-            ichk.Location = new Point(Dpi.S(180), Dpi.S(94));
-            ichk.CheckedChanged += delegate
-            {
-                AppData.IslandEnabled = ichk.Checked;
-                AppData.SaveSettings();
-                if (TrayApp.Current != null) TrayApp.Current.RefreshIslandState();
-            };
-            c3.Controls.Add(ichk);
+            // 灵动岛为常驻主入口（天气 / 音乐 / 待办 / 消息 / 桌面方格都依赖它），不提供关闭开关
+            Label islandHint = new Label();
+            islandHint.Text = I18n.T("islandAlwaysOnHint");
+            islandHint.ForeColor = Theme.Hint;
+            islandHint.Font = new Font("Microsoft YaHei", 8f);
+            islandHint.AutoSize = true;
+            islandHint.Location = new Point(Dpi.S(180), Dpi.S(97));
+            c3.Controls.Add(islandHint);
 
             Button wallReset = Ui.ModernButton(I18n.T("wallWidgetReset"), false);
             wallReset.SetBounds(Dpi.S(22), Dpi.S(124), Dpi.S(132), Dpi.S(28));
