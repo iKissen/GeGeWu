@@ -8596,6 +8596,19 @@ static class CsUi
         public static Color Hint = Theme.Hint;
         public static Color Accent = Theme.Accent;
         public static Color Highlight = Theme.AccentLight;
+        public static Color FieldBg = Color.FromArgb(242, 243, 245);
+        public static Color FieldLine = Color.FromArgb(235, 236, 240);
+        public static Color TrackBg = Color.FromArgb(239, 241, 244);
+        public static Color PillLine = Color.FromArgb(225, 227, 232);
+
+        static Color Mix(Color a, Color b, float t)
+        {
+            if (t < 0f) t = 0f; else if (t > 1f) t = 1f;
+            return Color.FromArgb(
+                (int)Math.Round(a.R + (b.R - a.R) * t),
+                (int)Math.Round(a.G + (b.G - a.G) * t),
+                (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
 
         static FQ() { ApplySkin(); }
 
@@ -8604,6 +8617,11 @@ static class CsUi
             ChatSkin s = ChatSkin.Current;
             Body = s.Body; Head = s.Card; Panel = s.Rail; White = s.Card; Card = s.Card;
             Border = s.Line; Accent = s.Accent; Highlight = s.Highlight;
+            // 搜索条与分段标签按当前皮肤在卡片色和边线色之间取同色系浅色，避免冷灰和皮肤底色冲突
+            FieldBg = Mix(Card, s.Line, 0.22f);
+            FieldLine = Mix(Card, s.Line, 0.65f);
+            TrackBg = Mix(Card, s.Line, 0.45f);
+            PillLine = Mix(Card, s.Line, 0.55f);
             // 传书皮肤全部是浅色表面，文字固定用深墨色/中灰蓝，不跟随全局深色主题，避免白底白字
             Text = Color.FromArgb(31, 35, 41); Hint = Color.FromArgb(106, 114, 128);
         }
@@ -8628,9 +8646,9 @@ static class CsUi
             if (r.Width < 8 || r.Height < 8) return;
             using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(13)))
             {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(242, 243, 245)))
+                using (SolidBrush b = new SolidBrush(FQ.FieldBg))
                     g.FillPath(b, p);
-                Color line = Active ? FQ.Accent : (Color.FromArgb(235, 236, 240));
+                Color line = Active ? FQ.Accent : FQ.FieldLine;
                 using (Pen pen = new Pen(line, Active ? 1.4f : 1f)) g.DrawPath(pen, p);
             }
             base.OnPaint(e);
@@ -8697,7 +8715,7 @@ static class CsUi
             Rectangle t = Track();
             using (GraphicsPath tp = BubblePanel.RoundRect(t, t.Height / 2))
             {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(239, 241, 244)))
+                using (SolidBrush b = new SolidBrush(FQ.TrackBg))
                     g.FillPath(b, tp);
             }
             if (Items.Length == 0) return;
@@ -8712,9 +8730,9 @@ static class CsUi
                 {
                     using (GraphicsPath p = BubblePanel.RoundRect(r, r.Height / 2))
                     {
-                        using (SolidBrush b = new SolidBrush(Color.White))
+                        using (SolidBrush b = new SolidBrush(FQ.Card))
                             g.FillPath(b, p);
-                        using (Pen pen = new Pen(Color.FromArgb(225, 227, 232)))
+                        using (Pen pen = new Pen(FQ.PillLine))
                             g.DrawPath(pen, p);
                     }
                 }
@@ -10467,7 +10485,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             searchPanel.Controls.Add(searchField);
 
             searchBox = new TextBox();
-            searchBox.BackColor = Color.FromArgb(242, 243, 245);
+            searchBox.BackColor = FQ.FieldBg;
             searchBox.ForeColor = FQ.Text;
             searchBox.BorderStyle = BorderStyle.None;
             searchBox.TextChanged += delegate { RefreshContacts(); UpdateSearchHint(); };
@@ -10662,12 +10680,13 @@ pullMsgs();setInterval(pullMsgs,2500);
             if (ipLab != null) ipLab.ForeColor = FQ.Hint;
             if (searchBox != null)
             {
-                searchBox.BackColor = Color.FromArgb(242, 243, 245);
+                searchBox.BackColor = FQ.FieldBg;
                 searchBox.ForeColor = FQ.Text;
             }
+            if (searchField != null) searchField.BackColor = FQ.White;
+            if (tabs != null) { tabs.BackColor = FQ.White; tabs.Invalidate(); }
             if (searchHint != null) { searchHint.ForeColor = FQ.Hint; searchHint.BackColor = searchBox == null ? FQ.White : searchBox.BackColor; }
             if (searchField != null) searchField.Invalidate();
-            if (tabs != null) tabs.Invalidate();
             if (railBtns != null) for (int i = 0; i < railBtns.Length; i++)
             {
                 bool on = i == mode;
