@@ -2855,22 +2855,14 @@ void ShowItemMenu(HitItem h)
     int PagerW() { return S(26); }
     int PagerH() { return S(26); }
 
-    // 右侧竖列页码徽标：只显示页码，不带箭头（与右上快速收起按钮同宽同列，避免箭头混淆）；点击循环翻到下一页
+    // 右侧竖列页码：纯页码文字，不加边框/底色；点击循环翻到下一页
     void DrawPager(Graphics g, Rectangle r, int curPage, int totalPages, IslandPalette.Spec pal, Point mp)
     {
-        bool light = IsLightColor(pal.Bg1);
         bool hov = r.Contains(mp);
-        Color bg = hov ? pal.TileH : pal.Tile;
-        Color bd = hov ? Color.FromArgb(150, pal.Accent) : (light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(26, 255, 255, 255));
         SmoothingMode oldSm = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         try
         {
-            using (GraphicsPath gp = HubForm.RoundedPath(r, S(9)))
-            {
-                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
-                using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, gp);
-            }
             // 页码（紧凑写法 1/3，两位数时自动缩小字号）
             string num = (curPage + 1) + "/" + totalPages;
             float px = 10.5f;
@@ -3122,10 +3114,11 @@ void ShowItemMenu(HitItem h)
         }
         finally { g.Restore(gs); }
 
-        // 右侧竖列页码徽标：与右上「快速收起」同宽同列，位于其正下方；只显示页码，点击循环翻页
+        // 右侧竖列页码：与上方快速收起按钮同列，在图标内容区内垂直居中，留出与上方按钮的间距
         if (pc > 1)
         {
-            Rectangle pr = new Rectangle(right - pagerW, gridTop, pagerW, PagerH());
+            int pagerTop = gridTop + Math.Max(S(10), (areaBottom - gridTop - PagerH()) / 2);
+            Rectangle pr = new Rectangle(right - pagerW, pagerTop, pagerW, PagerH());
             DrawPager(g, pr, PageIndex(), pc, pal, mp);
         }
 
