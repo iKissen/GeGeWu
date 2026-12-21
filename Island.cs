@@ -1067,7 +1067,7 @@ class IslandForm : HubForm
 
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
-    const int ExpW = 720, ExpH = 210, ExpHCompact = 136, ExpHWeather = 262;
+    const int ExpW = 720, ExpH = 210, ExpHCompact = 136, ExpHWeather = 316;
     const int RailW = 64, RailBarW = 11, RailBarX = 0, RailDockX = 19, RailSlotW = 38;
     const int RailTileSz = 22, RailGlyphSz = 18, RailInsetY = 12;
     const int RailViewSlots = 4;
@@ -1508,7 +1508,7 @@ class IslandForm : HubForm
         if (expanded)
         {
             targetW = S(ExpW);
-            // 单行方格：高度收紧到刚好容纳标签行 + 一行图标；双排 / 音乐·待办 / 消息中心保持完整高度；天气页额外加高一行放着装建议
+            // 单行方格：高度收紧到刚好容纳标签行 + 一行图标；双排 / 音乐·待办 / 消息中心保持完整高度；天气页额外加高两行放着装建议与出行建议
             bool compactGrid = modulePage == "grid" && !msgCenterOpen && EffectiveRows() == 1;
             int expH = (modulePage == "weather" && !msgCenterOpen) ? ExpHWeather : ExpH;
             targetH = S(compactGrid ? ExpHCompact : expH);
@@ -4173,13 +4173,101 @@ void ShowItemMenu(HitItem h)
         return false;
     }
 
-    static bool OutfitRainy(CsWeatherInfo w)
+    static bool IsRainCode(int code)
+    {
+        return (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || (code >= 95 && code <= 99);
+    }
+
+    static bool WeatherRainLikely(CsWeatherInfo w)
     {
         if (w == null) return false;
-        int code = -1;
-        if (w.Daily != null && w.Daily.Count > 0) code = w.Daily[0].Code;
-        else if (w.Hourly != null && w.Hourly.Count > 0) code = w.Hourly[0].Code;
-        return (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || (code >= 95 && code <= 99);
+        string txt = (w.Text ?? "").ToLowerInvariant();
+        if (txt.IndexOf("雨") >= 0 || txt.IndexOf("雷") >= 0 || txt.Contains("rain") || txt.Contains("shower") || txt.Contains("drizzle") || txt.Contains("thunder"))
+            return true;
+        if (w.Daily != null && w.Daily.Count > 0 && IsRainCode(w.Daily[0].Code)) return true;
+        if (w.Hourly != null)
+        {
+            DateTime now = DateTime.Now;
+            int nowH = now.Hour;
+            for (int i = 0; i < w.Hourly.Count; i++)
+            {
+                CsHour h = w.Hourly[i];
+                if (h.Time.Date != now.Date) continue;
+                int dh = h.Time.Hour - nowH;
+                if (dh < 0 || dh > 8) continue;
+                if (IsRainCode(h.Code) || h.Precip >= 45) return true;
+            }
+        }
+        return false;
+    }
+
+    static bool SunUmbrellaRecommended(CsWeatherInfo w)
+    {
+        if (w == null) return false;
+        double uv = Math.Max(w.Uv, w.UvMax);
+        if (uv >= 6) return true;
+        string txt = w.Text ?? "";
+        return uv >= 5 && (txt.IndexOf("晴") >= 0 || txt.ToLowerInvariant().Contains("sun") || txt.ToLowerInvariant().Contains("clear"));
+    }
+
+    static bool OutfitRainy(CsWeatherInfo w) { return WeatherRainLikely(w); }
+
+    public static bool WeatherRainLikelyForProbe(CsWeatherInfo w) { return WeatherRainLikely(w); }
+    public static bool SunUmbrellaRecommendedForProbe(CsWeatherInfo w) { return SunUmbrellaRecommended(w); }
+
+    public string WeatherUmbrellaForProbe
+    {
+        get
+        {
+            CsWeatherInfo w = CsWeather.Current;
+            if (w == null) return "";
+            if (WeatherRainLikely(w)) return "rain";
+            return SunUmbrellaRecommended(w) ? "sun" : "none";
+        }
+    }
+
+    public static string UvLevelKey(double uv)
+    {
+        if (uv < 3) return "low";
+        if (uv < 6) return "moderate";
+        if (uv < 8) return "high";
+        if (uv < 11) return "veryhigh";
+        return "extreme";
+    }
+
+    static Color UvAccent(string key)
+    {
+        switch (key)
+        {
+            case "low": return Color.FromArgb(58, 168, 112);
+            case "moderate": return Color.FromArgb(224, 158, 44);
+            case "high": return Color.FromArgb(236, 124, 44);
+            case "veryhigh": return Color.FromArgb(220, 68, 64);
+            default: return Color.FromArgb(146, 72, 190);
+        }
+    }
+
+    public static string AqiLevelKey(int aqi)
+    {
+        if (aqi <= 50) return "excellent";
+        if (aqi <= 100) return "good";
+        if (aqi <= 150) return "light";
+        if (aqi <= 200) return "moderate";
+        if (aqi <= 300) return "heavy";
+        return "severe";
+    }
+
+    static Color AqiAccent(string key)
+    {
+        switch (key)
+        {
+            case "excellent": return Color.FromArgb(52, 168, 108);
+            case "good": return Color.FromArgb(218, 156, 42);
+            case "light": return Color.FromArgb(234, 122, 48);
+            case "moderate": return Color.FromArgb(220, 72, 66);
+            case "heavy": return Color.FromArgb(154, 78, 186);
+            default: return Color.FromArgb(132, 46, 68);
+        }
     }
 
     void OutfitFillStroke(Graphics g, GraphicsPath p, Color fill, Color stroke, float sw)
@@ -4580,6 +4668,137 @@ void ShowItemMenu(HitItem h)
         finally { g.SmoothingMode = old; }
     }
 
+    // ---- 岛内天气页：带伞建议 / 紫外线 / 空气质量 图形化信息条 ----
+    void DrawAdviceText(Graphics g, string text, FontStyle style, Color col, int x, int y, int maxW, float size, float minSize)
+    {
+        if (string.IsNullOrEmpty(text) || maxW < S(10)) return;
+        using (Font fm = F(size, style))
+        {
+            float w = MW(g, text, fm);
+            if (w > maxW) size = Math.Max(minSize, size * maxW / w - 0.15f);
+        }
+        using (Font f = F(size, style)) Txt(g, text, f, col, x, y);
+    }
+
+    void DrawAdviceBadge(Graphics g, Rectangle box, Color tint, string kind)
+    {
+        using (GraphicsPath bp = HubForm.RoundedPath(box, box.Width / 2))
+        using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(box.X, box.Y, box.Width, box.Height + 1),
+            MixColor(tint, Color.White, 0.30f), MixColor(tint, Color.Black, 0.10f), 90f))
+            g.FillPath(bg, bp);
+        using (SolidBrush ring = new SolidBrush(Color.FromArgb(44, 255, 255, 255)))
+            g.FillEllipse(ring, box.X + S(1), box.Y + S(1), box.Width - S(2), box.Height - S(2));
+        Color stroke = Color.FromArgb(245, 255, 255, 255);
+        Color fill = Color.FromArgb(64, 255, 255, 255);
+        float sw = Math.Max(1.1f, Sf(1.35f));
+        float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
+        if (kind == "umbrella")
+        {
+            RectangleF ib = new RectangleF(box.X + box.Width * 0.15f, box.Y + box.Height * 0.13f, box.Width * 0.70f, box.Height * 0.70f);
+            DrawOutfitItem(g, ib, "umbrella", fill, stroke);
+        }
+        else if (kind == "sun")
+        {
+            float r = Sf(3.3f);
+            using (SolidBrush b = new SolidBrush(fill)) g.FillEllipse(b, cx - r, cy - r, r * 2, r * 2);
+            using (Pen p = new Pen(stroke, sw))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
+                for (int i = 0; i < 8; i++)
+                {
+                    double a = i * Math.PI / 4.0;
+                    float x1 = cx + (float)Math.Cos(a) * r * 1.65f, y1 = cy + (float)Math.Sin(a) * r * 1.65f;
+                    float x2 = cx + (float)Math.Cos(a) * r * 2.45f, y2 = cy + (float)Math.Sin(a) * r * 2.45f;
+                    g.DrawLine(p, x1, y1, x2, y2);
+                }
+            }
+        }
+        else
+        {
+            using (Pen p = new Pen(stroke, sw))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+                g.DrawLine(p, cx - Sf(7.2f), cy - Sf(4.4f), cx + Sf(5.6f), cy - Sf(4.4f));
+                g.DrawLine(p, cx - Sf(7.2f), cy, cx + Sf(2.8f), cy);
+                g.DrawLine(p, cx - Sf(4.6f), cy + Sf(4.4f), cx + Sf(6.4f), cy + Sf(4.4f));
+                using (GraphicsPath curl = new GraphicsPath())
+                {
+                    curl.AddArc(cx + Sf(2.8f), cy - Sf(7.0f), Sf(5.2f), Sf(5.2f), 90, 205);
+                    g.DrawPath(p, curl);
+                }
+            }
+        }
+    }
+
+    void DrawWeatherAdviceSeg(Graphics g, Rectangle seg, string kind, Color tint, string title, string val, string sub, IslandPalette.Spec pal, bool light)
+    {
+        int badgeD = S(30);
+        int bx = seg.X + S(10), by = seg.Y + (seg.Height - badgeD) / 2;
+        DrawAdviceBadge(g, new Rectangle(bx, by, badgeD, badgeD), tint, kind);
+        int tx = bx + badgeD + S(8);
+        int maxW = seg.Right - tx - S(8);
+        if (maxW < S(30)) return;
+        Color valCol = light ? MixColor(tint, Color.Black, 0.25f) : MixColor(tint, Color.White, 0.42f);
+        DrawAdviceText(g, title, FontStyle.Regular, pal.Sub, tx, seg.Y + S(5), maxW, 8.4f, 7.2f);
+        DrawAdviceText(g, val, FontStyle.Bold, valCol, tx, seg.Y + S(17), maxW, 11.8f, 8.6f);
+        DrawAdviceText(g, sub, FontStyle.Regular, pal.Sub, tx, seg.Y + S(34), maxW, 8.2f, 7.0f);
+    }
+
+    void DrawWeatherAdvice(Graphics g, Rectangle card, CsWeatherInfo w, IslandPalette.Spec pal, bool light)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            using (GraphicsPath cp = HubForm.RoundedPath(card, S(14)))
+            {
+                Color c1 = light ? MixColor(pal.Bg1, Color.White, 0.42f) : MixColor(pal.Bg2, Color.White, 0.055f);
+                Color c2 = light ? MixColor(pal.Bg2, Color.White, 0.16f) : MixColor(pal.Bg1, pal.Accent, 0.04f);
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(card.X, card.Y, card.Width, card.Height + 1), c1, c2, 0f))
+                    g.FillPath(bg, cp);
+                Color bd = light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(24, 255, 255, 255);
+                using (Pen pen = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(pen, cp);
+            }
+
+            bool rainy = WeatherRainLikely(w);
+            bool sunUmb = !rainy && SunUmbrellaRecommended(w);
+            Color uTint = rainy ? Color.FromArgb(58, 130, 220) : (sunUmb ? Color.FromArgb(238, 142, 48) : Color.FromArgb(64, 168, 136));
+            string uVal = I18n.T(rainy ? "islandAdviceUmbrellaRain" : (sunUmb ? "islandAdviceUmbrellaSun" : "islandAdviceUmbrellaNone"));
+            string uSub = I18n.T(rainy ? "islandAdviceUmbrellaRainSub" : (sunUmb ? "islandAdviceUmbrellaSunSub" : "islandAdviceUmbrellaNoneSub"));
+
+            bool hasUv = w != null && w.Uv >= 0;
+            string uvKey = hasUv ? UvLevelKey(w.Uv) : "";
+            Color uvTint = hasUv ? UvAccent(uvKey) : Color.FromArgb(120, 132, 152);
+            string uvVal = hasUv ? I18n.F("islandAdviceUvValueFmt", Math.Round(w.Uv).ToString("0"), I18n.T("islandAdviceUv_" + uvKey)) : I18n.T("islandAdviceNoData");
+            string uvSub = (hasUv && w.UvMax >= 0) ? I18n.F("islandAdviceUvMaxFmt", Math.Round(w.UvMax).ToString("0")) : "";
+
+            bool hasAqi = w != null && w.Aqi >= 0;
+            string aKey = hasAqi ? AqiLevelKey(w.Aqi) : "";
+            Color aTint = hasAqi ? AqiAccent(aKey) : Color.FromArgb(120, 132, 152);
+            string aVal = hasAqi ? I18n.F("islandAdviceAqiValueFmt", I18n.T("islandAdviceAqi_" + aKey), w.Aqi.ToString()) : I18n.T("islandAdviceNoData");
+            string aSub = (hasAqi && w.Pm25 >= 0) ? I18n.F("islandAdvicePmFmt", w.Pm25.ToString()) : "";
+
+            int segW = card.Width / 3;
+            string[] kinds = { "umbrella", "sun", "air" };
+            Color[] tints = { uTint, uvTint, aTint };
+            string[] titles = { I18n.T("islandAdviceUmbrellaTitle"), I18n.T("islandAdviceUvTitle"), I18n.T("islandAdviceAirTitle") };
+            string[] vals = { uVal, uvVal, aVal };
+            string[] subs = { uSub, uvSub, aSub };
+            for (int i = 0; i < 3; i++)
+            {
+                Rectangle seg = new Rectangle(card.X + i * segW, card.Y, i == 2 ? card.Right - (card.X + i * segW) : segW, card.Height);
+                if (i > 0)
+                {
+                    using (Pen dv = new Pen(light ? Color.FromArgb(24, pal.Text) : Color.FromArgb(24, 255, 255, 255), Math.Max(1f, Sf(1f))))
+                        g.DrawLine(dv, seg.X, card.Y + S(10), seg.X, card.Bottom - S(10));
+                }
+                DrawWeatherAdviceSeg(g, seg, kinds[i], tints[i], titles[i], vals[i], subs[i], pal, light);
+            }
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
     void PaintWeatherPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
     {
         CsWeatherInfo w = HasWeather() ? CsWeather.Current : null;
@@ -4793,14 +5012,16 @@ void ShowItemMenu(HitItem h)
             }
         }
 
-        // 着装建议（图形化）：位于天气卡与页脚之间；天气页单独加高到 ExpHWeather 以留足空间
+        // 着装建议（图形化）+ 带伞 / 紫外线 / 空气质量信息条：位于天气卡与页脚之间；天气页单独加高到 ExpHWeather 以留足空间
         double outfitTemp;
-        if (TryWeatherTemp(w, out outfitTemp))
-        {
-            int outfitH = S(56);
-            int outfitY = footY - S(8) - outfitH;
+        bool hasOutfit = TryWeatherTemp(w, out outfitTemp);
+        int outfitH = S(56);
+        int outfitY = footY - S(8) - outfitH;
+        int adviceH = S(52);
+        int adviceY = outfitY - S(10) - adviceH;
+        DrawWeatherAdvice(g, new Rectangle(left, adviceY, right - left, adviceH), w, pal, light);
+        if (hasOutfit)
             DrawWeatherOutfit(g, new Rectangle(left, outfitY, right - left, outfitH), w, outfitTemp, OutfitBandIndex(outfitTemp), pal, light);
-        }
 
         // 页脚
         using (Font ff = F(8.5f, FontStyle.Regular))

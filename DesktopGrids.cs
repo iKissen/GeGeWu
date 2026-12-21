@@ -253,6 +253,10 @@ namespace DesktopGrids
         public static long WeatherStamp = 0;
         public static string WeatherHourly = "";   // 逐时缓存：yyyy-MM-ddTHH:mm,temp,code,precip;...
         public static string WeatherDaily = "";    // 7 天缓存：yyyy-MM-dd,code,lo,hi;...
+        public static string WeatherUv = "";       // 当前紫外线指数（空=未知）
+        public static string WeatherUvMax = "";    // 今日最高紫外线指数
+        public static string WeatherAqi = "";      // 空气质量 US AQI
+        public static string WeatherPm25 = "";     // PM2.5（μg/m³）
 
         public static void Init()
         {
@@ -475,6 +479,10 @@ namespace DesktopGrids
                     else if (k == "weatherStamp") { long pv; if (long.TryParse(p[1].Trim(), out pv)) WeatherStamp = pv; }
                     else if (k == "weatherHourly") WeatherHourly = p[1].Trim();
                     else if (k == "weatherDaily") WeatherDaily = p[1].Trim();
+                    else if (k == "weatherUv") WeatherUv = p[1].Trim();
+                    else if (k == "weatherUvMax") WeatherUvMax = p[1].Trim();
+                    else if (k == "weatherAqi") WeatherAqi = p[1].Trim();
+                    else if (k == "weatherPm25") WeatherPm25 = p[1].Trim();
                 }
             }
             catch { }
@@ -644,7 +652,11 @@ namespace DesktopGrids
                 "weatherGlyph=" + WeatherGlyph + Environment.NewLine +
                 "weatherStamp=" + WeatherStamp + Environment.NewLine +
                 "weatherHourly=" + WeatherHourly + Environment.NewLine +
-                "weatherDaily=" + WeatherDaily + Environment.NewLine, Encoding.UTF8); }
+                "weatherDaily=" + WeatherDaily + Environment.NewLine +
+                "weatherUv=" + WeatherUv + Environment.NewLine +
+                "weatherUvMax=" + WeatherUvMax + Environment.NewLine +
+                "weatherAqi=" + WeatherAqi + Environment.NewLine +
+                "weatherPm25=" + WeatherPm25 + Environment.NewLine, Encoding.UTF8); }
             catch { }
         }
 
@@ -5381,6 +5393,31 @@ namespace DesktopGrids
             { "islandPageWeatherNo", "暂无天气预报数据", "No forecast data" },
             { "islandPageWeatherToday", "今天", "Today" },
             { "islandOutfitTitle", "着装建议", "Outfit" },
+            { "islandAdviceUmbrellaTitle", "带伞建议", "Umbrella" },
+            { "islandAdviceUmbrellaRain", "带雨伞", "Rain umbrella" },
+            { "islandAdviceUmbrellaSun", "带太阳伞", "Sun umbrella" },
+            { "islandAdviceUmbrellaNone", "不用带伞", "No umbrella" },
+            { "islandAdviceUmbrellaRainSub", "今日有雨", "Rain today" },
+            { "islandAdviceUmbrellaSunSub", "紫外线较强", "Strong UV" },
+            { "islandAdviceUmbrellaNoneSub", "天气适宜", "No need" },
+            { "islandAdviceUvTitle", "紫外线", "UV index" },
+            { "islandAdviceUvValueFmt", "{0} · {1}", "{0} · {1}" },
+            { "islandAdviceUvMaxFmt", "今日最高 {0}", "Today max {0}" },
+            { "islandAdviceUv_low", "弱", "Low" },
+            { "islandAdviceUv_moderate", "中等", "Moderate" },
+            { "islandAdviceUv_high", "强", "High" },
+            { "islandAdviceUv_veryhigh", "很强", "Very high" },
+            { "islandAdviceUv_extreme", "极强", "Extreme" },
+            { "islandAdviceAirTitle", "空气质量", "Air quality" },
+            { "islandAdviceAqiValueFmt", "{0} · {1}", "{0} · {1}" },
+            { "islandAdviceAqi_excellent", "优", "Good" },
+            { "islandAdviceAqi_good", "良", "Moderate" },
+            { "islandAdviceAqi_light", "轻度污染", "Poor" },
+            { "islandAdviceAqi_moderate", "中度污染", "Bad" },
+            { "islandAdviceAqi_heavy", "重度污染", "Very bad" },
+            { "islandAdviceAqi_severe", "严重污染", "Hazardous" },
+            { "islandAdvicePmFmt", "PM2.5 {0}", "PM2.5 {0}" },
+            { "islandAdviceNoData", "暂无数据", "No data" },
             { "islandOutfitRainTip", "今日有雨，出门记得带伞", "Rain today — take an umbrella" },
             { "islandOutfitLabel_freezing", "严寒", "Freezing" },
             { "islandOutfitLabel_cold", "寒冷", "Very cold" },

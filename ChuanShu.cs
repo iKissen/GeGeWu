@@ -8750,6 +8750,7 @@ static class CsUi
         public int Code;
         public int Precip;
         public string Glyph = "☀";
+        public double Uv = -1;
     }
 
     class CsDay
@@ -8768,6 +8769,10 @@ static class CsUi
         public string Glyph = "☀";
         public List<CsHour> Hourly = new List<CsHour>();
         public List<CsDay> Daily = new List<CsDay>();
+        public double Uv = -1;       // 当前紫外线指数（-1=暂无）
+        public double UvMax = -1;    // 今日最高紫外线指数
+        public int Aqi = -1;         // 空气质量 US AQI（-1=暂无）
+        public int Pm25 = -1;        // PM2.5 μg/m³
     }
 
     // 底部天气：ip-api 定位 → open-meteo 取温度/天气码，失败回退 wttr.in；结果缓存 6 小时
@@ -8812,7 +8817,8 @@ static class CsUi
             if (_busy) return;
             if (!force && Current != null && AppData.WeatherStamp > 0 &&
                 (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6 &&
-                Current.Daily.Count > 0 && Current.Hourly.Count > 0) return;
+                Current.Daily.Count > 0 && Current.Hourly.Count > 0 &&
+                Current.Uv >= 0 && Current.UvMax >= 0 && Current.Aqi >= 0) return;
             _busy = true;
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -8830,6 +8836,11 @@ static class CsUi
                     AppData.WeatherStamp = DateTime.Now.Ticks;
                     if (info.Hourly.Count > 0) AppData.WeatherHourly = SaveHourly(info);
                     if (info.Daily.Count > 0) AppData.WeatherDaily = SaveDaily(info);
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    AppData.WeatherUv = info.Uv >= 0 ? info.Uv.ToString("0.#", inv) : "";
+                    AppData.WeatherUvMax = info.UvMax >= 0 ? info.UvMax.ToString("0.#", inv) : "";
+                    AppData.WeatherAqi = info.Aqi >= 0 ? info.Aqi.ToString("0", inv) : "";
+                    AppData.WeatherPm25 = info.Pm25 >= 0 ? info.Pm25.ToString("0", inv) : "";
                     try { AppData.SaveSettings(); } catch { }
                 }
                 if (owner != null && owner.IsHandleCreated)
@@ -8854,14 +8865,30 @@ static class CsUi
 
         static string Get(string url, int timeoutMs)
         {
+            return Get(url, timeoutMs, true);
+        }
+
+        static string Get(string url, int timeoutMs, bool direct)
+        {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
             req.UserAgent = "GeGeWu/1.0";
-            req.Proxy = null;
+            if (direct) req.Proxy = null;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (Stream st = resp.GetResponseStream())
             using (StreamReader sr = new StreamReader(st, Encoding.UTF8))
                 return sr.ReadToEnd();
+        }
+
+        // 部分网络直连 HTTPS 会超时、系统代理又可能证书失败：直连与系统代理互为兜底
+        static string GetResilient(string url, int timeoutMs)
+        {
+            try { return Get(url, timeoutMs, true); }
+            catch
+            {
+                try { return Get(url, timeoutMs, false); }
+                catch { return Get(url, timeoutMs, true); }
+            }
         }
 
         public static string TextFor(int code) { return TextOf(code); }
@@ -8893,6 +8920,7 @@ static class CsUi
                     string[] temps = CleanArr(ArrOf(hb, "temperature_2m"));
                     string[] codes = CleanArr(ArrOf(hb, "weather_code"));
                     string[] prec = CleanArr(ArrOf(hb, "precipitation_probability"));
+                    string[] uvs = CleanArr(ArrOf(hb, "uv_index"));
                     int n = Math.Min(times.Length, Math.Min(temps.Length, codes.Length));
                     DateTime today = DateTime.Today;
                     for (int i = 0; i < n; i++)
@@ -8911,7 +8939,9 @@ static class CsUi
                         h.Code = cv;
                         h.Glyph = GlyphOf(cv);
                         h.Precip = (int)Math.Round(pv);
+                        if (i < uvs.Length) double.TryParse(uvs[i], System.Globalization.NumberStyles.Float, inv, out h.Uv);
                         info.Hourly.Add(h);
+                        if (info.Uv < 0 && dt.Date == DateTime.Today && dt.Hour == DateTime.Now.Hour && h.Uv >= 0) info.Uv = h.Uv;
                     }
                 }
                 Match md = Regex.Match(js, "\"daily\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
@@ -8922,6 +8952,7 @@ static class CsUi
                     string[] codes = CleanArr(ArrOf(db, "weather_code"));
                     string[] his = CleanArr(ArrOf(db, "temperature_2m_max"));
                     string[] los = CleanArr(ArrOf(db, "temperature_2m_min"));
+                    string[] duvs = CleanArr(ArrOf(db, "uv_index_max"));
                     int n = Math.Min(dates.Length, Math.Min(codes.Length, Math.Min(his.Length, los.Length)));
                     for (int i = 0; i < n && i < 7; i++)
                     {
@@ -8938,6 +8969,11 @@ static class CsUi
                         d.Lo = lo;
                         d.Glyph = GlyphOf(cv);
                         info.Daily.Add(d);
+                        if (i == 0 && i < duvs.Length)
+                        {
+                            double uvm;
+                            if (double.TryParse(duvs[i], System.Globalization.NumberStyles.Float, inv, out uvm)) info.UvMax = uvm;
+                        }
                     }
                 }
             }
@@ -9014,6 +9050,11 @@ static class CsUi
                         info.Daily.Add(d);
                     }
                 }
+                double dvv; int ivv;
+                if (!string.IsNullOrEmpty(AppData.WeatherUv) && double.TryParse(AppData.WeatherUv, System.Globalization.NumberStyles.Float, inv, out dvv)) info.Uv = dvv;
+                if (!string.IsNullOrEmpty(AppData.WeatherUvMax) && double.TryParse(AppData.WeatherUvMax, System.Globalization.NumberStyles.Float, inv, out dvv)) info.UvMax = dvv;
+                if (!string.IsNullOrEmpty(AppData.WeatherAqi) && int.TryParse(AppData.WeatherAqi, out ivv)) info.Aqi = ivv;
+                if (!string.IsNullOrEmpty(AppData.WeatherPm25) && int.TryParse(AppData.WeatherPm25, out ivv)) info.Pm25 = ivv;
             }
             catch { }
         }
@@ -9064,6 +9105,27 @@ static class CsUi
             return en;
         }
 
+        static void FetchAirQuality(double lat, double lon, CsWeatherInfo info)
+        {
+            if (info == null) return;
+            try
+            {
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                string u = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" +
+                    lat.ToString("0.####", inv) + "&longitude=" + lon.ToString("0.####", inv) +
+                    "&current=us_aqi,pm2_5&timezone=auto";
+                string js = GetResilient(u, 6000);
+                Match mc = Regex.Match(js, "\"current\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
+                string b = mc.Success ? mc.Groups[1].Value : js;
+                Match ma = Regex.Match(b, "\"us_aqi\"\\s*:\\s*(-?[0-9.]+)");
+                Match mp = Regex.Match(b, "\"pm2_5\"\\s*:\\s*(-?[0-9.]+)");
+                double v;
+                if (ma.Success && double.TryParse(ma.Groups[1].Value, System.Globalization.NumberStyles.Float, inv, out v)) info.Aqi = (int)Math.Round(v);
+                if (mp.Success && double.TryParse(mp.Groups[1].Value, System.Globalization.NumberStyles.Float, inv, out v)) info.Pm25 = (int)Math.Round(v);
+            }
+            catch { }
+        }
+
         static CsWeatherInfo Fetch()
         {
             if (AppData.IntranetMode) return null;
@@ -9077,7 +9139,7 @@ static class CsUi
             {
                 try
                 {
-                    string gj = Get("https://geocoding-api.open-meteo.com/v1/search?name=" +
+                    string gj = GetResilient("https://geocoding-api.open-meteo.com/v1/search?name=" +
                         Uri.EscapeDataString(manual) + "&count=1&language=zh&format=json", 6000);
                     Match mlat = Regex.Match(gj, "\"latitude\"\\s*:\\s*(-?[0-9.]+)");
                     Match mlon = Regex.Match(gj, "\"longitude\"\\s*:\\s*(-?[0-9.]+)");
@@ -9097,7 +9159,9 @@ static class CsUi
             {
                 try
                 {
-                    string ip = Get("http://ip-api.com/json/?fields=status,city,lat,lon&lang=zh-CN", 5000);
+                    string ip = "";
+                    try { ip = Get("http://ip-api.com/json/?fields=status,city,lat,lon&lang=zh-CN", 5000); }
+                    catch { ip = Get("http://ip-api.com/json/?fields=status,city,lat,lon&lang=zh-CN", 5000, false); }
                     Match mc = Regex.Match(ip, "\"city\"\\s*:\\s*\"([^\"]*)\"");
                     Match mlat = Regex.Match(ip, "\"lat\"\\s*:\\s*(-?[0-9.]+)");
                     Match mlon = Regex.Match(ip, "\"lon\"\\s*:\\s*(-?[0-9.]+)");
@@ -9117,15 +9181,16 @@ static class CsUi
                     string u = "https://api.open-meteo.com/v1/forecast?latitude=" +
                         lat.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) + "&longitude=" +
                         lon.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) +
-                        "&current=temperature_2m,weather_code" +
-                        "&hourly=temperature_2m,weather_code,precipitation_probability" +
-                        "&daily=weather_code,temperature_2m_max,temperature_2m_min" +
+                        "&current=temperature_2m,weather_code,uv_index" +
+                        "&hourly=temperature_2m,weather_code,precipitation_probability,uv_index" +
+                        "&daily=weather_code,temperature_2m_max,temperature_2m_min,uv_index_max" +
                         "&forecast_days=7&timezone=auto";
-                    string js = Get(u, 6000);
+                    string js = GetResilient(u, 7000);
                     Match mcur = Regex.Match(js, "\"current\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
                     string cblock = mcur.Success ? mcur.Groups[1].Value : js;
                     Match mt = Regex.Match(cblock, "\"temperature_2m\"\\s*:\\s*(-?[0-9.]+)");
                     Match mw = Regex.Match(cblock, "\"weather_code\"\\s*:\\s*([0-9]+)");
+                    Match mu = Regex.Match(cblock, "\"uv_index\"\\s*:\\s*(-?[0-9.]+)");
                     if (mt.Success)
                     {
                         int code = 3;
@@ -9135,7 +9200,11 @@ static class CsUi
                         info.Temp = Math.Round(double.Parse(mt.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToString("0") + "°";
                         info.Text = TextOf(code);
                         info.Glyph = GlyphOf(code);
+                        double uvNow;
+                        if (mu.Success && double.TryParse(mu.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out uvNow))
+                            info.Uv = uvNow;
                         ParseForecast(js, info);
+                        FetchAirQuality(lat, lon, info);
                         return info;
                     }
                 }
@@ -9147,7 +9216,9 @@ static class CsUi
 
             try
             {
-                string txt = Get("http://wttr.in/?format=%l|%C|%t&lang=zh", 6000).Trim();
+                string txt = "";
+                try { txt = Get("http://wttr.in/?format=%l|%C|%t&lang=zh", 6000).Trim(); }
+                catch { txt = Get("http://wttr.in/?format=%l|%C|%t&lang=zh", 6000, false).Trim(); }
                 string[] p = txt.Split('|');
                 if (p.Length >= 3)
                 {
