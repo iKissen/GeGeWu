@@ -12853,12 +12853,13 @@ namespace DesktopGrids
                 g.Restore(st);
             }
 
-            // 内景与收起态一致：左半圆点（无天气占位）+ 右半时间
+            // 内景与收起态一致：左半「天气」小字（无天气数据占位）+ 右半时间
             int half = cr.Width / 2;
             float cy = cr.Y + cr.Height / 2f;
-            float d = Dpi.S(7);
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(220, sp.OnAccent)))
-                g.FillEllipse(b, cr.X + (half - d) / 2f, cy - d / 2f, d, d);
+            using (Font fw = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
+            using (StringFormat sfw = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (SolidBrush bw = new SolidBrush(sp.OnAccent))
+                g.DrawString(I18n.T("islandStrip_weather"), fw, bw, new RectangleF(cr.X, cr.Y - Dpi.S(1), half, cr.Height), sfw);
             using (Font f = new Font("Microsoft YaHei", 10f, FontStyle.Bold))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             using (SolidBrush b = new SolidBrush(sp.Text))

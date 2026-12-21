@@ -1814,9 +1814,13 @@ class IslandForm : HubForm
         }
         else
         {
-            float d = Sf(8);
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(220, pal.OnAccent)))
-                g.FillEllipse(b, r.X + (half - d) / 2f, cy - d / 2f, d, d);
+            // 无天气数据：左半用「天气」小字占位，说明这一半是天气区
+            using (Font fw = F(10f, FontStyle.Bold))
+            {
+                string wt = I18n.T("islandStrip_weather");
+                float ww = MW(g, wt, fw);
+                Txt(g, wt, fw, pal.OnAccent, r.X + (half - ww) / 2f, cy - fw.GetHeight() / 2f + S(0.5f));
+            }
         }
 
         // 右半：消息区 / 时间
