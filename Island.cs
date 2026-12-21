@@ -15,7 +15,7 @@ using DesktopGrids;
 // · 收起态 = 左右对半的双色胶囊 168×38：左半强调色实块放天气（纯内网/无有效天气回退星期+日期），
 //   右半底色渐变按优先级放活动/喝水提醒 › 格格坞消息（图标 + 角标，1–9、>9 显 9+，可切圆点）› 时间；被窗口压住收 6px 细线
 // · 展开态 = 640 宽：左侧 20px 粗强调线 + 标签行（文档固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
-//   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条）
+//   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条；默认只显示图标，悬停图标才在底部显示文件名）
 // · 标签即方格（继续读写 grids.ini 的 GridCfg）：右键标签 重命名 / 上移 / 下移 / 新建 / 删除，文档固定不可改
 static class Island
 {
@@ -858,7 +858,7 @@ class IslandForm : HubForm
 
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
-    const int ExpW = 640, ExpH1 = 152, ExpH2 = 232, SliderH = 16;
+    const int ExpW = 640, ExpH1 = 132, ExpH2 = 210, SliderH = 16;
     const int Cols = 10, IconSz = 44, ItemH = 68, RowGap = 10;
 
     // 状态
@@ -2208,11 +2208,14 @@ class IslandForm : HubForm
                     if (bmp != null) g.DrawImage(bmp, ir);
                 }
                 catch { }
-                using (Font fl = F(11f, FontStyle.Regular))
+                if (hov)
                 {
-                    string lb = ClipToWidth(g, it.Label, fl, S(58));
-                    float lw = MW(g, lb, fl);
-                    Txt(g, lb, fl, Color.FromArgb(235, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
+                    using (Font fl = F(11f, FontStyle.Regular))
+                    {
+                        string lb = ClipToWidth(g, it.Label, fl, S(58));
+                        float lw = MW(g, lb, fl);
+                        Txt(g, lb, fl, Color.FromArgb(235, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
+                    }
                 }
                 HitItem h = new HitItem();
                 h.R = cr; h.Kind = "item"; h.ItemKey = itemsKey; h.ItemPath = it.Path; h.ItemIsDir = it.IsDir;
