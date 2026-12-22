@@ -196,7 +196,7 @@ echo [1/4] GeGeWu.exe
 /resource:res\share_todo.png,share_todo.png ^
 /resource:res\share_cs_users.png,share_cs_users.png ^
 /resource:res\share_cs_chat.png,share_cs_chat.png ^
-ChuanShu.cs DesktopGrids.cs DownloadManager.cs BtEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
+ChuanShu.cs DesktopGrids.cs Rewards.cs DownloadManager.cs BtEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
 if errorlevel 1 goto err
 echo [2/4] GeGeWuGuard.exe
 "%CSC%" /nologo /target:winexe /codepage:65001 /out:GeGeWuGuard.exe /r:System.dll GeGeWuGuard.cs

@@ -1993,8 +1993,15 @@ namespace DesktopGrids
             return r;
         }
 
-        // 等级唯一权威来源：签名账本里的实际使用天数（AppData.LevelDays 只是它的只读镜像）
-        public static int Index() { return IndexOf(Math.Max(0, AppData.LevelDays)); }
+        // 等级唯一权威来源：签名账本里的实际使用天数（AppData.LevelDays 只是它的只读镜像）；
+// 等级加速包产生的加成天数来自独立签名账本 bonus.ggdat，不修改 level.ggdat 原始天数。
+        public static int Index() { return IndexOf(Math.Max(0, EffectiveDays())); }
+        public static int EffectiveDays()
+        {
+            int bonus = 0;
+            try { bonus = Rewards.BonusDays(); } catch { }
+            return Math.Max(0, AppData.LevelDays) + bonus;
+        }
 
         public static string Name(int i)
         {
@@ -2040,7 +2047,7 @@ namespace DesktopGrids
         {
             int i = Index();
             if (i >= Days.Length - 1) return -1;
-            return Math.Max(0, Days[i + 1] - AppData.LevelDays);
+            return Math.Max(0, Days[i + 1] - EffectiveDays());
         }
 
         public static float Progress()
@@ -2048,7 +2055,7 @@ namespace DesktopGrids
             int i = Index();
             if (i >= Days.Length - 1) return 1f;
             int span = Math.Max(1, Days[i + 1] - Days[i]);
-            float v = (AppData.LevelDays - Days[i]) / (float)span;
+            float v = (EffectiveDays() - Days[i]) / (float)span;
             return Math.Max(0f, Math.Min(1f, v));
         }
 
@@ -2064,14 +2071,18 @@ namespace DesktopGrids
             int n = DaysToNext();
             bool en = AppData.Lang == "en";
             string worn = en ? "\nWearing: " + WornName() : "\n当前佩戴：" + WornName();
+            int bonus = 0;
+            try { bonus = Rewards.BonusDays(); } catch { }
             if (en)
             {
                 string e = "GeGeWu " + Title() + " · " + AppData.LevelDays + " days used";
+                if (bonus > 0) e += " + " + bonus + " boost days";
                 if (n > 0) e += "\n" + n + " days to " + Name(i + 1);
                 else if (n == 0) e += "\nPromotes to " + Name(i + 1) + " tomorrow";
                 return e + worn;
             }
             string s = "格格坞 " + Title() + " · 实际使用 " + AppData.LevelDays + " 天";
+            if (bonus > 0) s += " + 加速 " + bonus + " 天";
             if (n > 0) s += "\n距 " + Name(i + 1) + " 还需 " + n + " 天";
             else if (n == 0) s += "\n明天即可升到 " + Name(i + 1);
             return s + worn;
@@ -3018,6 +3029,9 @@ namespace DesktopGrids
             int nd = Level.DaysToNext();
             string s = (en ? "Current: " : "当前：") + Level.Title()
                 + (en ? " · Actual usage " : " · 实际使用 ") + AppData.LevelDays + (en ? " days" : " 天");
+            int bonusNow = 0;
+            try { bonusNow = Rewards.BonusDays(); } catch { }
+            if (bonusNow > 0) s += (en ? " + boost " : " + 加速 ") + bonusNow + (en ? " days" : " 天");
             if (nd < 0) s += en ? " · Max tier" : " · 已达最高段位";
             else if (nd == 0) s += en ? " · Rank up tomorrow" : " · 明天即可升级";
             else s += (en ? " · " : " · 距 ") + Level.NextName() + (en ? " in " : " 还需 ") + nd + (en ? " days" : " 天");
@@ -5838,6 +5852,16 @@ namespace DesktopGrids
             { "aboutAuthorBlogText", "jianshu.com/u/0004b33328fe", "jianshu.com/u/0004b33328fe" },
             { "aboutShare",       "朋友圈分享", "Share to Moments" },
             { "aboutShareHint",   "生成带二维码的海报，复制后发朋友圈", "Generate a poster with a QR code for Moments" },
+            { "aboutReward",      "积分与奖励", "Points & Rewards" },
+            { "aboutRewardHint",  "梅花积分 · 12 档兑换 · 奖励包导入生效", "Plum points · 12 reward tiers · imported reward packs" },
+            { "aboutManual",      "用户手册", "User Manual" },
+            { "aboutManualHint",  "3 分钟上手 · 灵动岛 · 格格传书 · 常见问题（离线内置）", "Quick start · Island · ChuanShu · FAQ (built in)" },
+            { "aboutOpen",        "打开", "Open" },
+            { "aboutImportPack",  "导入加密奖励包…", "Import encrypted reward pack…" },
+            { "aboutImportTitle", "导入加密定制奖励包", "Import encrypted reward pack" },
+            { "aboutImportFilter", "格格坞加密奖励包 (*.ggwr)|*.ggwr", "GeGeWu encrypted reward pack (*.ggwr)|*.ggwr" },
+            { "emoji_zodiac",     "十二瑞兽 · 国风雅集", "Zodiac Beasts" },
+            { "emoji_festive",    "雪梅迎春 · 双旦呈祥", "Snow Plum · Festive" },
             { "shareTitle",       "分享到朋友圈", "Share to Moments" },
             { "shareDesc",        "已自动生成带二维码的海报，复制或保存后到朋友圈发布即可。", "A poster with a QR code is ready. Copy or save it and post it to Moments." },
             { "sharePosterCap",   "朋友圈分享海报", "Moments share poster" },
@@ -10524,6 +10548,7 @@ namespace DesktopGrids
             }
             try { Notes.Load(); Notes.Restore(); } catch (Exception ex) { AppData.Log("便签初始化失败：" + ex.Message); }
             ChuanShu.EnsureStarted();
+            try { Rewards.Refresh(); } catch { }
             DmData.Init();
             DmEngine.Init();
             RegisterHotkeys();
@@ -13233,9 +13258,29 @@ static class DesktopGuard
         public SkinPicker()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
-            Height = Dpi.S(204);
+            Height = Dpi.S(204 + ImportedExtraUnits());
             BackColor = Theme.FieldBg;
             Cursor = Cursors.Hand;
+        }
+
+        public static int ImportedRows()
+        {
+            int n = 0;
+            try { n = ChatSkin.Imported().Length; } catch { }
+            return (n + 4) / 5;
+        }
+
+        public static int ImportedExtraUnits()
+        {
+            int rows = ImportedRows();
+            return rows > 0 ? 22 + rows * 46 : 0;
+        }
+        public static int ExtraHeight() { return Dpi.S(ImportedExtraUnits()); }
+
+        Rectangle ImportedCell(int j)
+        {
+            int row = j / 5, col = j % 5;
+            return new Rectangle(col * (TileW + Gap), Dpi.S(222 + row * 46), TileW, Dpi.S(36));
         }
 
         int Gap { get { return Dpi.S(6); } }
@@ -13277,6 +13322,14 @@ static class DesktopGuard
                     if (!SolidCell(j).Contains(e.Location)) continue;
                     if (j < ChatSkin.Solids.Length) Pick(ChatSkin.Solids[j].Key);
                     else PickCustom();
+                    base.OnMouseDown(e);
+                    return;
+                }
+                ChatSkin[] imp = ChatSkin.Imported();
+                for (int k = 0; k < imp.Length; k++)
+                {
+                    if (!ImportedCell(k).Contains(e.Location)) continue;
+                    Pick(imp[k].Key);
                     base.OnMouseDown(e);
                     return;
                 }
@@ -13418,25 +13471,59 @@ static class DesktopGuard
                     g.DrawString(nm, f, b, new RectangleF(cell.X, sr.Bottom + Dpi.S(1), cell.Width, Dpi.S(13)),
                         new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
             }
+
+            // 通过 .ggwr 导入的定制皮肤
+            ChatSkin[] imp = ChatSkin.Imported();
+            if (imp.Length > 0)
+            {
+                using (Font cap = new Font("Microsoft YaHei", 7.5f, FontStyle.Bold))
+                    DrawCaption(g, cap, AppData.Lang == "en" ? "Custom skins" : "定制皮肤（奖励包导入）", Dpi.S(204));
+                for (int k = 0; k < imp.Length; k++)
+                {
+                    ChatSkin s = imp[k];
+                    bool on = s.Key == selected;
+                    Rectangle r = ImportedCell(k);
+                    using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(7)))
+                    {
+                        using (SolidBrush b = new SolidBrush(s.Body)) g.FillPath(b, p);
+                        using (SolidBrush b = new SolidBrush(s.Accent))
+                        {
+                            g.FillRectangle(b, r.X + Dpi.S(6), r.Y + Dpi.S(7), Dpi.S(20), Dpi.S(6));
+                            g.FillRectangle(b, r.X + Dpi.S(15), r.Y + Dpi.S(16), Dpi.S(20), Dpi.S(6));
+                        }
+                        using (Pen pen = new Pen(on ? s.Accent : Theme.Border, on ? 2f : 1f)) g.DrawPath(pen, p);
+                    }
+                    using (Font f = new Font("Microsoft YaHei", 7.5f, on ? FontStyle.Bold : FontStyle.Regular))
+                    using (SolidBrush b = new SolidBrush(on ? s.Accent : Theme.Text))
+                        g.DrawString(SkinText(s), f, b, new RectangleF(r.X, r.Y + Dpi.S(22), r.Width, Dpi.S(13)),
+                            new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
+                }
+            }
         }
     }
 
     // 表情包缩略图选择
     class EmotePackPicker : Control
     {
-        string selected = "classic";
+        string selected = "zodiac";
         public event EventHandler SelectedChanged;
         public string Selected { get { return selected; } set { selected = value; Invalidate(); } }
 
         public EmotePackPicker()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
-            Height = Dpi.S(86);
+            Height = Dpi.S(86) + ExtraHeight();
             BackColor = Theme.FieldBg;
             Cursor = Cursors.Hand;
         }
 
-        int Cols { get { return 4; } }
+        public static int ExtraHeight()
+        {
+            int rows = (CsEmoji.Packs.Length + 4) / 5;
+            return rows > 2 ? Dpi.S((rows - 2) * 40) : 0;
+        }
+
+        int Cols { get { return 5; } }
         int Rows { get { return (CsEmoji.Packs.Length + Cols - 1) / Cols; } }
 
         Rectangle Cell(int i)
@@ -14362,6 +14449,9 @@ static class DesktopGuard
 
             Label lvDays = new Label();
             lvDays.Text = (AppData.Lang == "en" ? "Actual usage " : "实际使用 ") + AppData.LevelDays + (AppData.Lang == "en" ? " days" : " 天");
+            int lvBonus0 = 0;
+            try { lvBonus0 = Rewards.BonusDays(); } catch { }
+            if (lvBonus0 > 0) lvDays.Text += (AppData.Lang == "en" ? " + boost " : " + 加速 ") + lvBonus0 + (AppData.Lang == "en" ? " days" : " 天");
             lvDays.ForeColor = Theme.Hint;
             lvDays.TextAlign = ContentAlignment.MiddleRight;
             lvDays.Location = new Point(lvCard.Width - Dpi.S(190), Dpi.S(37));
@@ -15486,22 +15576,25 @@ static class DesktopGuard
             }
 
             // 卡片 6：显示（皮肤 / 表情包）
-            Panel cDisp = Card(y, Dpi.S(352));
-            y += Dpi.S(352 + 24 + 8);
+            int skinExtra = SkinPicker.ExtraHeight();
+            int packExtra = EmotePackPicker.ExtraHeight();
+            int dispExtra = skinExtra + packExtra;
+            Panel cDisp = Card(y, Dpi.S(352 + dispExtra));
+            y += Dpi.S(352 + dispExtra + 24 + 8);
             CsLabel(cDisp, I18n.T("csChatSkin"), 24);
             SkinPicker skin = new SkinPicker();
             skin.Selected = ChatSkin.Get(AppData.CsSkin).Key;
-            skin.SetBounds(Dpi.S(150), Dpi.S(8), Dpi.S(300), Dpi.S(204));
+            skin.SetBounds(Dpi.S(150), Dpi.S(8), Dpi.S(300), Dpi.S(204 + skinExtra));
             skin.SelectedChanged += delegate
             {
                 AppData.CsSkin = skin.Selected;
                 Save(); ChuanShu.ApplySkin();
             };
             cDisp.Controls.Add(skin);
-            CsLabel(cDisp, I18n.T("csEmotePack"), 254);
+            CsLabel(cDisp, I18n.T("csEmotePack"), 254 + dispExtra);
             EmotePackPicker pack = new EmotePackPicker();
             pack.Selected = CsEmoji.Get(AppData.CsEmotePack).Key;
-            pack.SetBounds(Dpi.S(150), Dpi.S(240), Dpi.S(300), Dpi.S(86));
+            pack.SetBounds(Dpi.S(150), Dpi.S(240 + dispExtra), Dpi.S(300), Dpi.S(86) + packExtra);
             pack.SelectedChanged += delegate
             {
                 AppData.CsEmotePack = pack.Selected;
@@ -15512,7 +15605,7 @@ static class DesktopGuard
             dispHint.ForeColor = Theme.Hint; dispHint.AutoSize = false;
             dispHint.Font = new Font("Microsoft YaHei", 8f);
             // 固定宽度并允许折行：英文文案比中文长很多，AutoSize 会顶出卡片右边界
-            dispHint.SetBounds(Dpi.S(22), Dpi.S(326), Math.Max(Dpi.S(200), cDisp.Width - Dpi.S(44)), Dpi.S(40));
+            dispHint.SetBounds(Dpi.S(22), Dpi.S(326 + dispExtra), Math.Max(Dpi.S(200), cDisp.Width - Dpi.S(44)), Dpi.S(40));
             dispHint.Text = I18n.T("csDisplayHint");
             cDisp.Controls.Add(dispHint);
 
@@ -15796,7 +15889,7 @@ static class DesktopGuard
             CsLabel(cDisp, "表情包", 56);
             string[] packNames = new string[CsEmoji.Packs.Length];
             for (int pi0 = 0; pi0 < packNames.Length; pi0++) packNames[pi0] = CsEmoji.Label(CsEmoji.Packs[pi0]);
-            ComboBox pack = CsCombo(cDisp, packNames, CsEmoji.Get(AppData.CsEmotePack).Name, 52);
+            ComboBox pack = CsCombo(cDisp, packNames, CsEmoji.Label(CsEmoji.Get(AppData.CsEmotePack)), 52);
             pack.SelectedIndexChanged += delegate
             {
                 int pi = pack.SelectedIndex;
@@ -15966,6 +16059,33 @@ static class DesktopGuard
             if (aboutContactChip != null && !aboutContactChip.IsDisposed) aboutContactChip.Invalidate();
         }
 
+        Panel BuildAboutEntry(int top, string name, string titleKey, string hintKey, string btnName, EventHandler onClick)
+        {
+            Panel p = Card(top, Dpi.S(74));
+            p.Name = name;
+            Label title = new Label();
+            title.Text = I18n.T(titleKey);
+            title.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
+            title.ForeColor = Theme.Text;
+            title.AutoSize = true;
+            title.Location = new Point(Dpi.S(22), Dpi.S(15));
+            p.Controls.Add(title);
+            Label hint = new Label();
+            hint.Text = I18n.T(hintKey);
+            hint.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Regular);
+            hint.ForeColor = Theme.Hint;
+            hint.AutoSize = true;
+            hint.Location = new Point(Dpi.S(22), Dpi.S(42));
+            p.Controls.Add(hint);
+            Button btn = Ui.ModernButton(I18n.T("aboutOpen"), true);
+            btn.Name = btnName;
+            btn.Size = new Size(Dpi.S(104), Dpi.S(36));
+            btn.Location = new Point(p.Width - Dpi.S(104) - Dpi.S(22), (p.Height - Dpi.S(36)) / 2);
+            btn.Click += onClick;
+            p.Controls.Add(btn);
+            return p;
+        }
+
         void BuildAbout()
         {
             if (aboutAuthorTimer != null) { try { aboutAuthorTimer.Stop(); aboutAuthorTimer.Dispose(); } catch { } aboutAuthorTimer = null; }
@@ -16024,6 +16144,25 @@ static class DesktopGuard
             ver.Size = new Size(Math.Max(textW, Dpi.S(240)), Dpi.S(22));
             card.Controls.Add(ver);
 
+            try { Rewards.Refresh(); } catch { }
+            RewardRecord wornNp = null;
+            try { wornNp = Rewards.WornNameplate(); } catch { }
+            if (wornNp != null && !string.IsNullOrEmpty(wornNp.Text))
+            {
+                Label npl = new Label();
+                npl.Name = "aboutNameplate";
+                npl.Text = wornNp.Text;
+                npl.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
+                npl.ForeColor = Theme.Accent;
+                npl.BackColor = Theme.AccentLight;
+                npl.TextAlign = ContentAlignment.MiddleCenter;
+                npl.AutoSize = false;
+                int npw = Math.Min(Dpi.S(150), Math.Max(Dpi.S(72), TextRenderer.MeasureText(npl.Text, npl.Font, new Size(1000, 100), TextFormatFlags.NoPadding).Width + Dpi.S(20)));
+                npl.Size = new Size(npw, Dpi.S(22));
+                npl.Location = new Point(card.Width - npw - Dpi.S(18), Dpi.S(38));
+                card.Controls.Add(npl);
+            }
+
             Label sl = new Label();
             sl.Tag = "aboutBackLabel";
             sl.Text = I18n.T("slogan");
@@ -16044,8 +16183,15 @@ static class DesktopGuard
             feat.Size = new Size(card.Width, Dpi.S(24));
             card.Controls.Add(feat);
 
-            // 朋友圈分享：放在主卡片下方常显（不折叠进高级），自动生成带简书文章二维码的海报
-            int shareTop = card.Top + card.Height + Dpi.S(18);
+            // 积分与奖励 / 用户手册：主卡片下常显入口
+            int entryTop = card.Top + card.Height + Dpi.S(14);
+            Panel rewardCard = BuildAboutEntry(entryTop, "aboutRewardCard", "aboutReward", "aboutRewardHint", "aboutRewardButton",
+                delegate { using (RewardsForm rf = new RewardsForm()) rf.ShowDialog(this); });
+            Panel manualCard = BuildAboutEntry(rewardCard.Top + rewardCard.Height + Dpi.S(14), "aboutManualCard", "aboutManual", "aboutManualHint", "aboutManualButton",
+                delegate { using (UserManualForm mf = new UserManualForm()) mf.ShowDialog(this); });
+
+            // 朋友圈分享：放在入口卡片下方常显（不折叠进高级），自动生成带简书文章二维码的海报
+            int shareTop = manualCard.Top + manualCard.Height + Dpi.S(18);
             Panel shareCard = Card(shareTop, Dpi.S(74));
             shareCard.Name = "aboutShareCard";
             Label shareTitle = new Label();
@@ -16146,6 +16292,26 @@ static class DesktopGuard
             uninstall.Location = new Point(rowX + chkW + btnGap + ctcW + btnGap, rowY);
             uninstall.Click += delegate { TrayApp.Current.UninstallNow(); };
             actCard.Controls.Add(uninstall);
+
+            // 导入加密定制奖励包（.ggwr）：AES-256-CBC + HMAC-SHA256，绑定本机安装指纹，防重放
+            Button impPack = Ui.ModernButton(I18n.T("aboutImportPack"), false);
+            impPack.Name = "aboutImportPackButton";
+            impPack.Size = new Size(Dpi.S(220), btnH);
+            impPack.Location = new Point((actCard.Width - Dpi.S(220)) / 2, Dpi.S(78));
+            impPack.Click += delegate
+            {
+                using (OpenFileDialog ofd = new OpenFileDialog())
+                {
+                    ofd.Title = I18n.T("aboutImportTitle");
+                    ofd.Filter = I18n.T("aboutImportFilter");
+                    if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                    RewardPackResult rr = RewardPack.Import(ofd.FileName);
+                    try { RewardPack.ClearCache(); } catch { }
+                    MsgBox.Show(this, rr.Message, I18n.T("aboutImportTitle"), MessageBoxButtons.OK,
+                        rr.Ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                }
+            };
+            actCard.Controls.Add(impPack);
 
             // 作者署名浮层：默认隐藏，出现在联系作者按钮下方（向上小箭头）；悬停/点击联系作者才出现
             int popW = Dpi.S(320), popH = Dpi.S(92), arrowH = Dpi.S(8);

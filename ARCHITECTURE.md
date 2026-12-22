@@ -147,6 +147,7 @@ Windows 桌面效率套件，四大模块 + 便签：
 ```
 DesktopGrids.cs     格格桌面 / 托盘 / 设置 / I18n / 皮肤 / 宝盒 / 等级
 ChuanShu.cs         格格传书（网络、聊天窗、形象、头像、远程、收件箱）
+Rewards.cs          梅花积分账本 / 奖励中心 / 加速账本 / .ggwr 加密奖励包 / 离线用户手册
 DownloadManager.cs  格格极磁（任务、面板、浏览器桥、HLS）
 BtEngine.cs         BT：BEncode / Tracker / DHT / Peer / 分片校验
 GgDb.cs             嵌入式文件数据库（gege.db）
@@ -159,3 +160,54 @@ _test/**            历史探针（DPI/拖拽/DB/离线/安装等）
 build.bat           一键构建（GeGeWu.exe / Uninstall.exe / Setup.exe）
 README.md           功能与逐轮改动记录
 ```
+
+---
+
+## 7. 梅花积分、等级加速与 `.ggwr` 加密奖励包（2026-12-22）
+
+### 7.1 账本与数据文件（均位于 `data\`）
+
+| 文件 | 格式 | 作用 |
+| --- | --- | --- |
+| `rewards.ggdat` | `GGWU-RWD1` + UTF-8 行文本 + HMAC-SHA256；字段 `balance` / `earned` / `claimed` / `nonces` / `redemptions` / `records` | 积分余额、已领取里程碑、防重放 nonce、年度兑换额度、已导入/已兑奖励记录 |
+| `bonus.ggdat` | `GGWU-BON1` + 同签名结构 | D 类等级加速记录；每条含 `id,tier,mult,days,start,end` |
+| `install.id` | 32 位随机十六进制，首次使用自动生成 | 本机安装指纹；与 `Environment.MachineName.ToLowerInvariant()` 用 `|` 拼接成 `UidMaterial()` |
+| `rewards\packs\<id>\<i>.png` | 原始 PNG | 导入的定制表情包图片（1–12 枚，每枚 ≤2MB） |
+
+- 积分一次性结算：`Rewards.Refresh()` 幂等；新手引导 +20；等级里程碑共 11 档（按当前 `Level.Index()` 对所有已达成档位结算，不重复发）；好友 3/8/15/30 人 +30/+80/+150/+300（按 `CsStore.Peers` 的 RemoteUid 去重）；传书首次文字 +10、首次文件/截图 +20、首次建群/加群 +20、累计 100 条消息 +40；全部拿满 3440 分。
+- 双旦活动 `2026-12-24`–`2027-01-03`：活动期内新达成里程碑按 ×1.2 四舍五入结算，过期后再以 ×1.0 结算剩余里程碑。
+- 12 档：A1 180 / A2 360 / A3 600（定制表情包）；B1 120 / B2 260 / B3 420（传书皮肤）；C1 120 / C2 240 / C3 420（身份铭牌）；D1 60（×1.25 3 天）/ D2 150（×1.5 7 天）/ D3 300（×2.0 3 天）。A/B/C 每类每自然年限 1 批次；D 可重复，待激活，按 `NextStartDate` 顺延，多包同时生效封顶 ×2。
+- 等级显示：`Level.EffectiveDays() = max(0, LevelDays) + Rewards.BonusDays()`；加速天数取已生效自然日与封顶时长中较小者，按该包倍数四舍五入为额外天数。
+
+### 7.2 `.ggwr` 容器二进制格式
+
+```
+偏移   长度        内容
+0      5 ASCII     "GGWR1"
+5      1 uint8     版本号 = 1
+       7 × (uint16 LE 长度 + UTF-8 字节)：rewardId, type, name, uidHash, salt, nonce, expires
+       int32 LE    密文字节数 payloadLen
+       payloadLen  AES-256-CBC(PKCS7) 密文
+32                   HMAC-SHA256 标签（对前面全部原始字节计算）
+```
+
+- 约束：文件 ≤30MB；`payloadLen` 1–25MB；`expires` 为空表示不过期，否则 `yyyy-MM-dd`（当天仍有效）。
+- `salt` 为随机字节的 Base64；`nonce` 为 16 字节随机 IV 的 Base64，同时参与防重放键 `rewardId + "|" + nonce`。
+- 密钥派生（Encrypt-then-MAC）：
+  - `master = HMAC-SHA256(Secret, "GGWR-KEY|" + UidMaterial() + "|" + salt)`
+  - `encKey = HMAC-SHA256(master, "enc")`，`macKey = HMAC-SHA256(master, "mac")`
+  - `uidHash = HMAC-SHA256(Secret, "uid|" + UidMaterial())`，十六进制字符串写入包头。
+- 解密后的明文为 UTF-8 `key=value` 行文本，`type` 必须与包头一致，`name` 可覆盖显示名。支持四类：
+  - `sticker_pack`：`type=sticker_pack`、`count=1..12`、`img0=PNG的Base64`…；每枚校验 PNG 魔数 `89 50 4E 47`；落盘 `rewards\packs\<id>\<i>.png`，分配 `slot` 0–31（满则 `quota`），`CsEmoji` 生成动态包 `ggwr_<id>`；图标 PUA 码位 `0xE800 + slot*64 + idx`（`Span=64`，`slot` 0–31，`idx` 0–11）。
+  - `skin`：`color=R,G,B`（0–255），动态键 `ggwr_<id>`；`ChatSkin.Get` 据此生成 `FromSolid(..., "imported")`，换肤面板显示在「定制皮肤」区。
+  - `nameplate`：`text`（≤12 字，超出截断）与可选 `color=R,G,B`；在奖励中心佩戴或卸下，资料卡与关于页展示。
+  - `boost`：`tier=D1|D2|D3`；导入后为待激活，激活写入 `bonus.ggdat`。
+- 导入校验顺序与失败码：`io`（文件/读写异常）、`size`、`format`（扩展名非 `.ggwr`、魔数/版本/字段/载荷/类型/颜色/PNG 校验失败）、`expired`、`device`（`uidHash` 与本机不符）、`tamper`（HMAC 或解密失败）、`replayed`（nonce 已用）、`quota`（表情包槽位已满）。
+- 入口：偏好设置 → 关于 → 高级 →「导入加密奖励包…」，文件对话框仅过滤 `*.ggwr`；拒绝普通 ZIP/JSON/改后缀文件。导入成功后：表情包立即进入聊天表情面板；皮肤可在换肤列表或奖励中心应用；铭牌可佩戴；加速包待激活。
+- 安全边界：该机制用于防误改、防重放、绑定安装与设备，不是抗逆向的强 DRM——个人版完全开源，`Secret` 随客户端分发，签发工具仅由作者保留以控制发放流程。
+
+### 7.3 内置表情包与手册
+
+- `CsEmoji.BuiltinPacks` 共 10 套；`default` 映射到 `zodiac`：「十二瑞兽 · 国风雅集」48 枚（12 生肖 × 拜年/比心/加油/晚安）；「雪梅迎春 · 双旦呈祥」8 枚（圣诞树、雪人、礼物、梅花、灯笼、铃铛、驯鹿、红包）。全部由 `EmojiArt.DrawZodiac / DrawFestive` 矢量绘制。
+- `CsEmoji.Packs` 动态合并内置 10 套 + 导入包 `ggwr_<id>`；`IndexOfKey` 替代 `Array.IndexOf` 以支持动态包选择。
+- `UserManualForm`：内置离线手册，5 章（3 分钟上手 / 灵动岛技巧 / 格格传书技巧 / 其他组件与个性设置 / 梅花积分、奖励与常见问题），支持全文搜索；关于页「用户手册」卡片打开。

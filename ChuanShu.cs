@@ -3127,12 +3127,42 @@ namespace DesktopGrids
 
         public static ChatSkin Get(string key)
         {
+            string raw = key ?? "";
+            if (raw.StartsWith("ggwr_"))
+            {
+                string col = Rewards.SkinColor(raw);
+                if (!string.IsNullOrEmpty(col))
+                {
+                    string[] a = col.Split(',');
+                    int r, g, b;
+                    if (a.Length == 3 && int.TryParse(a[0], out r) && int.TryParse(a[1], out g) && int.TryParse(a[2], out b))
+                        return FromSolid(raw, Rewards.SkinName(raw), Color.FromArgb(r, g, b), "imported");
+                }
+                return All[0];
+            }
             string k = string.IsNullOrEmpty(key) ? "cloud" : key.ToLowerInvariant();
             if (k == "default") k = "cloud";
             if (k == "custom") return Custom;
             foreach (ChatSkin s in All) if (s.Key == k) return s;
             foreach (ChatSkin s in Solids) if (s.Key == k) return s;
             return All[0];
+        }
+
+        // 已通过 .ggwr 导入的传书皮肤（出现在换肤面板的「定制皮肤」区）
+        public static ChatSkin[] Imported()
+        {
+            try
+            {
+                List<RewardRecord> l = Rewards.ImportedSkins();
+                List<ChatSkin> r = new List<ChatSkin>();
+                foreach (RewardRecord rec in l)
+                {
+                    string key = "ggwr_" + rec.Id;
+                    if (rec != null && !string.IsNullOrEmpty(rec.Color)) r.Add(Get(key));
+                }
+                return r.ToArray();
+            }
+            catch { return new ChatSkin[0]; }
         }
 
         public static ChatSkin Current { get { return Get(AppData.CsSkin); } }
@@ -3948,7 +3978,7 @@ namespace DesktopGrids
 
     static class CsEmoji
     {
-        public static readonly CsEmojiPack[] Packs = new CsEmojiPack[] {
+        public static readonly CsEmojiPack[] BuiltinPacks = new CsEmojiPack[] {
             new CsEmojiPack("super", "超级表情", EmojiArt.Tokens(0, 48)),
             new CsEmojiPack("small", "小黄脸表情", EmojiArt.Tokens(1, 64)),
             new CsEmojiPack("classic", "经典表情", EmojiArt.Tokens(2, 64)),
@@ -3956,15 +3986,48 @@ namespace DesktopGrids
             new CsEmojiPack("round", "圆脸萌", EmojiArt.Tokens(4, 32)),
             new CsEmojiPack("mood", "心情日记", EmojiArt.Tokens(5, 32)),
             new CsEmojiPack("festival", "节日祝福", EmojiArt.Tokens(6, 32)),
-            new CsEmojiPack("animal", "软萌动物", EmojiArt.Tokens(7, 24))
+            new CsEmojiPack("animal", "软萌动物", EmojiArt.Tokens(7, 24)),
+            new CsEmojiPack("zodiac", "十二瑞兽 · 国风雅集", EmojiArt.Tokens(8, 48)),
+            new CsEmojiPack("festive", "雪梅迎春 · 双旦呈祥", EmojiArt.Tokens(9, 8))
         };
+
+        // 内置 10 套 + 通过 .ggwr 导入的定制表情包（运行时动态追加）
+        public static CsEmojiPack[] Packs
+        {
+            get
+            {
+                List<CsEmojiPack> l = new List<CsEmojiPack>(BuiltinPacks);
+                try
+                {
+                    foreach (RewardRecord r in RewardPack.ImportedPacks())
+                    {
+                        if (r == null || r.Slot < 0 || r.Count < 1) continue;
+                        string[] toks = EmojiArt.CustomTokens(r.Slot, Math.Min(r.Count, EmojiArt.Span));
+                        l.Add(new CsEmojiPack("ggwr_" + r.Id, r.Name, toks));
+                    }
+                }
+                catch { }
+                return l.ToArray();
+            }
+        }
 
         public static CsEmojiPack Get(string key)
         {
-            string k = string.IsNullOrEmpty(key) ? "classic" : key.ToLowerInvariant();
-            if (k == "default") k = "classic";
-            foreach (CsEmojiPack p in Packs) if (p.Key == k) return p;
-            return Packs[0];
+            CsEmojiPack[] packs = Packs;
+            string raw = key ?? "";
+            string k = raw.Length == 0 ? "zodiac" : raw.ToLowerInvariant();
+            if (k == "default") k = "zodiac";
+            foreach (CsEmojiPack p in packs) if (p.Key.ToLowerInvariant() == k) return p;
+            return packs[0];
+        }
+
+        public static int IndexOfKey(string key)
+        {
+            CsEmojiPack[] packs = Packs;
+            string k = string.IsNullOrEmpty(key) ? "zodiac" : key.ToLowerInvariant();
+            if (k == "default") k = "zodiac";
+            for (int i = 0; i < packs.Length; i++) if (packs[i].Key.ToLowerInvariant() == k) return i;
+            return 0;
         }
 
         public static string Label(CsEmojiPack p)
@@ -4011,8 +4074,10 @@ namespace DesktopGrids
     static class EmojiArt
     {
         const int Base = 0xE100;
-        const int Span = 64;            // 每套 64 个码位
-        public const int PackCount = 8;
+        public const int Span = 64;            // 每套 64 个码位
+        public const int PackCount = 10;       // 8 套原有 + 十二瑞兽 + 双旦
+        public const int CustomBase = 0xE800;  // 导入的定制表情包使用独立私有区段
+        public const int MaxCustomPacks = 32;
 
         public static string[] Tokens(int pack, int count)
         {
@@ -4022,23 +4087,265 @@ namespace DesktopGrids
             return a;
         }
 
-        public static bool IsToken(char c) { return c >= Base && c < Base + Span * PackCount; }
+        public static string[] CustomTokens(int slot, int count)
+        {
+            if (count > Span) count = Span;
+            if (count < 0) count = 0;
+            string[] a = new string[count];
+            for (int i = 0; i < count; i++) a[i] = ((char)(CustomBase + slot * Span + i)).ToString();
+            return a;
+        }
+
+        public static bool IsToken(char c)
+        {
+            if (c >= Base && c < Base + Span * PackCount) return true;
+            return c >= CustomBase && c < CustomBase + Span * MaxCustomPacks;
+        }
 
         public static void DrawToken(Graphics g, string token, Rectangle r)
         {
             if (string.IsNullOrEmpty(token) || token.Length != 1 || !IsToken(token[0])) return;
-            int code = token[0] - Base;
-            int pack = code / Span, idx = code % Span;
+            int raw = token[0];
             GraphicsState st = g.Save();
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.TranslateTransform(r.X, r.Y);
             g.ScaleTransform(r.Width / 64f, r.Height / 64f);
-            if (pack == 7) DrawAnimal(g, idx % 24);
+            if (raw >= CustomBase)
+            {
+                int cc = raw - CustomBase;
+                int slot = cc / Span, ci = cc % Span;
+                DrawCustom(g, slot, ci);
+                g.Restore(st);
+                return;
+            }
+            int code = raw - Base;
+            int pack = code / Span, idx = code % Span;
+            if (pack == 8) DrawZodiac(g, idx);
+            else if (pack == 9) DrawFestive(g, idx);
+            else if (pack == 7) DrawAnimal(g, idx % 24);
             else if (pack == 3) DrawEmoji(g, idx);
             else if (pack == 2 && idx >= 32) DrawEmoji(g, idx - 32);
             else DrawFace(g, pack, idx);
             g.Restore(st);
+        }
+
+        static void DrawCustom(Graphics g, int slot, int idx)
+        {
+            try
+            {
+                RewardRecord rec = Rewards.PackBySlot(slot);
+                if (rec == null || idx >= rec.Count) return;
+                Bitmap b = RewardPack.PackBitmap(rec, idx);
+                if (b != null) g.DrawImage(b, 0, 0, 64, 64);
+            }
+            catch { }
+        }
+
+        // 十二瑞兽：12 生肖 × 4 动作（拜年 / 比心 / 加油 / 晚安），共 48 枚
+        static readonly string[] ZodiacGlyph = { "鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪" };
+        static readonly string[] ZodiacAct = { "拜年", "比心", "加油", "晚安" };
+        static readonly Color[] ZodiacBg = {
+            Color.FromArgb(255,221,186), Color.FromArgb(236,214,176), Color.FromArgb(255,206,154),
+            Color.FromArgb(247,225,232), Color.FromArgb(214,236,244), Color.FromArgb(196,226,190),
+            Color.FromArgb(250,230,176), Color.FromArgb(238,232,214), Color.FromArgb(244,206,168),
+            Color.FromArgb(250,214,176), Color.FromArgb(228,206,170), Color.FromArgb(248,216,210)
+        };
+        static readonly Color[] ZodiacDeep = {
+            Color.FromArgb(178,110,72), Color.FromArgb(140,108,68), Color.FromArgb(190,96,40),
+            Color.FromArgb(176,96,124), Color.FromArgb(58,132,158), Color.FromArgb(60,128,76),
+            Color.FromArgb(176,124,32), Color.FromArgb(140,132,100), Color.FromArgb(178,104,52),
+            Color.FromArgb(166,96,44), Color.FromArgb(138,102,56), Color.FromArgb(170,86,86)
+        };
+
+        static void DrawZodiac(Graphics g, int idx)
+        {
+            int a = (idx / 4) % 12, act = idx % 4;
+            Color bg = ZodiacBg[a], deep = ZodiacDeep[a];
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(30, 40, 25, 10))) g.FillEllipse(sh, 6, 8, 54, 54);
+            Rectangle rr = new Rectangle(4, 3, 56, 56);
+            using (LinearGradientBrush lb = new LinearGradientBrush(rr, MixCol(Color.White, bg, 0.25f), bg, 60f))
+                g.FillEllipse(lb, rr);
+            using (Pen gold = new Pen(Color.FromArgb(212, 168, 82), 2.6f)) g.DrawEllipse(gold, rr);
+            using (Pen inner = new Pen(Color.FromArgb(255, 246, 224), 1.1f)) g.DrawEllipse(inner, 8, 7, 48, 48);
+            using (Font f = new Font("Microsoft YaHei", 27f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (SolidBrush tb = new SolidBrush(deep))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                g.DrawString(ZodiacGlyph[a], f, tb, new RectangleF(0, -2, 64, 58), sf);
+            }
+            // 动作角标与道具
+            if (act == 0) // 拜年：红围巾 + 福
+            {
+                using (SolidBrush red = new SolidBrush(Color.FromArgb(214, 58, 46))) g.FillPie(red, 8, 42, 48, 20, 15, 150);
+                using (Font f2 = new Font("Microsoft YaHei", 15f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (SolidBrush wb = new SolidBrush(Color.FromArgb(255, 240, 190)))
+                    g.DrawString("福", f2, wb, 44, 42);
+            }
+            else if (act == 1) // 比心
+            {
+                DrawHeart(g, 42, 40, 16, Color.FromArgb(232, 64, 86));
+            }
+            else if (act == 2) // 加油：小拳头 / 火苗
+            {
+                using (SolidBrush flame = new SolidBrush(Color.FromArgb(246, 138, 40)))
+                {
+                    PointF[] pts = { new PointF(50, 58), new PointF(42, 48), new PointF(48, 44), new PointF(46, 36), new PointF(58, 46), new PointF(55, 60) };
+                    g.FillPolygon(flame, pts);
+                }
+                using (SolidBrush fh = new SolidBrush(Color.FromArgb(255, 232, 120)))
+                    g.FillEllipse(fh, 49, 51, 6, 8);
+            }
+            else // 晚安：月牙与星
+            {
+                using (SolidBrush moon = new SolidBrush(Color.FromArgb(250, 220, 118)))
+                {
+                    g.FillEllipse(moon, 42, 39, 17, 17);
+                    using (SolidBrush cut = new SolidBrush(bg)) g.FillEllipse(cut, 47, 37, 14, 14);
+                }
+                using (SolidBrush star = new SolidBrush(Color.FromArgb(255, 250, 220)))
+                    g.FillEllipse(star, 54, 32, 4, 4);
+            }
+            // 底部动作小字
+            using (Font fa = new Font("Microsoft YaHei", 13f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (SolidBrush ab = new SolidBrush(Color.FromArgb(120, 74, 40)))
+            using (StringFormat sf2 = new StringFormat())
+            {
+                sf2.Alignment = StringAlignment.Center;
+                g.DrawString(ZodiacAct[act], fa, ab, new RectangleF(0, 46, 64, 16), sf2);
+            }
+        }
+
+        static Color MixCol(Color a, Color b, float t)
+        {
+            return Color.FromArgb(
+                (int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+        }
+
+        static void DrawHeart(Graphics g, float x, float y, float s, Color c)
+        {
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                p.AddBezier(x + s * 0.5f, y + s * 0.92f, x - s * 0.25f, y + s * 0.52f, x + s * 0.02f, y + s * 0.05f, x + s * 0.5f, y + s * 0.34f);
+                p.AddBezier(x + s * 0.5f, y + s * 0.34f, x + s * 0.98f, y + s * 0.05f, x + s * 1.25f, y + s * 0.52f, x + s * 0.5f, y + s * 0.92f);
+                using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p);
+                using (Pen pen = new Pen(Color.FromArgb(170, 30, 34), 1.4f)) g.DrawPath(pen, p);
+            }
+        }
+
+        // 雪梅迎春 · 双旦呈祥：8 枚（圣诞树 / 雪人 / 礼物 / 梅花 / 灯笼 / 铃铛 / 驯鹿 / 红包）
+        static void DrawFestive(Graphics g, int idx)
+        {
+            int i = ((idx % 8) + 8) % 8;
+            using (SolidBrush sh = new SolidBrush(Color.FromArgb(28, 30, 50, 70))) g.FillEllipse(sh, 7, 9, 50, 50);
+            if (i == 0) // 圣诞树
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(46, 134, 82)))
+                {
+                    g.FillPolygon(b, new PointF[] { new PointF(32, 5), new PointF(16, 28), new PointF(48, 28) });
+                    g.FillPolygon(b, new PointF[] { new PointF(32, 19), new PointF(12, 46), new PointF(52, 46) });
+                }
+                using (SolidBrush tr = new SolidBrush(Color.FromArgb(122, 78, 40))) g.FillRectangle(tr, 28, 46, 8, 10);
+                using (SolidBrush st = new SolidBrush(Color.FromArgb(255, 214, 92)))
+                {
+                    g.FillEllipse(st, 11, 42, 8, 8); g.FillEllipse(st, 44, 34, 7, 7); g.FillEllipse(st, 26, 32, 7, 7);
+                }
+                DrawStar(g, 32, 8, 7, Color.FromArgb(250, 204, 64));
+            }
+            else if (i == 1) // 雪人
+            {
+                using (SolidBrush w = new SolidBrush(Color.FromArgb(248, 251, 255))) { g.FillEllipse(w, 15, 32, 34, 26); g.FillEllipse(w, 20, 14, 24, 24); }
+                using (Pen p = new Pen(Color.FromArgb(170, 196, 214), 1.6f)) { g.DrawEllipse(p, 15, 32, 34, 26); g.DrawEllipse(p, 20, 14, 24, 24); }
+                using (SolidBrush k = new SolidBrush(Color.FromArgb(48, 52, 60))) { g.FillEllipse(k, 26, 23, 3.5f, 3.5f); g.FillEllipse(k, 34, 23, 3.5f, 3.5f); }
+                using (SolidBrush n = new SolidBrush(Color.FromArgb(242, 132, 48))) g.FillPolygon(n, new PointF[] { new PointF(30, 27), new PointF(40, 30), new PointF(30, 31) });
+                using (SolidBrush r = new SolidBrush(Color.FromArgb(212, 58, 52))) g.FillRectangle(r, 21, 11, 22, 5);
+                using (SolidBrush btn = new SolidBrush(Color.FromArgb(64, 70, 80))) { g.FillEllipse(btn, 30, 39, 5, 5); g.FillEllipse(btn, 30, 48, 5, 5); }
+            }
+            else if (i == 2) // 礼物
+            {
+                using (SolidBrush box = new SolidBrush(Color.FromArgb(214, 62, 56))) g.FillRectangle(box, 12, 24, 40, 34);
+                using (SolidBrush lid = new SolidBrush(Color.FromArgb(230, 82, 70))) g.FillRectangle(lid, 9, 18, 46, 10);
+                using (SolidBrush rib = new SolidBrush(Color.FromArgb(248, 208, 92))) { g.FillRectangle(rib, 28, 18, 8, 40); }
+                using (Pen bow = new Pen(Color.FromArgb(248, 208, 92), 3.2f))
+                {
+                    g.DrawBezier(bow, 32, 18, 18, 4, 20, 18, 32, 18);
+                    g.DrawBezier(bow, 32, 18, 46, 4, 44, 18, 32, 18);
+                }
+            }
+            else if (i == 3) // 梅花
+            {
+                using (Pen br = new Pen(Color.FromArgb(112, 74, 46), 3f)) g.DrawBezier(br, 8, 58, 30, 46, 34, 30, 48, 10);
+                Color[] pet = { Color.FromArgb(236, 92, 118), Color.FromArgb(250, 150, 172) };
+                int[][] cs = { new int[] { 30, 24 }, new int[] { 45, 30 }, new int[] { 38, 45 }, new int[] { 18, 38 }, new int[] { 52, 46 } };
+                for (int k = 0; k < cs.Length; k++)
+                {
+                    int cx = cs[k][0], cy = cs[k][1];
+                    for (int p = 0; p < 5; p++)
+                    {
+                        double ang = Math.PI * 2 * p / 5 - Math.PI / 2;
+                        using (SolidBrush b = new SolidBrush(pet[k % 2]))
+                            g.FillEllipse(b, cx + (float)Math.Cos(ang) * 5 - 4.5f, cy + (float)Math.Sin(ang) * 5 - 4.5f, 9, 9);
+                    }
+                    using (SolidBrush y = new SolidBrush(Color.FromArgb(252, 214, 84))) g.FillEllipse(y, cx - 2.2f, cy - 2.2f, 4.4f, 4.4f);
+                }
+            }
+            else if (i == 4) // 灯笼
+            {
+                using (Pen line = new Pen(Color.FromArgb(170, 110, 40), 1.8f)) g.DrawLine(line, 32, 4, 32, 12);
+                using (SolidBrush cap = new SolidBrush(Color.FromArgb(206, 156, 62))) { g.FillRectangle(cap, 22, 11, 20, 5); g.FillRectangle(cap, 24, 50, 16, 5); }
+                using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(14, 15, 36, 36), Color.FromArgb(242, 86, 62), Color.FromArgb(182, 40, 34), 0f))
+                    g.FillEllipse(lb, 14, 15, 36, 36);
+                using (Pen rib = new Pen(Color.FromArgb(252, 204, 118), 1.3f)) { g.DrawEllipse(rib, 22, 16, 20, 34); g.DrawLine(rib, 32, 16, 32, 50); }
+                using (Pen tas = new Pen(Color.FromArgb(230, 170, 70), 2.2f)) { g.DrawLine(tas, 28, 55, 26, 61); g.DrawLine(tas, 32, 55, 32, 62); g.DrawLine(tas, 36, 55, 38, 61); }
+            }
+            else if (i == 5) // 铃铛
+            {
+                using (SolidBrush gold = new SolidBrush(Color.FromArgb(242, 192, 72))) g.FillPie(gold, 12, 10, 40, 46, 180, 180);
+                using (SolidBrush gold2 = new SolidBrush(Color.FromArgb(242, 192, 72))) g.FillRectangle(gold2, 12, 33, 40, 10);
+                using (SolidBrush red = new SolidBrush(Color.FromArgb(212, 58, 52))) { g.FillRectangle(red, 26, 5, 12, 6); g.FillEllipse(red, 28, 43, 8, 8); }
+                using (Pen rim = new Pen(Color.FromArgb(178, 126, 34), 1.8f)) g.DrawLine(rim, 11, 43, 53, 43);
+            }
+            else if (i == 6) // 驯鹿
+            {
+                using (Pen horn = new Pen(Color.FromArgb(138, 92, 52), 2.6f))
+                {
+                    g.DrawLine(horn, 25, 20, 17, 6); g.DrawLine(horn, 17, 10, 10, 8); g.DrawLine(horn, 21, 14, 24, 5);
+                    g.DrawLine(horn, 39, 20, 47, 6); g.DrawLine(horn, 47, 10, 54, 8); g.DrawLine(horn, 43, 14, 40, 5);
+                }
+                using (SolidBrush brown = new SolidBrush(Color.FromArgb(178, 118, 72))) g.FillEllipse(brown, 15, 18, 34, 36);
+                using (SolidBrush dark = new SolidBrush(Color.FromArgb(124, 78, 46))) g.FillEllipse(dark, 22, 39, 20, 14);
+                using (SolidBrush eye = new SolidBrush(Color.FromArgb(44, 36, 30))) { g.FillEllipse(eye, 23, 29, 5, 5); g.FillEllipse(eye, 36, 29, 5, 5); }
+                using (SolidBrush red = new SolidBrush(Color.FromArgb(226, 48, 44))) g.FillEllipse(red, 28, 39, 8, 7);
+                using (SolidBrush ear = new SolidBrush(Color.FromArgb(156, 100, 60))) { g.FillEllipse(ear, 10, 24, 10, 6); g.FillEllipse(ear, 44, 24, 10, 6); }
+            }
+            else // 红包 / 雪梅福袋
+            {
+                using (SolidBrush red = new SolidBrush(Color.FromArgb(216, 52, 48))) g.FillRectangle(red, 14, 10, 36, 48);
+                using (SolidBrush flap = new SolidBrush(Color.FromArgb(240, 90, 72))) g.FillPie(flap, 14, 4, 36, 24, 0, 180);
+                using (Pen gold = new Pen(Color.FromArgb(250, 212, 110), 2f)) g.DrawEllipse(gold, 22, 26, 20, 20);
+                using (Font f = new Font("Microsoft YaHei", 17f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (SolidBrush gb = new SolidBrush(Color.FromArgb(255, 224, 130)))
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString("吉", f, gb, new RectangleF(22, 24, 20, 22), sf);
+            }
+            // 雪点装饰
+            using (SolidBrush snow = new SolidBrush(Color.FromArgb(235, 250, 255)))
+            {
+                g.FillEllipse(snow, 7, 12, 4, 4); g.FillEllipse(snow, 53, 16, 3, 3); g.FillEllipse(snow, 10, 52, 3, 3);
+            }
+        }
+
+        static void DrawStar(Graphics g, float cx, float cy, float r, Color c)
+        {
+            PointF[] pts = new PointF[10];
+            for (int i = 0; i < 10; i++)
+            {
+                double ang = -Math.PI / 2 + i * Math.PI / 5;
+                float rr = (i % 2 == 0) ? r : r * 0.45f;
+                pts[i] = new PointF(cx + (float)Math.Cos(ang) * rr, cy + (float)Math.Sin(ang) * rr);
+            }
+            using (SolidBrush b = new SolidBrush(c)) g.FillPolygon(b, pts);
         }
 
         // 每套配色：渐变亮部、渐变暗部、描边
@@ -10610,7 +10917,8 @@ pullMsgs();setInterval(pullMsgs,2500);
             Label moreLabel = new Label();
             SkinPicker picker = new SkinPicker();
             picker.Selected = ChatSkin.Current.Key;
-            picker.SetBounds(Dpi.S(12), Dpi.S(34), w - Dpi.S(24), Dpi.S(204));
+            int skExtra = SkinPicker.ExtraHeight();
+            picker.SetBounds(Dpi.S(12), Dpi.S(34), w - Dpi.S(24), Dpi.S(204 + skExtra));
             picker.SelectedChanged += delegate
             {
                 AppData.CsSkin = picker.Selected;
@@ -10630,11 +10938,11 @@ pullMsgs();setInterval(pullMsgs,2500);
             moreLabel.TextAlign = ContentAlignment.MiddleLeft;
             moreLabel.Text = I18n.T("csSkinMore");
             moreLabel.Cursor = Cursors.Hand;
-            moreLabel.SetBounds(Dpi.S(12), Dpi.S(244), w - Dpi.S(24), Dpi.S(26));
+            moreLabel.SetBounds(Dpi.S(12), Dpi.S(244 + skExtra), w - Dpi.S(24), Dpi.S(26));
             moreLabel.Click += delegate { f.Close(); ChuanShu.OpenSettings(); };
             f.Controls.Add(moreLabel);
 
-            f.ClientSize = new Size(w, Dpi.S(280));
+            f.ClientSize = new Size(w, Dpi.S(280 + skExtra));
             f.Paint += delegate(object s, PaintEventArgs pe)
             {
                 using (Pen pen = new Pen(FQ.Border, 1)) pe.Graphics.DrawRectangle(pen, 0, 0, f.Width - 1, f.Height - 1);
@@ -14046,6 +14354,16 @@ class CsGroupFilesForm : Form
                 string grp = (p != null && !string.IsNullOrEmpty(p.Group)) ? CsStore.GroupLabel(p.Group) : I18n.T("csMyFriends");
                 peerDetail.Rows.Clear();
                 peerDetail.Rows.Add(new string[] { I18n.T("csUserInfoName"), nm });
+                if (selfCard)
+                {
+                    try
+                    {
+                        RewardRecord wp = Rewards.WornNameplate();
+                        if (wp != null && !string.IsNullOrEmpty(wp.Text))
+                            peerDetail.Rows.Add(new string[] { AppData.Lang == "en" ? "Nameplate" : "身份铭牌", wp.Text });
+                    }
+                    catch { }
+                }
                 peerDetail.Rows.Add(new string[] { I18n.T("csUserInfoGroup"), selfCard ? I18n.T("csThisDevice") : grp });
                 peerDetail.Rows.Add(new string[] { I18n.T("csUserInfoIp"), ip });
                 peerDetail.Rows.Add(new string[] { selfCard ? I18n.T("csUserInfoLevel") : I18n.T("csUserInfoStatus"),
@@ -15293,7 +15611,7 @@ class CsGroupFilesForm : Form
                 int rows = (pack.Items.Length + cols - 1) / cols;
                 int w = cols * cell + Dpi.S(16);
                 host.Size = new Size(w, rows * cell + Dpi.S(48));
-                int pi = Array.IndexOf(CsEmoji.Packs, pack) + 1;
+                int pi = CsEmoji.IndexOfKey(pack.Key) + 1;
                 title.Text = I18n.T("csEmojiTitle") + " · " + CsEmoji.Label(pack) + " (" + pi + "/" + CsEmoji.Packs.Length + ")";
                 title.SetBounds(Dpi.S(12), Dpi.S(4), w - Dpi.S(76), Dpi.S(24));
                 prev.SetBounds(w - Dpi.S(60), Dpi.S(4), Dpi.S(24), Dpi.S(24));
@@ -15316,7 +15634,7 @@ class CsGroupFilesForm : Form
             };
             Action<int> turn = delegate(int delta)
             {
-                int i0 = Array.IndexOf(CsEmoji.Packs, CsEmoji.Current);
+                int i0 = CsEmoji.IndexOfKey(CsEmoji.Current.Key);
                 CsEmojiPack next = CsEmoji.Packs[(i0 + delta + CsEmoji.Packs.Length) % CsEmoji.Packs.Length];
                 AppData.CsEmotePack = next.Key;
                 AppData.SaveSettings();
