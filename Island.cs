@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using System.Windows.Automation;
 using DesktopGrids;
 
 // 灵动岛（桌面方格并入版）
@@ -329,7 +330,8 @@ static class IslandPalette
 }
 
 // 消息来源：待办(活动+喝水) › 微信 › 钉钉 › 飞书 › QQ › 格格传书
-// 待办 / 传书读原生计数；微信 / 钉钉 / 飞书 / QQ 低频(约 5s)读窗口标题里的未读数字 (3) / (12)，读不到不显示，不装钩子不读内容
+// 待办 / 传书读原生计数；微信 / 钉钉 / 飞书读窗口标题里的未读数字 (3) / (12)；
+// QQ 经典版读标题，QQ NT 读会话列表无障碍未读角标（不读聊天内容），读不到不显示，不装钩子
 static class IslandMsgs
 {
     public class Src { public string Key; public int Count; public bool Hot; public string Label; public bool Newest; }
@@ -345,6 +347,9 @@ static class IslandMsgs
     static readonly Regex UnreadRe = new Regex(@"[\(（\[]\s*(\d+)\s*[\)）\]]", RegexOptions.Compiled);
     static readonly Regex UnreadCnRe = new Regex(@"(\d+)\s*条?\s*(?:未读|新消息)", RegexOptions.Compiled);
     static readonly Regex UnreadLabelRe = new Regex(@"(?:未读|新消息)\s*[:：]?\s*(\d+)", RegexOptions.Compiled);
+    static int qqScanBusy, qqScanGen;
+    static bool qqUiaActive;
+    static IntPtr qqMainHwnd = IntPtr.Zero;
 
     delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
@@ -382,6 +387,9 @@ static class IslandMsgs
     // 切换网络模式时清空外部来源的旧未读与“最新消息”记录，避免内网模式仍显示残留角标
     public static void OnModeChanged()
     {
+        qqScanGen++;
+        qqUiaActive = false;
+        qqMainHwnd = IntPtr.Zero;
         lock (outside)
         {
             outside.Clear();
@@ -467,8 +475,9 @@ static class IslandMsgs
     }
 
     // 收集进程的所有顶层窗口标题（含主窗口之外的隐藏窗口/独立会话窗口）。
-    // 新版 QQ（NT）常把未读数放在非 MainWindowTitle 的窗口上，只看主窗口会漏报。
-    static Dictionary<int, List<string>> TopTitlesOf(Process[] procs, Dictionary<int, string> pidKey)
+    // 新版 QQ（NT）常把未读数放在非 MainWindowTitle 的窗口上，只看主窗口会漏报；
+    // 同时收集 QQ 窗口句柄，供后台线程通过 UI Automation 读取会话列表未读角标。
+    static Dictionary<int, List<string>> TopTitlesOf(Process[] procs, Dictionary<int, string> pidKey, List<IntPtr> qqHandles)
     {
         Dictionary<int, List<string>> res = new Dictionary<int, List<string>>();
         try
@@ -479,6 +488,10 @@ static class IslandMsgs
                 GetWindowThreadProcessId(hWnd, out pid);
                 string key;
                 if (!pidKey.TryGetValue((int)pid, out key)) return true;
+                if (qqHandles != null && key == "qq")
+                {
+                    lock (qqHandles) { if (!qqHandles.Contains(hWnd)) qqHandles.Add(hWnd); }
+                }
                 string t = WindowTitleOf(hWnd);
                 if (t.Length == 0) return true;
                 List<string> l;
@@ -516,6 +529,8 @@ static class IslandMsgs
         lastPoll = now;
         Dictionary<string, int> found = new Dictionary<string, int>();
         found["wechat"] = 0; found["ding"] = 0; found["feishu"] = 0; found["qq"] = 0;
+        bool qqRunning = false;
+        List<IntPtr> qqHandles = new List<IntPtr>();
         try
         {
             Process[] ps = Process.GetProcesses();
@@ -529,6 +544,7 @@ static class IslandMsgs
                     foreach (string k in new string[] { "wechat", "ding", "feishu", "qq" })
                         if (IsProc(pn, k)) { key = k; break; }
                     if (key == null) continue;
+                    if (key == "qq") qqRunning = true;
                     pidKey[p.Id] = key;
                     string t = "";
                     try { t = p.MainWindowTitle ?? ""; } catch { }
@@ -541,7 +557,7 @@ static class IslandMsgs
             // 主窗口标题读不到时，再扫一遍该进程的全部顶层窗口（QQ NT / TIM 多窗口场景）
             if (pidKey.Count > 0)
             {
-                Dictionary<int, List<string>> extra = TopTitlesOf(ps, pidKey);
+                Dictionary<int, List<string>> extra = TopTitlesOf(ps, pidKey, qqHandles);
                 foreach (KeyValuePair<int, List<string>> kv in extra)
                 {
                     string key = pidKey[kv.Key];
@@ -554,10 +570,69 @@ static class IslandMsgs
             }
         }
         catch { }
+        if (!qqRunning)
+        {
+            qqUiaActive = false;
+            qqMainHwnd = IntPtr.Zero;
+        }
         lock (outside)
         {
-            foreach (KeyValuePair<string, int> kv in found) outside[kv.Key] = kv.Value;
+            outside["wechat"] = found["wechat"];
+            outside["ding"] = found["ding"];
+            outside["feishu"] = found["feishu"];
+            if (found["qq"] > 0) outside["qq"] = found["qq"];
+            else if (!qqRunning || !qqUiaActive) outside["qq"] = 0;
         }
+        // QQ NT 的窗口标题恒为 "QQ"，未读数只存在于会话列表无障碍角标里；后台线程扫描避免卡 UI
+        if (qqRunning && qqHandles.Count > 0 && Configured("qq") && !BlockedByIntranet("qq"))
+            StartQqUiaScan(qqHandles, qqScanGen);
+    }
+
+    static void StartQqUiaScan(List<IntPtr> handles, int gen)
+    {
+        if (System.Threading.Interlocked.CompareExchange(ref qqScanBusy, 1, 0) != 0) return;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                int best = -1;
+                IntPtr bestMain = IntPtr.Zero;
+                bool foundList = false;
+                List<IntPtr> ordered = new List<IntPtr>();
+                IntPtr cached = qqMainHwnd;
+                if (cached != IntPtr.Zero)
+                {
+                    lock (handles) { if (handles.Contains(cached)) ordered.Add(cached); }
+                }
+                lock (handles)
+                {
+                    foreach (IntPtr h in handles) if (!ordered.Contains(h)) ordered.Add(h);
+                }
+                foreach (IntPtr h in ordered)
+                {
+                    if (qqScanGen != gen || AppData.IntranetMode) return;
+                    bool hasList;
+                    int n = QqUia.Scan(h, out hasList);
+                    if (n < 0) continue;
+                    if (hasList)
+                    {
+                        if (!foundList || n > best) { best = n; bestMain = h; }
+                        foundList = true;
+                        if (h == cached) break;
+                    }
+                    else if (!foundList && n > best) best = n;
+                }
+                if (qqScanGen != gen || AppData.IntranetMode) return;
+                if (foundList && best >= 0)
+                {
+                    qqMainHwnd = bestMain;
+                    qqUiaActive = true;
+                    lock (outside) { outside["qq"] = best; }
+                }
+            }
+            catch { }
+            finally { System.Threading.Interlocked.Exchange(ref qqScanBusy, 0); }
+        });
     }
 
     static bool TodoDue()
@@ -740,6 +815,71 @@ static class IslandMsgs
             }
         }
         catch { }
+    }
+}
+
+// QQ NT（Electron）窗口标题恒为 "QQ"，未读数只体现在会话列表的角标：
+// 无障碍树里每个未读会话有一个 "N条未读" 分组，子节点是界面实际显示的数字（如 "38"）。
+// 只读取未读角标数字，不读取联系人与聊天内容。
+static class QqUia
+{
+    static readonly Regex BadgeRe = new Regex(@"^(\d+)\+?\s*(?:条未读|条新消息|unread(?:\s+messages)?)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    static readonly Regex NumRe = new Regex(@"^(\d+)\+?$", RegexOptions.Compiled);
+
+    public static int Scan(IntPtr hwnd, out bool hasConversationList)
+    {
+        hasConversationList = false;
+        try
+        {
+            AutomationElement root = AutomationElement.FromHandle(hwnd);
+            if (root == null) return -1;
+            AutomationElementCollection all = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+            int sum = 0;
+            for (int i = 0; i < all.Count; i++)
+            {
+                AutomationElement e = all[i];
+                string nm = "";
+                try { nm = e.Current.Name ?? ""; } catch { continue; }
+                if (nm.Length == 0) continue;
+                if (nm == "会话列表" || nm == "Conversation list") { hasConversationList = true; continue; }
+                if (nm.IndexOf("未读") < 0 && nm.IndexOf("新消息") < 0 && nm.IndexOf("unread", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                Match m = BadgeRe.Match(nm.Trim());
+                if (!m.Success) continue;
+                int labelN;
+                if (!int.TryParse(m.Groups[1].Value, out labelN) || labelN <= 0) continue;
+                int visibleN = VisibleBadgeNumber(e);
+                int n = visibleN > 0 ? visibleN : labelN;
+                if (n > 999) n = 999;
+                sum += n;
+                if (sum >= 999) { sum = 999; break; }
+            }
+            return sum;
+        }
+        catch { return -1; }
+    }
+
+    static int VisibleBadgeNumber(AutomationElement badge)
+    {
+        try
+        {
+            TreeWalker walker = TreeWalker.ControlViewWalker;
+            AutomationElement ch = walker.GetFirstChild(badge);
+            int guard = 0;
+            while (ch != null && guard++ < 6)
+            {
+                string cn = "";
+                try { cn = ch.Current.Name ?? ""; } catch { }
+                Match cm = NumRe.Match(cn.Trim());
+                if (cm.Success)
+                {
+                    int v;
+                    if (int.TryParse(cm.Groups[1].Value, out v) && v > 0) return v;
+                }
+                ch = walker.GetNextSibling(ch);
+            }
+        }
+        catch { }
+        return 0;
     }
 }
 

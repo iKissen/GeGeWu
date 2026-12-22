@@ -2,8 +2,14 @@
 setlocal
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v3.5\csc.exe
 if not exist "%CSC%" set CSC=%WINDIR%\Microsoft.NET\Framework\v3.5\csc.exe
+set UIA=%ProgramFiles(x86)%\Reference Assemblies\Microsoft\Framework\v3.0
+if not exist "%UIA%\UIAutomationClient.dll" set UIA=%ProgramFiles%\Reference Assemblies\Microsoft\Framework\v3.0
+if not exist "%UIA%\UIAutomationClient.dll" (
+  echo UIAutomationClient.dll not found in Reference Assemblies\Microsoft\Framework\v3.0
+  exit /b 1
+)
 echo [1/4] GeGeWu.exe
-"%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /out:GeGeWu.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll /r:System.Core.dll ^
+"%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /out:GeGeWu.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll /r:System.Core.dll /r:WindowsBase.dll "/r:%UIA%\UIAutomationClient.dll" "/r:%UIA%\UIAutomationTypes.dll" ^
 /resource:box_tools.html,box_tools.html ^
 /resource:skins\season\season1.jpg,season1.jpg ^
 /resource:skins\season\season2.jpg,season2.jpg ^
@@ -196,6 +202,54 @@ echo [1/4] GeGeWu.exe
 /resource:res\share_todo.png,share_todo.png ^
 /resource:res\share_cs_users.png,share_cs_users.png ^
 /resource:res\share_cs_chat.png,share_cs_chat.png ^
+/resource:skins\zodiac_emoji\zd_00.png,zd_00.png ^
+/resource:skins\zodiac_emoji\zd_01.png,zd_01.png ^
+/resource:skins\zodiac_emoji\zd_02.png,zd_02.png ^
+/resource:skins\zodiac_emoji\zd_03.png,zd_03.png ^
+/resource:skins\zodiac_emoji\zd_04.png,zd_04.png ^
+/resource:skins\zodiac_emoji\zd_05.png,zd_05.png ^
+/resource:skins\zodiac_emoji\zd_06.png,zd_06.png ^
+/resource:skins\zodiac_emoji\zd_07.png,zd_07.png ^
+/resource:skins\zodiac_emoji\zd_08.png,zd_08.png ^
+/resource:skins\zodiac_emoji\zd_09.png,zd_09.png ^
+/resource:skins\zodiac_emoji\zd_10.png,zd_10.png ^
+/resource:skins\zodiac_emoji\zd_11.png,zd_11.png ^
+/resource:skins\zodiac_emoji\zd_12.png,zd_12.png ^
+/resource:skins\zodiac_emoji\zd_13.png,zd_13.png ^
+/resource:skins\zodiac_emoji\zd_14.png,zd_14.png ^
+/resource:skins\zodiac_emoji\zd_15.png,zd_15.png ^
+/resource:skins\zodiac_emoji\zd_16.png,zd_16.png ^
+/resource:skins\zodiac_emoji\zd_17.png,zd_17.png ^
+/resource:skins\zodiac_emoji\zd_18.png,zd_18.png ^
+/resource:skins\zodiac_emoji\zd_19.png,zd_19.png ^
+/resource:skins\zodiac_emoji\zd_20.png,zd_20.png ^
+/resource:skins\zodiac_emoji\zd_21.png,zd_21.png ^
+/resource:skins\zodiac_emoji\zd_22.png,zd_22.png ^
+/resource:skins\zodiac_emoji\zd_23.png,zd_23.png ^
+/resource:skins\zodiac_emoji\zd_24.png,zd_24.png ^
+/resource:skins\zodiac_emoji\zd_25.png,zd_25.png ^
+/resource:skins\zodiac_emoji\zd_26.png,zd_26.png ^
+/resource:skins\zodiac_emoji\zd_27.png,zd_27.png ^
+/resource:skins\zodiac_emoji\zd_28.png,zd_28.png ^
+/resource:skins\zodiac_emoji\zd_29.png,zd_29.png ^
+/resource:skins\zodiac_emoji\zd_30.png,zd_30.png ^
+/resource:skins\zodiac_emoji\zd_31.png,zd_31.png ^
+/resource:skins\zodiac_emoji\zd_32.png,zd_32.png ^
+/resource:skins\zodiac_emoji\zd_33.png,zd_33.png ^
+/resource:skins\zodiac_emoji\zd_34.png,zd_34.png ^
+/resource:skins\zodiac_emoji\zd_35.png,zd_35.png ^
+/resource:skins\zodiac_emoji\zd_36.png,zd_36.png ^
+/resource:skins\zodiac_emoji\zd_37.png,zd_37.png ^
+/resource:skins\zodiac_emoji\zd_38.png,zd_38.png ^
+/resource:skins\zodiac_emoji\zd_39.png,zd_39.png ^
+/resource:skins\zodiac_emoji\zd_40.png,zd_40.png ^
+/resource:skins\zodiac_emoji\zd_41.png,zd_41.png ^
+/resource:skins\zodiac_emoji\zd_42.png,zd_42.png ^
+/resource:skins\zodiac_emoji\zd_43.png,zd_43.png ^
+/resource:skins\zodiac_emoji\zd_44.png,zd_44.png ^
+/resource:skins\zodiac_emoji\zd_45.png,zd_45.png ^
+/resource:skins\zodiac_emoji\zd_46.png,zd_46.png ^
+/resource:skins\zodiac_emoji\zd_47.png,zd_47.png ^
 ChuanShu.cs DesktopGrids.cs Rewards.cs DownloadManager.cs BtEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
 if errorlevel 1 goto err
 echo [2/4] GeGeWuGuard.exe
