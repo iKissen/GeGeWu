@@ -5851,6 +5851,7 @@ namespace DesktopGrids
             { "aboutAuthorBlogLabel", "简书", "Blog" },
             { "aboutAuthorBlogText", "jianshu.com/u/0004b33328fe", "jianshu.com/u/0004b33328fe" },
             { "aboutShare",       "朋友圈分享", "Share to Moments" },
+            { "aboutShareBtn",    "分享", "Share" },
             { "aboutShareHint",   "生成带二维码的海报，复制后发朋友圈", "Generate a poster with a QR code for Moments" },
             { "aboutReward",      "积分与奖励", "Points & Rewards" },
             { "aboutRewardHint",  "梅花积分 · 12 档兑换 · 奖励包导入生效", "Plum points · 12 reward tiers · imported reward packs" },
@@ -16216,10 +16217,10 @@ static class DesktopGuard
             shareHint.AutoSize = true;
             shareHint.Location = new Point(Dpi.S(22), Dpi.S(42));
             shareCard.Controls.Add(shareHint);
-            Button shareBtn = Ui.ModernButton(I18n.T("aboutShare"), true);
+            Button shareBtn = Ui.ModernButton(I18n.T("aboutShareBtn"), true);
             shareBtn.Name = "aboutShareButton";
-            shareBtn.Size = new Size(Dpi.S(152), Dpi.S(36));
-            shareBtn.Location = new Point(shareCard.Width - Dpi.S(152) - Dpi.S(22), (shareCard.Height - Dpi.S(36)) / 2);
+            shareBtn.Size = new Size(Dpi.S(104), Dpi.S(36));
+            shareBtn.Location = new Point(shareCard.Width - Dpi.S(104) - Dpi.S(22), (shareCard.Height - Dpi.S(36)) / 2);
             shareBtn.Click += delegate
             {
                 using (ShareMomentForm f = new ShareMomentForm()) f.ShowDialog(this);
