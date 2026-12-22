@@ -967,16 +967,137 @@ static class IslandGrids
         return true;
     }
 
-    // 从标签移除一条：移回桌面
+    // 从标签移除一条：移回桌面，并同步删掉 order.txt 记录（否则重启会被 CollectOnStart 重新收回）
     public static void RemoveItem(GridCfg g, string path)
     {
         if (g == null || string.IsNullOrEmpty(path)) return;
+        string removedName = Path.GetFileName(path);
         try
         {
             if (File.Exists(path)) MoveFileTo(path, AppData.Desktop);
             else if (Directory.Exists(path)) MoveDirTo(path, AppData.Desktop);
         }
         catch { }
+        try
+        {
+            string dir = AppData.GridDir(g);
+            string of = Path.Combine(dir, "order.txt");
+            if (File.Exists(of))
+            {
+                List<string> keep = new List<string>();
+                foreach (string raw in File.ReadAllLines(of, Encoding.UTF8))
+                {
+                    string s = raw.Trim();
+                    if (s.Length == 0) continue;
+                    if (string.Equals(s, removedName, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (Path.GetExtension(s).Length == 0
+                        && string.Equals(s, Path.GetFileNameWithoutExtension(removedName), StringComparison.OrdinalIgnoreCase)) continue;
+                    keep.Add(s);
+                }
+                File.WriteAllLines(of, keep.ToArray(), Encoding.UTF8);
+            }
+        }
+        catch { }
+        try { AppData.NotifyDesktopChanged(); } catch { }
+    }
+
+    // 标签添加程序/快捷方式：桌面上的移入标签目录（避免桌面残留重复快捷方式），其它位置复制进来；
+    // 文件名写入 order.txt，保证退出释放后下次启动还能按名单重新收回本标签。
+    public static int AddPrograms(GridCfg g, string[] files)
+    {
+        if (g == null || files == null || files.Length == 0) return 0;
+        int added = 0;
+        try
+        {
+            string dir = AppData.GridDir(g);
+            Directory.CreateDirectory(dir);
+            string of = Path.Combine(dir, "order.txt");
+            List<string> order = new List<string>();
+            if (File.Exists(of))
+            {
+                try
+                {
+                    foreach (string raw in File.ReadAllLines(of, Encoding.UTF8))
+                    {
+                        string s = raw.Trim();
+                        if (s.Length > 0) order.Add(s);
+                    }
+                }
+                catch { }
+            }
+            // 没有历史顺序名单时，把标签目录里已有成员按显示顺序落盘，再追加新程序
+            if (order.Count == 0)
+            {
+                List<string> existing = new List<string>();
+                try
+                {
+                    foreach (string f in Directory.GetFiles(dir))
+                    {
+                        string nm = Path.GetFileName(f);
+                        if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (nm.Equals("order.txt", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!string.IsNullOrEmpty(g.BgImage) && nm.Equals(g.BgImage, StringComparison.OrdinalIgnoreCase)) continue;
+                        existing.Add(nm);
+                    }
+                    foreach (string d in Directory.GetDirectories(dir)) existing.Add(Path.GetFileName(d));
+                    existing.Sort(CompareName);
+                    order.AddRange(existing);
+                }
+                catch { }
+            }
+            string deskFull = "";
+            try { deskFull = Path.GetFullPath(AppData.Desktop).TrimEnd('\\', '/'); } catch { }
+            bool movedFromDesktop = false;
+            foreach (string raw in files)
+            {
+                if (string.IsNullOrEmpty(raw)) continue;
+                string src = raw;
+                try { src = Path.GetFullPath(src); } catch { continue; }
+                if (!File.Exists(src)) continue;
+                string srcDir = "";
+                try { srcDir = Path.GetDirectoryName(src).TrimEnd('\\', '/'); } catch { }
+                string srcName = Path.GetFileName(src);
+                bool alreadyInTag = string.Equals(srcDir, Path.GetFullPath(dir).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+                if (alreadyInTag)
+                {
+                    bool seen = false;
+                    foreach (string x in order) if (string.Equals(x, srcName, StringComparison.OrdinalIgnoreCase)) { seen = true; break; }
+                    if (!seen) order.Add(srcName);
+                    continue;
+                }
+                try
+                {
+                    string dst = UniquePath(dir, srcName);
+                    bool srcOnDesktop = deskFull.Length > 0 && string.Equals(srcDir, deskFull, StringComparison.OrdinalIgnoreCase);
+                    if (srcOnDesktop)
+                    {
+                        File.Move(src, dst);
+                        movedFromDesktop = true;
+                    }
+                    else File.Copy(src, dst, false);
+                    try
+                    {
+                        FileAttributes a = File.GetAttributes(dst);
+                        if ((a & (FileAttributes.Hidden | FileAttributes.System)) != 0)
+                            File.SetAttributes(dst, a & ~(FileAttributes.Hidden | FileAttributes.System));
+                    }
+                    catch { }
+                    string dstName = Path.GetFileName(dst);
+                    bool dup = false;
+                    foreach (string x in order) if (string.Equals(x, dstName, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                    if (!dup) order.Add(dstName);
+                    added++;
+                }
+                catch { }
+            }
+            if (added > 0 || File.Exists(of))
+            {
+                try { File.WriteAllLines(of, order.ToArray(), Encoding.UTF8); } catch { }
+            }
+            if (movedFromDesktop) { try { AppData.NotifyDesktopChanged(); } catch { } }
+        }
+        catch { }
+        return added;
     }
 
     public static void Open(string path)
@@ -2277,20 +2398,46 @@ class IslandForm : HubForm
         cm.Items.Add(new ToolStripMenuItem(I18n.T("pageChuanshu"), null, delegate { try { ChuanShu.Open(); } catch { } }));
         cm.Items.Add(new ToolStripSeparator());
         cm.Items.Add(new ToolStripMenuItem(I18n.T("islandResetPos"), null, delegate { SetAnchor("tc", true); AppData.IslandScale = 100; AppData.SaveSettings(); Relayout(); }));
-        ToolStripMenuItem off = new ToolStripMenuItem(I18n.T("islandClose"));
-        off.Click += delegate { Island.Toggle(); };
-        cm.Items.Add(off);
         return cm;
     }
 
-    void ShowTagMenu(string key)
+    ContextMenuStrip BuildTagMenu(string key)
     {
         IslandGrids.Tag tag = null;
         if (tagsCache != null) foreach (IslandGrids.Tag t in tagsCache) if (t.Key == key) { tag = t; break; }
-        if (tag == null) return;
+        if (tag == null) return null;
         ContextMenuStrip cm = new ContextMenuStrip();
         Ui.StyleMenu(cm);
         cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagIconTitle"), null, delegate { ShowTagIconPicker(tag); }));
+        if (!tag.Fixed)
+        {
+            GridCfg g = tag.Cfg;
+            cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagAddProgram"), null, delegate { AddProgramsToTag(g); }));
+            ToolStripMenuItem rm = new ToolStripMenuItem(I18n.T("islandTagRemoveProgram"));
+            List<IslandGrids.Item> cur = IslandGrids.Items(tag.Key);
+            if (cur.Count == 0)
+            {
+                ToolStripMenuItem none = new ToolStripMenuItem(I18n.T("islandTagRemoveProgramEmpty"));
+                none.Enabled = false;
+                rm.DropDownItems.Add(none);
+            }
+            else
+            {
+                foreach (IslandGrids.Item it in cur)
+                {
+                    IslandGrids.Item pick = it;
+                    GridCfg gg = g;
+                    string label = string.IsNullOrEmpty(pick.Label) ? pick.Name : pick.Label;
+                    if (label.Length > 16) label = label.Substring(0, 15) + "…";
+                    rm.DropDownItems.Add(new ToolStripMenuItem(label, null, delegate
+                    {
+                        IslandGrids.RemoveItem(gg, pick.Path);
+                        RefreshAll(true);
+                    }));
+                }
+            }
+            cm.Items.Add(rm);
+        }
         cm.Items.Add(new ToolStripSeparator());
         if (tag.Fixed)
         {
@@ -2334,7 +2481,50 @@ class IslandForm : HubForm
                 RefreshAll(true);
             }));
         }
+        return cm;
+    }
+
+    void ShowTagMenu(string key)
+    {
+        ContextMenuStrip cm = BuildTagMenu(key);
+        if (cm == null) return;
         cm.Show(this, PointToClient(Cursor.Position));
+    }
+
+    void AddProgramsToTag(GridCfg g)
+    {
+        if (g == null) return;
+        using (OpenFileDialog dlg = new OpenFileDialog())
+        {
+            dlg.Title = I18n.F("islandTagAddProgramTitle", IslandGrids.TagTitle(g));
+            dlg.Filter = I18n.T("islandTagAddProgramFilter");
+            dlg.Multiselect = true;
+            dlg.CheckFileExists = true;
+            dlg.RestoreDirectory = true;
+            try { dlg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory); } catch { }
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            IslandGrids.AddPrograms(g, dlg.FileNames);
+            RefreshAll(true);
+        }
+    }
+
+    public string[] CanvasMenuTextsForProbe()
+    {
+        List<string> l = new List<string>();
+        using (ContextMenuStrip cm = BuildMenu())
+            foreach (ToolStripItem it in cm.Items) l.Add(it.Text ?? "");
+        return l.ToArray();
+    }
+
+    public string[] TagMenuTextsForProbe(string key)
+    {
+        List<string> l = new List<string>();
+        using (ContextMenuStrip cm = BuildTagMenu(key))
+        {
+            if (cm == null) return l.ToArray();
+            foreach (ToolStripItem it in cm.Items) l.Add(it.Text ?? "");
+        }
+        return l.ToArray();
     }
 
     // 文档标签一键刷新：重新扫描桌面全部文件/文件夹并收进灵动岛文档；新增项一并纳入隐藏与退出恢复管理
