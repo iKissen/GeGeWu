@@ -177,6 +177,8 @@ README.md           功能与逐轮改动记录
 - 积分一次性结算：`Rewards.Refresh()` 幂等；新手引导 +20；等级里程碑共 11 档（按当前 `Level.Index()` 对所有已达成档位结算，不重复发）；好友 3/8/15/30 人 +30/+80/+150/+300（按 `CsStore.Peers` 的 RemoteUid 去重）；传书首次文字 +10、首次文件/截图 +20、首次建群/加群 +20、累计 100 条消息 +40；全部拿满 3440 分。
 - 双旦活动 `2026-12-24`–`2027-01-03`：活动期内新达成里程碑按 ×1.2 四舍五入结算，过期后再以 ×1.0 结算剩余里程碑。
 - 12 档：A1 180 / A2 360 / A3 600（定制表情包）；B1 120 / B2 260 / B3 420（传书皮肤）；C1 120 / C2 240 / C3 420（身份铭牌）；D1 60（×1.25 3 天）/ D2 150（×1.5 7 天）/ D3 300（×2.0 3 天）。A/B/C 每类每自然年限 1 批次；D 可重复，待激活，按 `NextStartDate` 顺延，多包同时生效封顶 ×2。
+- 奖励中心 `RewardsForm` 只做规则说明：按 A/B/C/D 四个大类每次选 1 类展示，每类用 `Rewards.BestTierForPoints(cat)` 只显示当前积分可兑的最高档（不足时显示最低档与差额），不提供在线即时兑换按钮；原生滚动条替换为无轨道底色的 `ThinScrollBar`，去掉了白色横/竖滚动条。
+- 真实兑换发生在导入 `.ggwr` 时：`RewardPack.Import` 解析包内 `tier` 对应的 `RewardTier`，依次校验格式/签名/防重放 → 年度额度 → 积分余额；积分不足返回失败码 `points` 并说明档位、所需分数、当前余额与差额，不扣分、不核销、不生效；校验全部通过后才在 `Rewards.ApplyImportRedemption` 扣分并写入 `redemptions`，随后统一 `Save()`。导入成功提示会附带「已自动兑换 X，扣除 N 分，剩余 M 分」。
 - 等级显示：`Level.EffectiveDays() = max(0, LevelDays) + Rewards.BonusDays()`；加速天数取已生效自然日与封顶时长中较小者，按该包倍数四舍五入为额外天数。
 
 ### 7.2 `.ggwr` 容器二进制格式
@@ -198,12 +200,12 @@ README.md           功能与逐轮改动记录
   - `encKey = HMAC-SHA256(master, "enc")`，`macKey = HMAC-SHA256(master, "mac")`
   - `uidHash = HMAC-SHA256(Secret, "uid|" + UidMaterial())`，十六进制字符串写入包头。
 - 解密后的明文为 UTF-8 `key=value` 行文本，`type` 必须与包头一致，`name` 可覆盖显示名。支持四类：
-  - `sticker_pack`：`type=sticker_pack`、`count=1..12`、`img0=PNG的Base64`…；每枚校验 PNG 魔数 `89 50 4E 47`；落盘 `rewards\packs\<id>\<i>.png`，分配 `slot` 0–31（满则 `quota`），`CsEmoji` 生成动态包 `ggwr_<id>`；图标 PUA 码位 `0xE800 + slot*64 + idx`（`Span=64`，`slot` 0–31，`idx` 0–11）。
-  - `skin`：`color=R,G,B`（0–255），动态键 `ggwr_<id>`；`ChatSkin.Get` 据此生成 `FromSolid(..., "imported")`，换肤面板显示在「定制皮肤」区。
-  - `nameplate`：`text`（≤12 字，超出截断）与可选 `color=R,G,B`；在奖励中心佩戴或卸下，资料卡与关于页展示。
-  - `boost`：`tier=D1|D2|D3`；导入后为待激活，激活写入 `bonus.ggdat`。
-- 导入校验顺序与失败码：`io`（文件/读写异常）、`size`、`format`（扩展名非 `.ggwr`、魔数/版本/字段/载荷/类型/颜色/PNG 校验失败）、`expired`、`device`（`uidHash` 与本机不符）、`tamper`（HMAC 或解密失败）、`replayed`（nonce 已用）、`quota`（表情包槽位已满）。
-- 入口：偏好设置 → 关于 → 高级 →「导入加密奖励包…」，文件对话框仅过滤 `*.ggwr`；拒绝普通 ZIP/JSON/改后缀文件。导入成功后：表情包立即进入聊天表情面板；皮肤可在换肤列表或奖励中心应用；铭牌可佩戴；加速包待激活。
+  - `sticker_pack`：`type=sticker_pack`、`tier=A1|A2|A3`（旧包缺省按 A1）、`count=1..12`、`img0=PNG的Base64`…；每枚校验 PNG 魔数 `89 50 4E 47`；落盘 `rewards\packs\<id>\<i>.png`，分配 `slot` 0–31（满则 `quota`），`CsEmoji` 生成动态包 `ggwr_<id>`；图标 PUA 码位 `0xE800 + slot*64 + idx`（`Span=64`，`slot` 0–31，`idx` 0–11）。
+  - `skin`：`tier=B1|B2|B3`（旧包缺省按 B1）、`color=R,G,B`（0–255），动态键 `ggwr_<id>`；`ChatSkin.Get` 据此生成 `FromSolid(..., "imported")`，换肤面板显示在「定制皮肤」区。
+  - `nameplate`：`tier=C1|C2|C3`（旧包缺省按 C1）、`text`（≤12 字，超出截断）与可选 `color=R,G,B`；在奖励中心佩戴或卸下，资料卡与关于页展示。
+  - `boost`：`tier=D1|D2|D3`（必填）；导入后为待激活，激活写入 `bonus.ggdat`。
+- 导入校验顺序与失败码：`io`（文件/读写异常）、`size`、`format`（扩展名非 `.ggwr`、魔数/版本/字段/载荷/类型/档位与类型不匹配/颜色/PNG 校验失败）、`expired`、`device`（`uidHash` 与本机不符）、`tamper`（HMAC 或解密失败）、`replayed`（nonce 已用）、`quota`（表情包槽位已满或 A/B/C 本自然年额度已用）、`points`（积分不足，附所需/余额/差额原因，不扣分不生效）。
+- 入口：偏好设置 → 关于 → 高级 →「导入加密奖励包…」，文件对话框仅过滤 `*.ggwr`；拒绝普通 ZIP/JSON/改后缀文件。导入成功后：按 `tier` 自动扣分兑换；表情包立即进入聊天表情面板；皮肤可在换肤列表或奖励中心应用；铭牌可佩戴；加速包待激活。
 - 安全边界：该机制用于防误改、防重放、绑定安装与设备，不是抗逆向的强 DRM——个人版完全开源，`Secret` 随客户端分发，签发工具仅由作者保留以控制发放流程。
 
 ### 7.3 内置表情包与手册

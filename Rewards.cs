@@ -368,37 +368,54 @@ namespace DesktopGrids
             return false;
         }
 
-        public static bool Redeem(string tierId, out string message)
+        // 奖励中心按当前积分显示每类「最高可兑档位」；低于最低档时回退显示最低档（用于提示还差多少分）
+        public static RewardTier BestTierForPoints(string cat)
         {
             EnsureLoaded();
-            Refresh();
-            message = "";
-            RewardTier t = FindTier(tierId);
-            if (t == null) { message = "未找到该奖励档位"; return false; }
+            RewardTier best = null, lowest = null;
+            foreach (RewardTier t in Tiers)
+            {
+                if (t.Cat != cat) continue;
+                if (lowest == null || t.Points < lowest.Points) lowest = t;
+                if (balance >= t.Points && (best == null || t.Points > best.Points)) best = t;
+            }
+            return best ?? lowest;
+        }
+
+        // 导入 .ggwr 奖励包时自动兑换：先检查年度额度与积分，失败返回原因且不改账本
+        public static string ImportRedeemBlockReason(RewardTier t, out string code)
+        {
+            EnsureLoaded();
+            code = "";
             bool en = AppData.Lang == "en";
+            if (t == null)
+            {
+                code = "format";
+                return en ? "Invalid reward tier." : "奖励档位无效。";
+            }
             if ((t.Cat == "A" || t.Cat == "B" || t.Cat == "C") && IsCustomQuotaUsed(t.Cat))
             {
-                message = en ? "This category has already been redeemed this year." : "该类别本自然年已兑换过 1 批次，明年再来或选择其他类别。";
-                return false;
+                code = "quota";
+                return en ? "The " + t.Cat + " category has already been redeemed this calendar year." : "该类别本自然年已兑换过 1 批次名额，无法再次导入兑换。";
             }
             if (balance < t.Points)
             {
-                message = (en ? "Not enough points. Need " : "积分不足，还差 ") + (t.Points - balance) + (en ? " more." : " 分。");
-                return false;
+                code = "points";
+                int lack = t.Points - balance;
+                return (en ? "Not enough points: " : "积分不足：") + t.Id + "「" + t.Name + "」" + (en ? " needs " : "需 ") + t.Points
+                    + (en ? " pts, current balance " : " 分，当前 ") + balance + (en ? " pts, short " : " 分，还差 ") + lack
+                    + (en ? " pts. Package was not applied and no points were deducted." : " 分。奖励包未生效、未扣分。");
             }
+            return "";
+        }
+
+        public static void ApplyImportRedemption(RewardTier t)
+        {
+            EnsureLoaded();
+            if (t == null) return;
             balance -= t.Points;
             string today = DateTime.Now.ToString("yyyy-MM-dd");
-            redemptions.Add(tierId + "|" + tierId + "|" + today + "|pending");
-            if (t.Cat == "D")
-            {
-                RewardRecord r = new RewardRecord();
-                r.Id = "boost_" + Guid.NewGuid().ToString("N").Substring(0, 10);
-                r.Type = "boost"; r.Name = t.Name; r.Text = tierId; r.Date = today; r.State = "pending";
-                records.Add(r);
-            }
-            Save();
-            message = en ? "Redeemed " + t.Id + " " + t.Name + ". Remaining points: " + balance : "已兑换 " + t.Id + "「" + t.Name + "」，扣除 " + t.Points + " 分，剩余 " + balance + " 分。";
-            return true;
+            redemptions.Add(t.Id + "|" + t.Id + "|" + today + "|imported");
         }
 
         public static bool ActivateBoost(string recordId, out string message)
@@ -503,6 +520,13 @@ namespace DesktopGrids
         public static void ProbeSet(int pts)
         {
             ProbeMode = true; loaded = true; balance = pts; totalEarned = Math.Max(totalEarned, pts);
+        }
+
+        // 仅供探针截图：清空内存中的年度兑换标记（不落盘），便于展示 4 类最高可兑档
+        public static void ProbeClearRedemptions()
+        {
+            EnsureLoaded();
+            redemptions.Clear();
         }
     }
 
@@ -749,6 +773,43 @@ namespace DesktopGrids
 
         static string Msg(string zh, string en) { return AppData.Lang == "en" ? en : zh; }
 
+        static string ExpectedCat(string type)
+        {
+            if (type == "sticker_pack") return "A";
+            if (type == "skin") return "B";
+            if (type == "nameplate") return "C";
+            if (type == "boost") return "D";
+            return "";
+        }
+
+        // 奖励包携带 tier（A1–A3 / B1–B3 / C1–C3 / D1–D3）；旧版 A/B/C 包缺少 tier 时按该大类最低档兜底
+        static RewardTier ResolveTier(string type, Dictionary<string, string> p)
+        {
+            string cat = ExpectedCat(type);
+            if (cat.Length == 0) return null;
+            string tierId = "";
+            p.TryGetValue("tier", out tierId);
+            tierId = (tierId ?? "").Trim().ToUpperInvariant();
+            if (tierId.Length > 0)
+            {
+                RewardTier t = Rewards.FindTier(tierId);
+                if (t == null || t.Cat != cat) return null;
+                return t;
+            }
+            if (cat == "D") return null;
+            RewardTier low = null;
+            foreach (RewardTier x in Rewards.Tiers)
+                if (x.Cat == cat && (low == null || x.Points < low.Points)) low = x;
+            return low;
+        }
+
+        static string DoneMessage(string zh, string en, RewardTier tier)
+        {
+            if (AppData.Lang == "en")
+                return en + " Redeemed " + tier.Id + " automatically (-" + tier.Points + " pts), " + Rewards.Points + " pts left.";
+            return zh + "已自动兑换 " + tier.Id + "，扣除 " + tier.Points + " 分，剩余 " + Rewards.Points + " 分。";
+        }
+
         public static RewardPackResult Import(string path)
         {
             try
@@ -804,6 +865,9 @@ namespace DesktopGrids
                 string name = "";
                 if (!p.TryGetValue("name", out name) || string.IsNullOrEmpty(name)) name = h.Name;
                 if (string.IsNullOrEmpty(name)) name = h.Type;
+                RewardTier cost = ResolveTier(h.Type, p);
+                if (cost == null)
+                    return Fail("format", Msg("奖励包档位无效或与类型不匹配（表情包 A1–A3 / 皮肤 B1–B3 / 铭牌 C1–C3 / 加速 D1–D3）。", "Invalid or mismatched reward tier."));
 
                 if (h.Type == "sticker_pack")
                 {
@@ -824,6 +888,8 @@ namespace DesktopGrids
                         if (img[0] != 0x89 || img[1] != 0x50 || img[2] != 0x4E || img[3] != 0x47) return Fail("format", Msg("表情包仅支持 PNG 图片。", "Stickers must be PNG images."));
                         imgs.Add(img);
                     }
+                    string blockCode; string blockMsg = Rewards.ImportRedeemBlockReason(cost, out blockCode);
+                    if (blockMsg.Length > 0) return Fail(blockCode, blockMsg);
                     RewardRecord rec = new RewardRecord();
                     rec.Id = SafeId(h.RewardId); rec.Type = "sticker_pack"; rec.Name = name; rec.Count = count;
                     rec.Slot = slot; rec.Date = today; rec.State = "owned";
@@ -832,8 +898,9 @@ namespace DesktopGrids
                     for (int i = 0; i < imgs.Count; i++) File.WriteAllBytes(Path.Combine(dir, i.ToString() + ".png"), imgs[i]);
                     Rewards.AddRecord(rec);
                     Rewards.MarkNonce(nonceKey);
+                    Rewards.ApplyImportRedemption(cost);
                     Rewards.Save();
-                    return new RewardPackResult { Ok = true, Code = "ok", Message = Msg("已导入表情包「" + name + "」，在聊天表情面板即可使用。", "Sticker pack imported: " + name) };
+                    return new RewardPackResult { Ok = true, Code = "ok", Message = DoneMessage(Msg("已导入表情包「" + name + "」，在聊天表情面板即可使用。", ""), "Sticker pack imported: " + name + ".", cost) };
                 }
                 if (h.Type == "skin")
                 {
@@ -841,13 +908,16 @@ namespace DesktopGrids
                     if (!p.TryGetValue("color", out color)) return Fail("format", Msg("皮肤缺少主色。", "Skin color missing."));
                     Color c;
                     if (!TryColor(color, out c)) return Fail("format", Msg("皮肤颜色格式无效。", "Invalid skin color."));
+                    string blockCode; string blockMsg = Rewards.ImportRedeemBlockReason(cost, out blockCode);
+                    if (blockMsg.Length > 0) return Fail(blockCode, blockMsg);
                     RewardRecord rec = new RewardRecord();
                     rec.Id = SafeId(h.RewardId); rec.Type = "skin"; rec.Name = name; rec.Color = c.R + "," + c.G + "," + c.B;
                     rec.Date = today; rec.State = "owned";
                     Rewards.AddRecord(rec);
                     Rewards.MarkNonce(nonceKey);
+                    Rewards.ApplyImportRedemption(cost);
                     Rewards.Save();
-                    return new RewardPackResult { Ok = true, Code = "ok", Message = Msg("已导入传书皮肤「" + name + "」，可在换肤列表或奖励中心应用。", "Chat skin imported: " + name) };
+                    return new RewardPackResult { Ok = true, Code = "ok", Message = DoneMessage(Msg("已导入传书皮肤「" + name + "」，可在换肤列表或奖励中心应用。", ""), "Chat skin imported: " + name + ".", cost) };
                 }
                 if (h.Type == "nameplate")
                 {
@@ -858,26 +928,29 @@ namespace DesktopGrids
                     string color = "201,150,43";
                     string cs;
                     if (p.TryGetValue("color", out cs)) { Color c; if (TryColor(cs, out c)) color = c.R + "," + c.G + "," + c.B; }
+                    string blockCode; string blockMsg = Rewards.ImportRedeemBlockReason(cost, out blockCode);
+                    if (blockMsg.Length > 0) return Fail(blockCode, blockMsg);
                     RewardRecord rec = new RewardRecord();
                     rec.Id = SafeId(h.RewardId); rec.Type = "nameplate"; rec.Name = name; rec.Text = text; rec.Color = color;
                     rec.Date = today; rec.State = "owned";
                     Rewards.AddRecord(rec);
                     Rewards.MarkNonce(nonceKey);
+                    Rewards.ApplyImportRedemption(cost);
                     Rewards.Save();
-                    return new RewardPackResult { Ok = true, Code = "ok", Message = Msg("已导入身份铭牌「" + text + "」，在奖励中心可佩戴。", "Nameplate imported: " + text) };
+                    return new RewardPackResult { Ok = true, Code = "ok", Message = DoneMessage(Msg("已导入身份铭牌「" + text + "」，在奖励中心可佩戴。", ""), "Nameplate imported: " + text + ".", cost) };
                 }
                 if (h.Type == "boost")
                 {
-                    string tier = "";
-                    if (!p.TryGetValue("tier", out tier) || (tier != "D1" && tier != "D2" && tier != "D3"))
-                        return Fail("format", Msg("加速包档位无效。", "Invalid boost tier."));
-                    RewardTier t = Rewards.FindTier(tier);
+                    if (cost.Cat != "D") return Fail("format", Msg("加速包档位无效。", "Invalid boost tier."));
+                    string blockCode; string blockMsg = Rewards.ImportRedeemBlockReason(cost, out blockCode);
+                    if (blockMsg.Length > 0) return Fail(blockCode, blockMsg);
                     RewardRecord rec = new RewardRecord();
-                    rec.Id = SafeId(h.RewardId); rec.Type = "boost"; rec.Name = name; rec.Text = tier; rec.Date = today; rec.State = "pending";
+                    rec.Id = SafeId(h.RewardId); rec.Type = "boost"; rec.Name = name; rec.Text = cost.Id; rec.Date = today; rec.State = "pending";
                     Rewards.AddRecord(rec);
                     Rewards.MarkNonce(nonceKey);
+                    Rewards.ApplyImportRedemption(cost);
                     Rewards.Save();
-                    return new RewardPackResult { Ok = true, Code = "ok", Message = Msg("已导入等级加速包「" + t.Name + "」，请到奖励中心手动激活。", "Boost imported; activate it in the Reward Center.") };
+                    return new RewardPackResult { Ok = true, Code = "ok", Message = DoneMessage(Msg("已导入等级加速包「" + cost.Name + "」，请到奖励中心手动激活。", ""), "Boost imported: " + cost.Name + "; activate it in the Reward Center.", cost) };
                 }
                 return Fail("format", Msg("不支持的奖励包类型。", "Unsupported reward type."));
             }
@@ -989,15 +1062,33 @@ namespace DesktopGrids
     }
 
     // 梅花积分与奖励中心
+    // 奖励中心滚动视口：可聚焦（滚轮始终作用于本窗口），关闭系统 AutoScroll，不出现白底滚动条
+    class RewardViewport : Panel
+    {
+        public RewardViewport()
+        {
+            SetStyle(ControlStyles.Selectable | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            TabStop = false;
+        }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); Focus(); }
+    }
+
     public class RewardsForm : Form
     {
-        Panel scroll;
+        RewardViewport viewport;
         Panel body;
+        ThinScrollBar vScroll;
         Label pointsLab;
         Label subLab;
         int y;
+        int scrollY;
+        int contentHeight;
+        bool syncingScroll;
 
         string L(string zh, string en) { return AppData.Lang == "en" ? en : zh; }
+
+        public int ScrollOffset { get { return scrollY; } }
+        public int MaxScroll { get { return viewport == null ? 0 : Math.Max(0, contentHeight - viewport.ClientSize.Height); } }
 
         public RewardsForm()
         {
@@ -1032,11 +1123,24 @@ namespace DesktopGrids
             subLab.SetBounds(ClientSize.Width - Dpi.S(430), Dpi.S(44), Dpi.S(410), Dpi.S(22));
             Controls.Add(subLab);
 
-            scroll = new Panel();
-            scroll.SetBounds(Dpi.S(14), Dpi.S(74), ClientSize.Width - Dpi.S(28), ClientSize.Height - Dpi.S(126));
-            scroll.AutoScroll = true;
-            scroll.BackColor = Theme.WindowBg;
-            Controls.Add(scroll);
+            viewport = new RewardViewport();
+            viewport.AutoScroll = false;
+            viewport.BackColor = Theme.WindowBg;
+            viewport.MouseWheel += OnRewardWheel;
+            Controls.Add(viewport);
+
+            vScroll = new ThinScrollBar();
+            vScroll.BackColor = Theme.WindowBg;
+            vScroll.Visible = false;
+            vScroll.ValueChanged += delegate
+            {
+                if (syncingScroll) return;
+                scrollY = vScroll.Value;
+                ApplyScroll();
+            };
+            Controls.Add(vScroll);
+            vScroll.BringToFront();
+            LayoutViewport();
 
             Button close = Ui.ModernButton(L("关闭", "Close"), true);
             close.SetBounds(ClientSize.Width - Dpi.S(108), ClientSize.Height - Dpi.S(42), Dpi.S(90), Dpi.S(30));
@@ -1051,8 +1155,88 @@ namespace DesktopGrids
             };
             Shown += delegate
             {
-                try { scroll.AutoScrollPosition = new Point(0, 0); } catch { }
+                scrollY = 0;
+                ApplyScroll();
+                try { viewport.Focus(); } catch { }
+                SyncScroll();
             };
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutViewport();
+            SyncScroll();
+        }
+
+        void LayoutViewport()
+        {
+            if (viewport == null) return;
+            viewport.SetBounds(Dpi.S(14), Dpi.S(74), Math.Max(0, ClientSize.Width - Dpi.S(46)), Math.Max(0, ClientSize.Height - Dpi.S(126)));
+            if (vScroll != null)
+            {
+                vScroll.SetBounds(ClientSize.Width - Dpi.S(26), Dpi.S(74), Dpi.S(12), Math.Max(0, ClientSize.Height - Dpi.S(126)));
+                vScroll.BackColor = Theme.WindowBg;
+            }
+        }
+
+        void ApplyScroll()
+        {
+            if (body != null) body.Location = new Point(0, -scrollY);
+        }
+
+        void OnRewardWheel(object s, MouseEventArgs e)
+        {
+            if (e.Delta == 0 || viewport == null) return;
+            int steps = e.Delta / 120;
+            if (steps == 0) steps = e.Delta > 0 ? 1 : -1;
+            ScrollBy(-steps * Dpi.S(56));
+        }
+
+        public void ScrollBy(int delta)
+        {
+            int v = Math.Max(0, Math.Min(MaxScroll, scrollY + delta));
+            if (v == scrollY) return;
+            scrollY = v;
+            syncingScroll = true;
+            if (vScroll != null) vScroll.Value = scrollY;
+            syncingScroll = false;
+            ApplyScroll();
+        }
+
+        void SyncScroll()
+        {
+            if (viewport == null || vScroll == null) return;
+            int viewH = Math.Max(1, viewport.ClientSize.Height);
+            int max = Math.Max(0, contentHeight - viewH);
+            if (scrollY > max) scrollY = max;
+            if (scrollY < 0) scrollY = 0;
+            ApplyScroll();
+            if (max <= 0)
+            {
+                vScroll.Visible = false;
+                return;
+            }
+            LayoutViewport();
+            syncingScroll = true;
+            vScroll.Minimum = 0;
+            vScroll.LargeChange = viewH;
+            vScroll.Maximum = Math.Max(0, contentHeight - 1);
+            vScroll.SetValueSilent(scrollY);
+            syncingScroll = false;
+            if (!vScroll.Visible)
+            {
+                vScroll.Visible = true;
+                vScroll.BringToFront();
+            }
+            vScroll.Invalidate();
+        }
+
+        void HookWheel(Control c)
+        {
+            if (c == null) return;
+            c.MouseWheel += OnRewardWheel;
+            foreach (Control cc in c.Controls) HookWheel(cc);
         }
 
         void BuildHeader()
@@ -1066,13 +1250,13 @@ namespace DesktopGrids
         void BuildBody()
         {
             BuildHeader();
-            scroll.AutoScrollPosition = new Point(0, 0);
-            scroll.Controls.Clear();
+            scrollY = 0;
+            viewport.Controls.Clear();
             body = new Panel();
             body.AutoSize = false;
             body.BackColor = Theme.WindowBg;
-            body.Width = scroll.ClientSize.Width - 22;
-            scroll.Controls.Add(body);
+            body.Width = Math.Max(Dpi.S(200), viewport.ClientSize.Width - Dpi.S(2));
+            viewport.Controls.Add(body);
             y = Dpi.S(4);
 
             // 总览
@@ -1100,36 +1284,16 @@ namespace DesktopGrids
             Note(L("说明：好友按双向握手 UID 去重；双旦活动 " + Rewards.ActivityRangeText + " 期间新达成的等级 / 好友 / 传书里程碑按 ×1.2 计分，结束后恢复 ×1.0，已得积分不变。一次性全部拿满 3440 分（不含活动加成）。",
                 "Friends are deduplicated by handshake UID. Milestones reached during " + Rewards.ActivityRangeText + " earn ×1.2 points. All one-off milestones total 3440 pts before event bonus."));
 
-            Section(L("二、四类 12 档兑换（每次任选 1 档，不支持组合；扣除后余额保留）", "2. 4 categories, 12 tiers (one tier per redemption; balance is kept)"));
-            string lastCat = "";
-            foreach (RewardTier t in Rewards.Tiers)
-            {
-                if (t.Cat != lastCat)
-                {
-                    lastCat = t.Cat;
-                    string catName = t.Cat == "A" ? L("A 定制传书表情包（1 批 = 12 枚动态 + 静帧，含 3 次修改）", "A Custom sticker packs (12 dynamic + stills, 3 revisions)")
-                        : t.Cat == "B" ? L("B 传书皮肤（1 批 = 1 套，含 3 次修改）", "B Chat skins (1 set, 3 revisions)")
-                        : t.Cat == "C" ? L("C 身份铭牌（1 批 = 1 个，含 3 次修改）", "C Nameplates (1 item, 3 revisions)")
-                        : L("D 等级加速包（可多次兑换、手动激活、顺延使用、倍率封顶 2×）", "D Level boost packs (repeatable, manual activation, up to 2×)");
-                    Sub(catName);
-                }
-                AddTierRow(t);
-            }
-            Note(L("定制额度（建议）：A/B/C 每类每自然年限兑 1 批次，互不占用；D 类不限次数。A/B/C 兑换后由作者按排期确认需求并签发 .ggwr 加密奖励包；导入入口：关于 > 高级 > 导入加密奖励包…。",
-                "A/B/C: one batch per category per calendar year; D: unlimited. A/B/C orders are fulfilled by the author with a signed .ggwr package (About > Advanced > Import encrypted reward pack…)."));
+            Section(L("二、四类奖励兑换规则（A / B / C / D 每次选 1 类，仅显示积分最高可兑档位）", "2. Redemption rules (pick 1 of A/B/C/D; only the best affordable tier is shown)"));
+            Note(L("本页仅作规则说明，不提供在线即时兑换。选好大类后请联系作者，由作者按当前匹配档位签发对应 .ggwr 加密奖励包；在「关于 > 高级 > 导入加密奖励包…」导入时默认自动兑换并扣除积分。若积分不足，导入会直接失败并提示原因，不扣分、不生效。",
+                "This page explains the rules only; there is no instant redemption here. Pick one category and contact the author for a matching .ggwr package. Importing it (About > Advanced > Import encrypted reward pack…) redeems automatically and deducts points; if points are insufficient, import fails with the reason and nothing is deducted."));
+            string[] cats = { "A", "B", "C", "D" };
+            foreach (string cat in cats) AddCategoryCard(cat);
+            Note(L("额度说明：A/B/C 每类每自然年限兑 1 批次，互不占用；D 类不限次数，导入后到本页手动激活并顺延使用。每类只展示按当前积分匹配的最高档，不再逐档罗列；积分不足时展示最低档及所差分数。",
+                "Quota: one batch per category per calendar year for A/B/C; D is repeatable. Only the highest affordable tier per category is shown; if points are insufficient, the lowest tier and shortfall are shown."));
 
             Section(L("三、我的奖励包 / 加速包 / 铭牌", "3. My reward packs / boosts / nameplates"));
             bool any = false;
-            foreach (string r in Rewards.Redemptions)
-            {
-                string[] a = r.Split('|');
-                if (a.Length < 3) continue;
-                RewardTier t = Rewards.FindTier(a[1]);
-                if (t == null) continue;
-                any = true;
-                string rdState = t.Cat == "D" ? L("加速包见下方待激活列表", "boost listed below") : L("待作者确认需求并签发 .ggwr", "waiting for author's .ggwr");
-                Row(L("· 兑换单 " + t.Id + " " + t.Name + "（" + a[2] + "） · " + rdState, "· Redemption " + t.Id + " " + t.Name + " (" + a[2] + ")"), true);
-            }
             List<RewardRecord> recs = Rewards.Records;
             foreach (RewardRecord rec in recs)
             {
@@ -1163,11 +1327,14 @@ namespace DesktopGrids
                 }
             }
             if (!any)
-                Note(L("暂无兑换或导入记录。系统默认表情包「十二瑞兽 · 国风雅集」48 枚与「雪梅迎春 · 双旦呈祥」8 枚已随客户端内置，在聊天表情面板直接切换即可，不占积分。",
-                    "No records yet. The built-in packs 'Zodiac Beasts' (48) and 'Snow Plum · Festive' (8) are available in the chat emoji picker for free."));
+                Note(L("暂无已导入的奖励包。系统默认表情包「十二瑞兽 · 国风雅集」48 枚与「雪梅迎春 · 双旦呈祥」8 枚已随客户端内置，在聊天表情面板直接切换即可，不占积分。",
+                    "No imported reward packs yet. The built-in packs 'Zodiac Beasts' (48) and 'Snow Plum · Festive' (8) are available in the chat emoji picker for free."));
 
-            body.Height = y + Dpi.S(12);
-            try { scroll.AutoScrollPosition = new Point(0, 0); } catch { }
+            contentHeight = y + Dpi.S(12);
+            body.Height = contentHeight;
+            body.Location = new Point(0, -scrollY);
+            HookWheel(body);
+            SyncScroll();
         }
 
         Panel Block(int h)
@@ -1249,39 +1416,76 @@ namespace DesktopGrids
             y += Dpi.S(24);
         }
 
-        void AddTierRow(RewardTier t)
+        void AddCategoryCard(string cat)
         {
+            string catTitle, catBrief;
+            if (cat == "A")
+            {
+                catTitle = L("A  定制传书表情包", "A  Custom sticker packs");
+                catBrief = L("1 批 = 12 枚动态 + 静帧，含 3 次修改", "1 batch = 12 dynamic + stills, 3 revisions");
+            }
+            else if (cat == "B")
+            {
+                catTitle = L("B  传书皮肤", "B  Chat skins");
+                catBrief = L("1 批 = 1 套，含 3 次修改", "1 batch = 1 set, 3 revisions");
+            }
+            else if (cat == "C")
+            {
+                catTitle = L("C  身份铭牌", "C  Nameplates");
+                catBrief = L("1 批 = 1 个，含 3 次修改", "1 batch = 1 item, 3 revisions");
+            }
+            else
+            {
+                catTitle = L("D  等级加速包", "D  Level boost packs");
+                catBrief = L("可多次兑换、手动激活、顺延使用，倍率封顶 2×", "repeatable, manual activation, up to 2×");
+            }
+            RewardTier t = Rewards.BestTierForPoints(cat);
+            if (t == null) return;
+            bool quota = cat != "D" && Rewards.IsCustomQuotaUsed(cat);
+            bool affordable = Rewards.Points >= t.Points;
+            bool active = affordable && !quota;
+
             Panel p = new Panel();
             p.BackColor = Theme.RowBg;
-            p.SetBounds(Dpi.S(6), y, body.Width - Dpi.S(18), Dpi.S(54));
+            p.SetBounds(Dpi.S(6), y, body.Width - Dpi.S(18), Dpi.S(84));
             body.Controls.Add(p);
+
             Label nm = new Label();
-            nm.Text = t.Id + "  " + t.Name + "  ·  " + t.Points + L(" 分", " pts");
-            nm.Font = new Font("Microsoft YaHei", 9.3f, FontStyle.Bold);
+            nm.Text = catTitle;
+            nm.Font = new Font("Microsoft YaHei", 9.4f, FontStyle.Bold);
             nm.ForeColor = Theme.Text; nm.AutoSize = false; nm.AutoEllipsis = true;
-            nm.SetBounds(Dpi.S(12), Dpi.S(4), p.Width - Dpi.S(150), Dpi.S(24));
+            nm.SetBounds(Dpi.S(12), Dpi.S(5), p.Width - Dpi.S(120), Dpi.S(24));
             p.Controls.Add(nm);
+
+            Label badge = new Label();
+            badge.Text = t.Id;
+            badge.Font = new Font("Microsoft YaHei", 13f, FontStyle.Bold);
+            badge.ForeColor = active ? Theme.Accent : Theme.Hint;
+            badge.TextAlign = ContentAlignment.MiddleRight;
+            badge.AutoSize = false;
+            badge.SetBounds(p.Width - Dpi.S(100), Dpi.S(3), Dpi.S(86), Dpi.S(26));
+            p.Controls.Add(badge);
+
+            Label st = new Label();
+            if (quota)
+                st.Text = L("本年度该类别已兑换，明年再来或选择其他类别", "Already redeemed this year; pick another category");
+            else if (affordable)
+                st.Text = L("当前最高可兑：", "Best fit: ") + t.Id + " " + t.Name + " · " + t.Points + L(" 分", " pts");
+            else
+                st.Text = L("积分不足：最低档 ", "Not enough: min ") + t.Id + " " + t.Name + " · " + t.Points + L(" 分（还差 ", " pts (short ") + (t.Points - Rewards.Points) + L(" 分）", " pts)");
+            st.Font = new Font("Microsoft YaHei", 8.8f, FontStyle.Bold);
+            st.ForeColor = active ? Theme.Accent : Theme.Hint;
+            st.AutoSize = false; st.AutoEllipsis = true;
+            st.SetBounds(Dpi.S(12), Dpi.S(31), p.Width - Dpi.S(24), Dpi.S(22));
+            p.Controls.Add(st);
+
             Label ds = new Label();
-            ds.Text = t.Desc;
+            ds.Text = catBrief + " · " + t.Desc;
             ds.Font = new Font("Microsoft YaHei", 8f);
             ds.ForeColor = Theme.Hint; ds.AutoSize = false; ds.AutoEllipsis = true;
-            ds.SetBounds(Dpi.S(12), Dpi.S(27), p.Width - Dpi.S(150), Dpi.S(22));
+            ds.SetBounds(Dpi.S(12), Dpi.S(55), p.Width - Dpi.S(24), Dpi.S(22));
             p.Controls.Add(ds);
-            bool quota = (t.Cat == "A" || t.Cat == "B" || t.Cat == "C") && Rewards.IsCustomQuotaUsed(t.Cat);
-            Button b = Ui.ModernButton(quota ? L("本年度已兑", "Used this year") : (Rewards.Points >= t.Points ? L("兑换", "Redeem") : L("积分不足", "Not enough")), Rewards.Points >= t.Points && !quota);
-            b.SetBounds(p.Width - Dpi.S(136), Dpi.S(10), Dpi.S(124), Dpi.S(34));
-            b.Enabled = Rewards.Points >= t.Points && !quota;
-            b.Click += delegate
-            {
-                if (MessageBox.Show(this, L("确认使用 " + t.Points + " 分兑换 " + t.Id + "「" + t.Name + "」？\n兑换后余额保留，不可组合其他档位。",
-                    "Redeem " + t.Id + " " + t.Name + " for " + t.Points + " points?"), L("确认兑换", "Confirm"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                string msg;
-                bool ok = Rewards.Redeem(t.Id, out msg);
-                MsgBox.Show(this, msg, L("积分与奖励", "Points & Rewards"), MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
-                BuildBody();
-            };
-            p.Controls.Add(b);
-            y += Dpi.S(60);
+            y += Dpi.S(90);
         }
 
         void AddActionRow(string text, string btnText, string recId, string kind)
@@ -1521,10 +1725,10 @@ namespace DesktopGrids
             chapters.Add(new ManualChapter("5 · 梅花积分与奖励", "积分、兑换、加密包与常见问题")
                 .Add("积分怎么来", "一次性里程碑，不签到不挂机：新手引导 +20，等级、好友数、传书互动都能加分，拿满 3440。", "points", "积分 梅花积分 里程碑 签到 挂机 3440 新手 +20 等级 好友 传书 互动")
                 .Add("双旦加成", "2026-12-24 至 2027-01-03 新达成里程碑 ×1.2；奖励积分余额保留、不过期。", "bonus", "双旦 2026 2027 1.2 加成 余额 过期 积分")
-                .Add("奖励中心", "4 类 12 档：A 表情包、B 皮肤、C 铭牌、D 等级加速；每次任选 1 档，不能组合。", "redeem", "奖励中心 兑换 4类 12档 表情包 皮肤 铭牌 等级加速 A B C D 余额")
+                .Add("奖励中心", "四类 A 表情包、B 皮肤、C 铭牌、D 等级加速，每次选 1 类；页面仅作规则说明，按当前积分只显示每类最高可兑档，不能在线即时兑换。", "redeem", "奖励中心 兑换 规则 4类 表情包 皮肤 铭牌 等级加速 A B C D 余额 最高档 4选1")
                 .Add("加速规则", "D 类可多次兑换、待激活、顺延使用；倍率取最高且封顶 2×，另记 bonus.ggdat 账本。", "boost", "加速 倍率 2x 2× 封顶 顺延 激活 bonus.ggdat 等级 待激活")
-                .Add("加密奖励包 .ggwr", "关于 → 高级 → 导入加密奖励包；绑定本机指纹 uidHash，AES-256-CBC + HMAC-SHA256 校验。", "ggwr", "ggwr 加密 奖励包 导入 高级 关于 uidHash AES HMAC 256 CBC SHA 指纹")
-                .Add("奖励包安全规则", "拒绝改后缀、普通 ZIP/JSON、过期、非本机和重复核销；导入后表情/皮肤/铭牌立即生效。", "shield", "ggwr 安全 ZIP JSON 改后缀 过期 非本机 重复 核销 表情 皮肤 铭牌 佩戴")
+                .Add("加密奖励包 .ggwr", "联系作者拿对应档位的 .ggwr 包，关于 → 高级导入；导入时自动扣分兑换并生效，积分不足会失败并提示原因、不扣分。", "ggwr", "ggwr 加密 奖励包 导入 高级 关于 自动兑换 扣分 积分不足 档位 uidHash AES HMAC 256 CBC SHA 指纹")
+                .Add("奖励包安全规则", "拒绝改后缀、普通 ZIP/JSON、过期、非本机、档位不匹配和重复核销；导入后表情/皮肤/铭牌立即生效。", "shield", "ggwr 安全 ZIP JSON 改后缀 过期 非本机 重复 核销 档位 表情 皮肤 铭牌 佩戴")
                 .Add("默认表情包", "内置十二生肖 48 枚 + 双旦 8 枚，不占积分、无需导入；聊天表情面板直接切换。", "emoji", "表情包 默认 十二生肖 48 双旦 8 免费 聊天 表情 面板 瑞兽")
                 .Add("常见问题", "等级看签名 level.ggdat；搜不到好友先查同网段、防火墙和兼容模式；换电脑需重签 ggwr。", "faq", "常见问题 FAQ 等级 level.ggdat 搜不到好友 防火墙 兼容 换电脑 重签 ggwr 不丢 退回桌面"));
         }
