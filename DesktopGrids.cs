@@ -15597,9 +15597,9 @@ static class DesktopGuard
             TextBox lip = CsBox(cAdv, ChuanShu.CsNetLocalIp(), 90);
             lip.ReadOnly = true; lip.BackColor = Theme.BarBg;
             Label netHint = new Label();
-            netHint.ForeColor = Theme.Hint; netHint.AutoSize = true;
-            netHint.Location = new Point(Dpi.S(22), Dpi.S(120));
-            netHint.Text = I18n.T("csLanHint");
+            netHint.ForeColor = Theme.Hint; netHint.AutoSize = false; netHint.AutoEllipsis = true;
+            netHint.SetBounds(Dpi.S(22), Dpi.S(118), Math.Max(Dpi.S(200), cAdv.Width - Dpi.S(44)), Dpi.S(22));
+            netHint.Text = I18n.T("csLanHint") + "  " + CsService.HealthText();
             cAdv.Controls.Add(netHint);
             CheckBox compat = CsCheck(cAdv, I18n.T("csCompat"), AppData.CsCompatEnabled, 148);
             compat.CheckedChanged += delegate

@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Media;
 using Microsoft.Win32;
@@ -23,17 +24,85 @@ namespace DesktopGrids
         public static int TcpPort { get { return AppData.CliTcpPort > 0 ? AppData.CliTcpPort : (AppData.CsTcpPort > 0 ? AppData.CsTcpPort : 2425); } }
         public const string Magic = "GGCS1";
 
+        class NicInfo { public string Ip = ""; public string Mask = ""; public string Broadcast = ""; public bool HasGateway; public bool Apipa; public int Metric; }
+
+        // 枚举已连通的 IPv4 网卡：优先有默认网关、非 169.254 自动地址、跃点数小的网卡。
+        // 这样多网卡 / 虚拟机 / VPN 环境下不会误把 vEthernet 或失效网卡当作本机内网 IP。
+        static List<NicInfo> Nics()
+        {
+            List<NicInfo> l = new List<NicInfo>();
+            try
+            {
+                NetworkInterface[] nics = NetworkInterface.GetAllNetworkInterfaces();
+                foreach (NetworkInterface ni in nics)
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback || ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                    IPInterfaceProperties props = ni.GetIPProperties();
+                    bool gw = false;
+                    try
+                    {
+                        foreach (GatewayIPAddressInformation g in props.GatewayAddresses)
+                            if (g.Address != null && g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)) { gw = true; break; }
+                    }
+                    catch { }
+                    int metric = 0;
+                    try { IPv4InterfaceProperties p4 = props.GetIPv4Properties(); if (p4 != null) metric = p4.Index; } catch { }
+                    foreach (UnicastIPAddressInformation ua in props.UnicastAddresses)
+                    {
+                        if (ua.Address == null || ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string ip = ua.Address.ToString();
+                        if (ip.StartsWith("127.")) continue;
+                        NicInfo info = new NicInfo();
+                        info.Ip = ip; info.HasGateway = gw; info.Metric = metric;
+                        info.Apipa = ip.StartsWith("169.254.");
+                        try
+                        {
+                            if (ua.IPv4Mask != null)
+                            {
+                                info.Mask = ua.IPv4Mask.ToString();
+                                byte[] a = ua.Address.GetAddressBytes();
+                                byte[] m = ua.IPv4Mask.GetAddressBytes();
+                                if (a.Length == 4 && m.Length == 4)
+                                {
+                                    byte[] b = new byte[4];
+                                    for (int i = 0; i < 4; i++) b[i] = (byte)((a[i] & m[i]) | (~m[i]));
+                                    info.Broadcast = new IPAddress(b).ToString();
+                                }
+                            }
+                        }
+                        catch { }
+                        l.Add(info);
+                    }
+                }
+            }
+            catch { }
+            l.Sort(delegate(NicInfo x, NicInfo y)
+            {
+                int c = x.Apipa.CompareTo(y.Apipa);
+                if (c != 0) return c;
+                c = y.HasGateway.CompareTo(x.HasGateway);
+                if (c != 0) return c;
+                return x.Metric.CompareTo(y.Metric);
+            });
+            return l;
+        }
+
         public static string LocalIP()
         {
             if (!string.IsNullOrEmpty(AppData.CsIP)) return AppData.CsIP.Trim();
             try
             {
+                foreach (NicInfo n in Nics())
+                    if (!n.Apipa && !string.IsNullOrEmpty(n.Ip)) return n.Ip;
+            }
+            catch { }
+            try
+            {
                 IPAddress[] addrs = Dns.GetHostAddresses(Dns.GetHostName());
                 foreach (IPAddress a in addrs)
-                {
-                    if (a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
+                    if (a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a) && !a.ToString().StartsWith("169.254."))
                         return a.ToString();
-                }
             }
             catch { }
             return "127.0.0.1";
@@ -74,12 +143,53 @@ namespace DesktopGrids
             List<string> ips = new List<string>();
             try
             {
-                foreach (IPAddress a in Dns.GetHostAddresses(Dns.GetHostName()))
-                    if (a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
-                        ips.Add(a.ToString());
+                foreach (NicInfo n in Nics())
+                    if (!n.Apipa && !string.IsNullOrEmpty(n.Ip) && !ips.Contains(n.Ip)) ips.Add(n.Ip);
             }
             catch { }
+            if (ips.Count == 0)
+            {
+                try
+                {
+                    foreach (IPAddress a in Dns.GetHostAddresses(Dns.GetHostName()))
+                    {
+                        string s = a.ToString();
+                        if (a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a) && !s.StartsWith("169.254.") && !ips.Contains(s)) ips.Add(s);
+                    }
+                }
+                catch { }
+            }
             return ips.ToArray();
+        }
+
+        // 各实际内网网卡的定向广播地址（如 192.168.77.255）+ 有限广播 255.255.255.255。
+        // 仅发 255.255.255.255 时，Windows 可能从错误网卡（VPN/虚拟网卡）发出而搜不到同网段同事。
+        public static string LocalIpForBroadcast(string broadcast)
+        {
+            try
+            {
+                foreach (NicInfo n in Nics())
+                    if (!n.Apipa && string.Equals(n.Broadcast, broadcast, StringComparison.Ordinal)) return n.Ip;
+            }
+            catch { }
+            return "";
+        }
+
+        public static string[] BroadcastTargets()
+        {
+            List<string> targets = new List<string>();
+            try
+            {
+                foreach (NicInfo n in Nics())
+                {
+                    if (n.Apipa || string.IsNullOrEmpty(n.Broadcast)) continue;
+                    if (string.Equals(n.Broadcast, n.Ip, StringComparison.Ordinal)) continue;
+                    if (!targets.Contains(n.Broadcast)) targets.Add(n.Broadcast);
+                }
+            }
+            catch { }
+            if (!targets.Contains("255.255.255.255")) targets.Add("255.255.255.255");
+            return targets.ToArray();
         }
 
         public static bool MatchSubnet(string uid)
@@ -982,6 +1092,9 @@ namespace DesktopGrids
         static Thread udpThread, tcpThread;
         static System.Threading.Timer heartbeat;
         static int autoRefreshTicks;   // D：累计心跳次数，到 CsRefreshMin 触发一次 Rescan
+        static bool udpBound, tcpBound;
+        static string bindError = "";
+        static Thread bootThread;
         public static event Action<CsMessage> OnMessage;
         public static event Action<CsMessage> OnFileOffer;
         public static event Action OnPeersChanged;
@@ -1028,24 +1141,61 @@ namespace DesktopGrids
         }
 
         public static bool Running { get { return running; } }
+        public static bool UdpBound { get { return udpBound; } }
+        public static bool TcpBound { get { return tcpBound; } }
+        public static string BindError { get { return bindError; } }
+
+        // 供偏好设置与日志展示的一行网络自检结果
+        public static string HealthText()
+        {
+            if (!running) return AppData.Lang == "en" ? "Messenger not started" : "传书服务未启动";
+            if (!udpBound || !tcpBound)
+            {
+                string en = "Port bind failed: " + bindError;
+                string zh = "端口绑定失败：" + bindError;
+                return AppData.Lang == "en" ? en : zh;
+            }
+            if (AppData.Lang == "en")
+                return "Listening " + CsNet.LocalIP() + " · UDP " + CsNet.UdpPort + " · TCP " + CsNet.TcpPort + " OK";
+            return "监听 " + CsNet.LocalIP() + " · UDP " + CsNet.UdpPort + " · TCP " + CsNet.TcpPort + " 正常";
+        }
 
         public static void Start()
         {
             if (running) return;
             running = true;
+            udpBound = false; tcpBound = false; bindError = "";
             onlineNotifyReadyAt = DateTime.Now.AddSeconds(12);   // 上线提醒静默期，避开启动批量上线
             CsStore.Load();
             try { LoadPendingFiles(); } catch { }
             try
             {
-                udp = new UdpClient();
-                udp.ExclusiveAddressUse = false;   // 允许本机多实例复用同一发现端口
-                udp.Client.Bind(new IPEndPoint(IPAddress.Any, CsNet.UdpPort));
-                udp.EnableBroadcast = true;
+                UdpClient u = new UdpClient();
+                u.ExclusiveAddressUse = false;   // 允许本机多实例复用同一发现端口
+                u.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                u.Client.Bind(new IPEndPoint(IPAddress.Any, CsNet.UdpPort));
+                u.EnableBroadcast = true;
+                udp = u; udpBound = true;
             }
-            catch { }
-            try { listener = new TcpListener(IPAddress.Any, CsNet.TcpPort); listener.Start(); }
-            catch { }
+            catch (Exception ex)
+            {
+                udp = null;
+                bindError = "UDP " + CsNet.UdpPort + " " + ex.Message;
+                try { AppData.Log("[传书] UDP 发现端口绑定失败: " + ex.Message); } catch { }
+            }
+            try
+            {
+                TcpListener lis = new TcpListener(IPAddress.Any, CsNet.TcpPort);
+                lis.Start();
+                listener = lis; tcpBound = true;
+            }
+            catch (Exception ex)
+            {
+                listener = null;
+                string msg = "TCP " + CsNet.TcpPort + " " + ex.Message;
+                bindError = bindError.Length > 0 ? bindError + "；" + msg : msg;
+                try { AppData.Log("[传书] TCP 消息端口绑定失败: " + ex.Message); } catch { }
+            }
             // 飞秋兼容端口若与自有 TCP 端口不同，再开一个监听，专门接原始文件流
             try
             {
@@ -1057,9 +1207,15 @@ namespace DesktopGrids
             }
             catch { compatListener = null; }
 
-            udpThread = new Thread(UdpListen); udpThread.IsBackground = true; udpThread.Start();
-            tcpThread = new Thread(new ParameterizedThreadStart(TcpAcceptObj));
-            tcpThread.IsBackground = true; tcpThread.Start(listener);
+            if (udp != null)
+            {
+                udpThread = new Thread(UdpListen); udpThread.IsBackground = true; udpThread.Start();
+            }
+            if (listener != null)
+            {
+                tcpThread = new Thread(new ParameterizedThreadStart(TcpAcceptObj));
+                tcpThread.IsBackground = true; tcpThread.Start(listener);
+            }
             if (compatListener != null)
             {
                 Thread ct = new Thread(new ParameterizedThreadStart(TcpAcceptObj));
@@ -1088,7 +1244,34 @@ namespace DesktopGrids
                 catch { }
             }, null, 1000, 5000);
             Announce();
+            // 启动后 1.2 秒补一次主动探测（单播扫本网段），覆盖广播被路由器/AP 隔离或默认网卡不对的情况
+            bootThread = new Thread(delegate()
+            {
+                try
+                {
+                    Thread.Sleep(1200);
+                    if (!running) return;
+                    SendProbeSweep();
+                    Thread.Sleep(2500);
+                    if (running) Announce();
+                }
+                catch { }
+            });
+            bootThread.IsBackground = true;
+            bootThread.Start();
             try { CsIpmsg.Start(); } catch { }
+        }
+
+        static void SendProbeSweep()
+        {
+            if (!running) return;
+            CsMessage probe = ProbeMessage();
+            try { Broadcast(probe); } catch { }
+            foreach (string ip in ProbeTargets())
+            {
+                if (!running) break;
+                try { Unicast(probe, ip); } catch { }
+            }
         }
 
         // 15 秒没收到心跳就判离线；内网好友列表随登录/退出自动刷新
@@ -1195,18 +1378,10 @@ namespace DesktopGrids
             Thread t = new Thread(delegate()
             {
                 try { Announce(); } catch { }
-                CsMessage probe = new CsMessage();
-                probe.Type = "Probe"; probe.From = CsNet.Uid(); probe.To = "*";
-                probe.Name = CsNet.DisplayName(); probe.TcpPort = CsNet.TcpPort;
-                try { Broadcast(probe); } catch { }
-                foreach (string ip in ProbeTargets())
-                {
-                    if (!running) break;
-                    try { Unicast(probe, ip); } catch { }
-                }
+                SendProbeSweep();
                 Thread.Sleep(1200);
                 if (!running) return;
-                try { Broadcast(probe); } catch { }        // 补一次广播，覆盖启动稍慢的一端
+                try { Broadcast(ProbeMessage()); } catch { }        // 补一次广播，覆盖启动稍慢的一端
                 try { CsIpmsg.Rescan(); } catch { }        // 飞秋兼容好友也重新通告一遍
                 Thread.Sleep(5000);   // 等一轮 5 秒心跳，兼容没有 Probe 应答的老版本
                 int n = 0;
@@ -1219,15 +1394,25 @@ namespace DesktopGrids
             t.Start();
         }
 
+        static CsMessage ProbeMessage()
+        {
+            CsMessage probe = new CsMessage();
+            probe.Type = "Probe"; probe.From = CsNet.Uid(); probe.To = "*";
+            probe.Name = CsNet.DisplayName(); probe.TcpPort = CsNet.TcpPort;
+            return probe;
+        }
+
         // 检索目标：本机各网卡的 /24 全段 + 历史好友 IP + 用户配置的额外网段
         static List<string> ProbeTargets()
         {
             HashSet<string> set = new HashSet<string>();
+            HashSet<string> prefixes = new HashSet<string>();
             foreach (string local in CsNet.LocalIps())
             {
                 string[] a = local.Split('.');
                 if (a.Length != 4) continue;
                 string pre = a[0] + "." + a[1] + "." + a[2] + ".";
+                if (!prefixes.Add(pre)) continue;
                 for (int i = 1; i <= 254; i++)
                 {
                     string ip = pre + i;
@@ -1251,17 +1436,40 @@ namespace DesktopGrids
         public static void Stop()
         {
             running = false;
+            udpBound = false; tcpBound = false; bindError = "";
             try { CsIpmsg.Stop(); } catch { }
             try { if (heartbeat != null) heartbeat.Dispose(); } catch { }
             try { if (udp != null) udp.Close(); } catch { }
             try { if (listener != null) listener.Stop(); } catch { }
             try { if (compatListener != null) compatListener.Stop(); } catch { }
+            udp = null; listener = null;
             compatListener = null;
             try { CsStore.SavePeers(); CsStore.SaveGroups(); CsStore.SaveBlocked(); } catch { }
             lock (lockObj) CsStore.Peers.Clear();
         }
 
-        static void Announce() { try { Broadcast(HelloMessage()); } catch { } }
+        static void Announce()
+        {
+            try
+            {
+                CsMessage hello = HelloMessage();
+                Broadcast(hello);
+                // 已知好友单播补发：即使广播被交换机/AP 隔离或只放行单播，也能持续保活并重新上线
+                List<string> ips = new List<string>();
+                lock (lockObj)
+                {
+                    foreach (CsPeer p in CsStore.Peers.Values)
+                    {
+                        if (p == null || string.IsNullOrEmpty(p.IP) || p.IP == "127.0.0.1") continue;
+                        if (CsIpmsg.IsPeer(p.Uid)) continue;
+                        if (!ips.Contains(p.IP)) ips.Add(p.IP);
+                        if (ips.Count >= 64) break;
+                    }
+                }
+                foreach (string ip in ips) Unicast(hello, ip);
+            }
+            catch { }
+        }
 
         static CsMessage HelloMessage()
         {
@@ -1282,11 +1490,13 @@ namespace DesktopGrids
         // ---------- UDP 发现 ----------
         static void UdpListen()
         {
+            if (udp == null) return;
             IPEndPoint ep = new IPEndPoint(IPAddress.Any, 0);
             while (running)
             {
                 try
                 {
+                    if (udp == null) return;
                     byte[] buf = udp.Receive(ref ep);
                     string text = Encoding.UTF8.GetString(buf);
                     if (!text.StartsWith(CsNet.Magic)) continue;
@@ -1295,6 +1505,8 @@ namespace DesktopGrids
                     HandleMessage(m, ep.Address.ToString());
                 }
                 catch (ThreadAbortException) { break; }
+                catch (ObjectDisposedException) { break; }
+                catch (SocketException) { if (!running) break; Thread.Sleep(200); }
                 catch { Thread.Sleep(200); }
             }
         }
@@ -1302,15 +1514,22 @@ namespace DesktopGrids
         static void Broadcast(CsMessage m)
         {
             byte[] payload = Encoding.UTF8.GetBytes(CsNet.Magic + CsNet.Ser(m.ToDict()));
-            try
+            // 逐个网卡发定向广播（指定出口网卡，避免多网卡时从虚拟网卡/VPN 发出）
+            foreach (string target in CsNet.BroadcastTargets())
             {
-                UdpClient u = new UdpClient();
-                u.EnableBroadcast = true;
-                u.Connect(IPAddress.Broadcast, CsNet.UdpPort);
-                u.Send(payload, payload.Length);
-                u.Close();
+                UdpClient u = null;
+                try
+                {
+                    string local = CsNet.LocalIpForBroadcast(target);
+                    if (local.Length > 0) u = new UdpClient(new IPEndPoint(IPAddress.Parse(local), 0));
+                    else u = new UdpClient();
+                    u.EnableBroadcast = true;
+                    u.Connect(target, CsNet.UdpPort);
+                    u.Send(payload, payload.Length);
+                }
+                catch { }
+                finally { try { if (u != null) u.Close(); } catch { } }
             }
-            catch { }
             // 回环本机，便于单进程自测
             try
             {
@@ -1454,7 +1673,12 @@ namespace DesktopGrids
             bool ok = false;
             try
             {
-                c = new TcpClient(PeerIp(uid), port);
+                c = new TcpClient();
+                IAsyncResult ar = c.BeginConnect(PeerIp(uid), port, null, null);
+                // 对端离线/防火墙丢包时不阻塞 UI：2.5 秒内连不上就判定失败，由离线队列稍后补发
+                if (!ar.AsyncWaitHandle.WaitOne(2500, false)) { try { c.Close(); } catch { } return false; }
+                c.EndConnect(ar);
+                c.SendTimeout = 4000; c.ReceiveTimeout = 4000;
                 NetworkStream ns = c.GetStream();
                 WriteFrame(ns, m);
                 ok = true;

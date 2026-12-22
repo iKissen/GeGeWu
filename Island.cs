@@ -343,6 +343,17 @@ static class IslandMsgs
     public static string NewestKeyForProbe { get { return newestKey; } }
     static DateTime lastPoll = DateTime.MinValue;
     static readonly Regex UnreadRe = new Regex(@"[\(（\[]\s*(\d+)\s*[\)）\]]", RegexOptions.Compiled);
+    static readonly Regex UnreadCnRe = new Regex(@"(\d+)\s*条?\s*(?:未读|新消息)", RegexOptions.Compiled);
+    static readonly Regex UnreadLabelRe = new Regex(@"(?:未读|新消息)\s*[:：]?\s*(\d+)", RegexOptions.Compiled);
+
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
 
     public static bool IsExternalSource(string key)
     {
@@ -403,6 +414,13 @@ static class IslandMsgs
 
     static int ParseUnread(string title)
     {
+        return ParseUnreadCore(title, false);
+    }
+
+    // QQ / 微信等窗口标题未读数：兼容 QQ 经典版 "QQ(3)"、括号/方括号、
+    // QQ NT 可能的 "3条未读 / 3条新消息 / 未读 3" 等写法；只读标题，不接触聊天内容。
+    static int ParseUnreadCore(string title, bool looseText)
+    {
         if (string.IsNullOrEmpty(title)) return 0;
         int max = 0;
         try
@@ -412,9 +430,65 @@ static class IslandMsgs
                 int n;
                 if (int.TryParse(m.Groups[1].Value, out n) && n > max) max = n;
             }
+            if (looseText)
+            {
+                foreach (Match m in UnreadCnRe.Matches(title))
+                {
+                    int n;
+                    if (int.TryParse(m.Groups[1].Value, out n) && n > max) max = n;
+                }
+                foreach (Match m in UnreadLabelRe.Matches(title))
+                {
+                    int n;
+                    if (int.TryParse(m.Groups[1].Value, out n) && n > max) max = n;
+                }
+            }
         }
         catch { }
-        return max;
+        return max > 999 ? 999 : max;
+    }
+
+    public static int ParseUnreadForProbe(string title, bool loose)
+    {
+        return ParseUnreadCore(title, loose);
+    }
+
+    static string WindowTitleOf(IntPtr hWnd)
+    {
+        try
+        {
+            int len = GetWindowTextLength(hWnd);
+            if (len <= 0 || len > 1024) return "";
+            StringBuilder sb = new StringBuilder(len + 2);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            return sb.ToString();
+        }
+        catch { return ""; }
+    }
+
+    // 收集进程的所有顶层窗口标题（含主窗口之外的隐藏窗口/独立会话窗口）。
+    // 新版 QQ（NT）常把未读数放在非 MainWindowTitle 的窗口上，只看主窗口会漏报。
+    static Dictionary<int, List<string>> TopTitlesOf(Process[] procs, Dictionary<int, string> pidKey)
+    {
+        Dictionary<int, List<string>> res = new Dictionary<int, List<string>>();
+        try
+        {
+            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                string key;
+                if (!pidKey.TryGetValue((int)pid, out key)) return true;
+                string t = WindowTitleOf(hWnd);
+                if (t.Length == 0) return true;
+                List<string> l;
+                if (!res.TryGetValue((int)pid, out l)) { l = new List<string>(); res[(int)pid] = l; }
+                if (!l.Contains(t)) l.Add(t);
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        return res;
     }
 
     static bool IsProc(string proc, string key)
@@ -445,6 +519,7 @@ static class IslandMsgs
         try
         {
             Process[] ps = Process.GetProcesses();
+            Dictionary<int, string> pidKey = new Dictionary<int, string>();
             foreach (Process p in ps)
             {
                 try
@@ -454,13 +529,28 @@ static class IslandMsgs
                     foreach (string k in new string[] { "wechat", "ding", "feishu", "qq" })
                         if (IsProc(pn, k)) { key = k; break; }
                     if (key == null) continue;
+                    pidKey[p.Id] = key;
                     string t = "";
                     try { t = p.MainWindowTitle ?? ""; } catch { }
-                    int n = ParseUnread(t);
+                    int n = ParseUnreadCore(t, key == "qq");
                     if (n > found[key]) found[key] = n;
                 }
                 catch { }
                 finally { try { p.Dispose(); } catch { } }
+            }
+            // 主窗口标题读不到时，再扫一遍该进程的全部顶层窗口（QQ NT / TIM 多窗口场景）
+            if (pidKey.Count > 0)
+            {
+                Dictionary<int, List<string>> extra = TopTitlesOf(ps, pidKey);
+                foreach (KeyValuePair<int, List<string>> kv in extra)
+                {
+                    string key = pidKey[kv.Key];
+                    foreach (string t in kv.Value)
+                    {
+                        int n = ParseUnreadCore(t, key == "qq");
+                        if (n > found[key]) found[key] = n;
+                    }
+                }
             }
         }
         catch { }
@@ -617,15 +707,36 @@ static class IslandMsgs
         try
         {
             Process[] ps = Process.GetProcesses();
+            Dictionary<int, string> pidKey = new Dictionary<int, string>();
+            IntPtr fallback = IntPtr.Zero;
+            long bestArea = -1;
             foreach (Process p in ps)
             {
                 try
                 {
                     string pn = (p.ProcessName ?? "").ToLowerInvariant();
-                    if (IsProc(pn, key) && p.MainWindowHandle != IntPtr.Zero) { SetForegroundWindow(p.MainWindowHandle); return; }
+                    if (!IsProc(pn, key)) continue;
+                    pidKey[p.Id] = key;
+                    if (p.MainWindowHandle != IntPtr.Zero) { SetForegroundWindow(p.MainWindowHandle); return; }
                 }
                 catch { }
                 finally { try { p.Dispose(); } catch { } }
+            }
+            // QQ NT 等进程的 MainWindowHandle 可能为 0：找该进程可见窗口里面积最大的一个提到最前
+            if (pidKey.Count > 0)
+            {
+                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                {
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (!pidKey.ContainsKey((int)pid) || !IsWindowVisible(hWnd)) return true;
+                    RECT r;
+                    if (!GetWindowRect(hWnd, out r)) return true;
+                    long area = (long)(r.Right - r.Left) * (r.Bottom - r.Top);
+                    if (area > bestArea) { bestArea = area; fallback = hWnd; }
+                    return true;
+                }, IntPtr.Zero);
+                if (fallback != IntPtr.Zero) SetForegroundWindow(fallback);
             }
         }
         catch { }

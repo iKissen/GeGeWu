@@ -528,7 +528,7 @@ namespace DesktopGrids
             {
                 // 上次异常退出残留的断点任务自动回到队列
                 foreach (DmTask t in DmData.Tasks)
-                    if (t.Status == "paused" && t.AutoPaused && t.Parts != "") { t.Status = "queued"; t.AutoPaused = false; }
+                    if (t.Status == "paused" && t.AutoPaused && (t.Parts != "" || t.Kind == "bt" || t.Kind == "hls")) { t.Status = "queued"; t.AutoPaused = false; }
                 timer.Start();
             }
         }
