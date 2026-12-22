@@ -5804,6 +5804,25 @@ namespace DesktopGrids
             { "aboutAuthorEmailLabel", "邮箱", "Email" },
             { "aboutAuthorBlogLabel", "简书", "Blog" },
             { "aboutAuthorBlogText", "jianshu.com/u/0004b33328fe", "jianshu.com/u/0004b33328fe" },
+            { "aboutShare",       "朋友圈分享", "Share to Moments" },
+            { "aboutShareHint",   "生成带二维码的海报，复制后发朋友圈", "Generate a poster with a QR code for Moments" },
+            { "shareTitle",       "分享到朋友圈", "Share to Moments" },
+            { "shareDesc",        "已自动生成带二维码的海报，复制或保存后到朋友圈发布即可。", "A poster with a QR code is ready. Copy or save it and post it to Moments." },
+            { "sharePosterCap",   "朋友圈分享海报", "Moments share poster" },
+            { "shareQrTitle",     "扫码查看简书文章", "Scan to read on Jianshu" },
+            { "shareQrSub",       "微信扫一扫", "Scan with WeChat" },
+            { "shareCopyLabel",   "分享文案", "Share text" },
+            { "shareCopyBtn",     "复制文案", "Copy text" },
+            { "shareCopyPoster",  "复制海报", "Copy poster" },
+            { "shareSavePoster",  "保存海报…", "Save poster…" },
+            { "shareOpenArticle", "打开简书文章", "Open Jianshu article" },
+            { "shareClose",       "关闭", "Close" },
+            { "sharePosterCopied", "海报已复制，打开微信朋友圈粘贴发布即可。", "Poster copied. Paste it into WeChat Moments." },
+            { "shareTextCopied",  "分享文案已复制。", "Share text copied." },
+            { "shareCopyFail",    "复制失败：{0}", "Copy failed: {0}" },
+            { "shareSaveTitle",   "保存朋友圈分享海报", "Save Moments poster" },
+            { "shareSaveOk",      "海报已保存：", "Poster saved: " },
+            { "shareWechatHint",  "微信电脑版暂不支持直接呼出朋友圈发布框；复制海报与文案后，到朋友圈粘贴发布即可。", "WeChat for Windows cannot open the Moments composer directly; copy the poster and text, then paste into Moments." },
             { "borderStyle",    "边框线型", "Border style" },
             { "solid",           "实线", "Solid" },
             { "dash",            "虚线", "Dashed" },
@@ -13528,6 +13547,8 @@ static class DesktopGuard
         const int ScrollReserve = 10;   // 右侧留给自绘滚动条的逻辑宽度
         const string AboutAuthorEmail = "zhangqb6326@sina.cn";
         const string AboutAuthorBlogUrl = "https://www.jianshu.com/u/0004b33328fe";
+        // 后续补齐：简书文章正式链接发布后只改这一处，二维码与「打开简书文章」会同步更新
+        public const string AboutShareArticleUrl = AboutAuthorBlogUrl;
         Panel aboutContactChip, aboutAuthorPop;
         System.Windows.Forms.Timer aboutAuthorTimer;
         bool aboutAuthorPinned;
@@ -15913,8 +15934,36 @@ static class DesktopGuard
             feat.Size = new Size(card.Width, Dpi.S(24));
             card.Controls.Add(feat);
 
+            // 朋友圈分享：放在主卡片下方常显（不折叠进高级），自动生成带简书文章二维码的海报
+            int shareTop = card.Top + card.Height + Dpi.S(18);
+            Panel shareCard = Card(shareTop, Dpi.S(74));
+            shareCard.Name = "aboutShareCard";
+            Label shareTitle = new Label();
+            shareTitle.Text = I18n.T("aboutShare");
+            shareTitle.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
+            shareTitle.ForeColor = Theme.Text;
+            shareTitle.AutoSize = true;
+            shareTitle.Location = new Point(Dpi.S(22), Dpi.S(15));
+            shareCard.Controls.Add(shareTitle);
+            Label shareHint = new Label();
+            shareHint.Text = I18n.T("aboutShareHint");
+            shareHint.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Regular);
+            shareHint.ForeColor = Theme.Hint;
+            shareHint.AutoSize = true;
+            shareHint.Location = new Point(Dpi.S(22), Dpi.S(42));
+            shareCard.Controls.Add(shareHint);
+            Button shareBtn = Ui.ModernButton(I18n.T("aboutShare"), true);
+            shareBtn.Name = "aboutShareButton";
+            shareBtn.Size = new Size(Dpi.S(152), Dpi.S(36));
+            shareBtn.Location = new Point(shareCard.Width - Dpi.S(152) - Dpi.S(22), (shareCard.Height - Dpi.S(36)) / 2);
+            shareBtn.Click += delegate
+            {
+                using (ShareMomentForm f = new ShareMomentForm()) f.ShowDialog(this);
+            };
+            shareCard.Controls.Add(shareBtn);
+
             // 更新 / 联系作者 / 卸载收进「高级」折叠区，默认隐藏
-            int advTop = card.Top + card.Height + Dpi.S(18);
+            int advTop = shareCard.Top + shareCard.Height + Dpi.S(18);
             int actTop = AdvSection(advTop, "about.adv", I18n.T("aboutAdvanced"), I18n.T("aboutAdvHint"));
             if (AdvOn("about.adv"))
             {
@@ -16143,6 +16192,432 @@ static class DesktopGuard
             {
                 try { System.Diagnostics.Process.Start(r.Url); } catch { }
             }
+        }
+    }
+
+    // 朋友圈分享：自动生成带简书文章二维码的海报，支持复制/保存海报与分享文案。
+    // 后续补齐：把正式海报以 share_poster.png 作为内嵌资源加入 build.bat 即可自动替换底图，二维码仍自动叠加。
+    class ShareMomentForm : Form
+    {
+        Bitmap poster;
+        string shareText;
+        Label status;
+
+        public ShareMomentForm()
+        {
+            Text = I18n.T("shareTitle");
+            AutoScaleMode = AutoScaleMode.None;
+            Icon = Ui.AppIcon();
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MinimizeBox = false;
+            MaximizeBox = false;
+            ShowInTaskbar = false;
+            KeyPreview = true;
+            ClientSize = new Size(Dpi.S(740), Dpi.S(560));
+            BackColor = Theme.WindowBg;
+            Ui.ApplyDialogStyle(this);
+            ForeColor = Theme.Text;
+            Font = new Font("Microsoft YaHei", 9f);
+
+            poster = BuildSharePoster();
+            shareText = BuildShareText();
+
+            Label pcap = new Label();
+            pcap.Text = I18n.T("sharePosterCap");
+            pcap.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+            pcap.ForeColor = Theme.Text;
+            pcap.AutoSize = true;
+            pcap.Location = new Point(Dpi.S(24), Dpi.S(20));
+            Controls.Add(pcap);
+
+            Panel posterFrame = new Panel();
+            posterFrame.BackColor = Theme.FieldBg;
+            posterFrame.SetBounds(Dpi.S(24), Dpi.S(50), Dpi.S(300), Dpi.S(400));
+            posterFrame.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Theme.Border, 1)) e.Graphics.DrawRectangle(p, 0, 0, posterFrame.Width - 1, posterFrame.Height - 1);
+            };
+            PictureBox preview = new PictureBox();
+            preview.Name = "sharePosterPreview";
+            preview.SizeMode = PictureBoxSizeMode.Zoom;
+            preview.BackColor = Color.FromArgb(8, 17, 30);
+            preview.Image = poster;
+            preview.SetBounds(1, 1, posterFrame.Width - 2, posterFrame.Height - 2);
+            posterFrame.Controls.Add(preview);
+            Controls.Add(posterFrame);
+
+            Label pmeta = new Label();
+            pmeta.Text = AppData.Lang == "en" ? "PNG · 720 × 960 · QR code included" : "PNG · 720 × 960 · 已自动附带二维码";
+            pmeta.Font = new Font("Microsoft YaHei", 8.2f);
+            pmeta.ForeColor = Theme.Hint;
+            pmeta.AutoSize = false;
+            pmeta.SetBounds(Dpi.S(24), Dpi.S(460), Dpi.S(300), Dpi.S(38));
+            Controls.Add(pmeta);
+
+            Label title = new Label();
+            title.Text = I18n.T("shareTitle");
+            title.Font = new Font("Microsoft YaHei", 13.5f, FontStyle.Bold);
+            title.ForeColor = Theme.Text;
+            title.AutoSize = true;
+            title.Location = new Point(Dpi.S(344), Dpi.S(16));
+            Controls.Add(title);
+
+            Label desc = new Label();
+            desc.Text = I18n.T("shareDesc");
+            desc.Font = new Font("Microsoft YaHei", 8.8f);
+            desc.ForeColor = Theme.Hint;
+            desc.AutoSize = false;
+            desc.SetBounds(Dpi.S(344), Dpi.S(48), Dpi.S(372), Dpi.S(46));
+            Controls.Add(desc);
+
+            Panel qrCard = new Panel();
+            qrCard.BackColor = Theme.FieldBg;
+            qrCard.SetBounds(Dpi.S(344), Dpi.S(104), Dpi.S(372), Dpi.S(142));
+            qrCard.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(Theme.Border, 1)) e.Graphics.DrawRectangle(p, 0, 0, qrCard.Width - 1, qrCard.Height - 1);
+            };
+            PictureBox qrBox = new PictureBox();
+            qrBox.Name = "shareQr";
+            qrBox.BackColor = Color.White;
+            qrBox.SizeMode = PictureBoxSizeMode.Zoom;
+            Bitmap qr = QrCode.Render(SettingsForm.AboutShareArticleUrl, 4, 2);
+            if (qr != null) qrBox.Image = qr;
+            qrBox.SetBounds(Dpi.S(16), Dpi.S(13), Dpi.S(116), Dpi.S(116));
+            qrCard.Controls.Add(qrBox);
+
+            Label qrT = new Label();
+            qrT.Text = I18n.T("shareQrTitle");
+            qrT.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
+            qrT.ForeColor = Theme.Text;
+            qrT.AutoSize = true;
+            qrT.Location = new Point(Dpi.S(146), Dpi.S(18));
+            qrCard.Controls.Add(qrT);
+
+            Label qrSub = new Label();
+            qrSub.Text = I18n.T("shareQrSub");
+            qrSub.Font = new Font("Microsoft YaHei", 8.5f);
+            qrSub.ForeColor = Theme.Hint;
+            qrSub.AutoSize = true;
+            qrSub.Location = new Point(Dpi.S(146), Dpi.S(44));
+            qrCard.Controls.Add(qrSub);
+
+            Label qrUrl = new Label();
+            qrUrl.Text = SettingsForm.AboutShareArticleUrl;
+            qrUrl.Font = new Font("Microsoft YaHei", 8.5f);
+            qrUrl.ForeColor = Theme.Accent;
+            qrUrl.AutoSize = false;
+            qrUrl.SetBounds(Dpi.S(146), Dpi.S(68), Dpi.S(212), Dpi.S(58));
+            qrCard.Controls.Add(qrUrl);
+            Controls.Add(qrCard);
+
+            Label copyLab = new Label();
+            copyLab.Text = I18n.T("shareCopyLabel");
+            copyLab.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+            copyLab.ForeColor = Theme.Text;
+            copyLab.AutoSize = true;
+            copyLab.Location = new Point(Dpi.S(344), Dpi.S(258));
+            Controls.Add(copyLab);
+
+            TextBox shareBox = new TextBox();
+            shareBox.Multiline = true;
+            shareBox.ReadOnly = true;
+            shareBox.ScrollBars = ScrollBars.Vertical;
+            shareBox.BackColor = Theme.FieldBg;
+            shareBox.ForeColor = Theme.Text;
+            shareBox.BorderStyle = BorderStyle.FixedSingle;
+            shareBox.Font = new Font("Microsoft YaHei", 8.8f);
+            shareBox.Text = shareText;
+            shareBox.SetBounds(Dpi.S(344), Dpi.S(282), Dpi.S(372), Dpi.S(122));
+            Controls.Add(shareBox);
+
+            Button copyTextBtn = Ui.ModernButton(I18n.T("shareCopyBtn"), false);
+            copyTextBtn.Name = "shareCopyTextButton";
+            copyTextBtn.Size = new Size(Dpi.S(178), Dpi.S(32));
+            copyTextBtn.Location = new Point(Dpi.S(344), Dpi.S(416));
+            copyTextBtn.Click += delegate
+            {
+                try
+                {
+                    Clipboard.SetText(shareText);
+                    SetStatus(I18n.T("shareTextCopied"), false);
+                }
+                catch (Exception ex) { SetStatus(I18n.F("shareCopyFail", ex.Message), true); }
+            };
+            Controls.Add(copyTextBtn);
+
+            Button openBtn = Ui.ModernButton(I18n.T("shareOpenArticle"), false);
+            openBtn.Name = "shareOpenArticleButton";
+            openBtn.Size = new Size(Dpi.S(178), Dpi.S(32));
+            openBtn.Location = new Point(Dpi.S(538), Dpi.S(416));
+            openBtn.Click += delegate
+            {
+                try { Process.Start(SettingsForm.AboutShareArticleUrl); } catch { }
+            };
+            Controls.Add(openBtn);
+
+            Label wechatHint = new Label();
+            wechatHint.Text = I18n.T("shareWechatHint");
+            wechatHint.Font = new Font("Microsoft YaHei", 8.2f);
+            wechatHint.ForeColor = Theme.Hint;
+            wechatHint.AutoSize = false;
+            wechatHint.SetBounds(Dpi.S(344), Dpi.S(456), Dpi.S(372), Dpi.S(42));
+            Controls.Add(wechatHint);
+
+            Button saveBtn = Ui.ModernButton(I18n.T("shareSavePoster"), false);
+            saveBtn.Name = "shareSavePosterButton";
+            saveBtn.Size = new Size(Dpi.S(144), Dpi.S(34));
+            saveBtn.Location = new Point(Dpi.S(24), Dpi.S(508));
+            saveBtn.Click += delegate
+            {
+                using (SaveFileDialog d = new SaveFileDialog())
+                {
+                    d.Title = I18n.T("shareSaveTitle");
+                    d.Filter = "PNG|*.png";
+                    d.FileName = AppData.Lang == "en" ? "GeGeWu-Moments.png" : "GeGeWu-朋友圈分享.png";
+                    d.RestoreDirectory = true;
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    try
+                    {
+                        poster.Save(d.FileName, ImageFormat.Png);
+                        SetStatus(I18n.T("shareSaveOk") + d.FileName, false);
+                    }
+                    catch (Exception ex)
+                    {
+                        MsgBox.Show(this, I18n.F("shareCopyFail", ex.Message), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+            };
+            Controls.Add(saveBtn);
+
+            Button copyPosterBtn = Ui.ModernButton(I18n.T("shareCopyPoster"), true);
+            copyPosterBtn.Name = "shareCopyPosterButton";
+            copyPosterBtn.Size = new Size(Dpi.S(144), Dpi.S(34));
+            copyPosterBtn.Location = new Point(Dpi.S(180), Dpi.S(508));
+            copyPosterBtn.Click += delegate
+            {
+                try
+                {
+                    Clipboard.SetImage(poster);
+                    SetStatus(I18n.T("sharePosterCopied"), false);
+                }
+                catch (Exception ex) { SetStatus(I18n.F("shareCopyFail", ex.Message), true); }
+            };
+            Controls.Add(copyPosterBtn);
+
+            status = new Label();
+            status.Name = "shareStatus";
+            status.Text = "";
+            status.Font = new Font("Microsoft YaHei", 8.3f);
+            status.ForeColor = Theme.Hint;
+            status.AutoSize = false;
+            status.AutoEllipsis = true;
+            status.TextAlign = ContentAlignment.MiddleLeft;
+            status.SetBounds(Dpi.S(344), Dpi.S(508), Dpi.S(264), Dpi.S(34));
+            Controls.Add(status);
+
+            Button closeBtn = Ui.ModernButton(I18n.T("shareClose"), false);
+            closeBtn.Name = "shareCloseButton";
+            closeBtn.Size = new Size(Dpi.S(92), Dpi.S(34));
+            closeBtn.Location = new Point(Dpi.S(624), Dpi.S(508));
+            closeBtn.Click += delegate { Close(); };
+            Controls.Add(closeBtn);
+
+            Shown += delegate
+            {
+                try { ActiveControl = copyPosterBtn; shareBox.Select(0, 0); } catch { }
+            };
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) Close();
+            };
+            FormClosed += delegate
+            {
+                try { preview.Image = null; poster.Dispose(); } catch { }
+            };
+        }
+
+        void SetStatus(string text, bool error)
+        {
+            if (status == null || status.IsDisposed) return;
+            status.Text = text;
+            status.ForeColor = error ? Color.FromArgb(210, 78, 64) : Theme.Accent;
+        }
+
+        static Bitmap LoadResourceBitmap(string name)
+        {
+            try
+            {
+                using (Stream st = typeof(SettingsForm).Assembly.GetManifestResourceStream(name))
+                {
+                    if (st == null) return null;
+                    using (Image img = Image.FromStream(st)) return new Bitmap(img);
+                }
+            }
+            catch { return null; }
+        }
+
+        public static Bitmap BuildSharePosterForProbe()
+        {
+            return BuildSharePoster();
+        }
+
+        static Bitmap BuildSharePoster()
+        {
+            Bitmap bmp = new Bitmap(720, 960, PixelFormat.Format32bppArgb);
+            try
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                    Bitmap custom = LoadResourceBitmap("share_poster.png");
+                    if (custom != null)
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(custom, new Rectangle(0, 0, 720, 960));
+                        custom.Dispose();
+                    }
+                    else DrawPosterBase(g);
+                    DrawPosterQr(g);
+                }
+            }
+            catch { }
+            return bmp;
+        }
+
+        static void DrawPosterBase(Graphics g)
+        {
+            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, 720, 960),
+                Color.FromArgb(8, 17, 30), Color.FromArgb(19, 37, 58), 60f))
+                g.FillRectangle(bg, 0, 0, 720, 960);
+            using (SolidBrush glow1 = new SolidBrush(Color.FromArgb(28, 217, 164, 65))) g.FillEllipse(glow1, 470, -120, 380, 380);
+            using (SolidBrush glow2 = new SolidBrush(Color.FromArgb(18, 61, 140, 126))) g.FillEllipse(glow2, -160, 620, 420, 420);
+            using (Pen grid = new Pen(Color.FromArgb(10, 231, 203, 150), 1f))
+            {
+                for (int x = 40; x < 720; x += 80) g.DrawLine(grid, x, 0, x, 960);
+                for (int y = 40; y < 960; y += 80) g.DrawLine(grid, 0, y, 720, y);
+            }
+            using (Pen goldLine = new Pen(Color.FromArgb(217, 164, 65), 3f)) g.DrawLine(goldLine, 48, 46, 124, 46);
+
+            Color ivoryC = Color.FromArgb(244, 239, 230);
+            Color goldC = Color.FromArgb(224, 180, 84);
+            Color softC = Color.FromArgb(216, 201, 168);
+            Color mutedC = Color.FromArgb(159, 176, 199);
+            using (SolidBrush ivory = new SolidBrush(ivoryC))
+            using (SolidBrush gold = new SolidBrush(goldC))
+            using (SolidBrush soft = new SolidBrush(softC))
+            using (SolidBrush muted = new SolidBrush(mutedC))
+            {
+            using (Font fBrand = new Font("Microsoft YaHei", 27f, FontStyle.Bold, GraphicsUnit.Pixel))
+                g.DrawString("GeGeWu 格格坞", fBrand, ivory, new PointF(48, 58));
+            using (Font fTag = new Font("Microsoft YaHei", 14f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (StringFormat far = new StringFormat())
+            {
+                far.Alignment = StringAlignment.Far;
+                g.DrawString("Windows 桌面效率与沟通中枢", fTag, gold, new RectangleF(380, 68, 292, 22), far);
+            }
+            using (Font fT1 = new Font("Microsoft YaHei", 46f, FontStyle.Bold, GraphicsUnit.Pixel))
+                g.DrawString("一个格格坞，", fT1, ivory, new PointF(48, 118));
+            using (Font fT2 = new Font("Microsoft YaHei", 48f, FontStyle.Bold, GraphicsUnit.Pixel))
+                g.DrawString("管好整台 Windows", fT2, ivory, new PointF(48, 180));
+            using (Font fSub = new Font("Microsoft YaHei", 19f, FontStyle.Regular, GraphicsUnit.Pixel))
+                g.DrawString("把桌面收进灵动岛，把协作留在局域网", fSub, soft, new PointF(48, 252));
+
+            Rectangle uiRect = new Rectangle(48, 300, 624, 204);
+            using (GraphicsPath gp = HubForm.RoundedPath(uiRect, 18))
+            {
+                using (SolidBrush fill = new SolidBrush(Color.FromArgb(14, 26, 43))) g.FillPath(fill, gp);
+                using (Pen pen = new Pen(Color.FromArgb(56, 78, 104), 1f)) g.DrawPath(pen, gp);
+            }
+            Bitmap ui = LoadResourceBitmap("share_ui.png");
+            if (ui != null)
+            {
+                InterpolationMode oldIm = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(ui, new Rectangle(72, 316, 576, 158));
+                g.InterpolationMode = oldIm;
+                ui.Dispose();
+            }
+            using (Font fCap = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                g.DrawString("真实界面 · 灵动岛文档页 / 桌面收纳 / 一键刷新", fCap, muted, new PointF(72, 481));
+
+            string[,] items = new string[,] {
+                { "灵动岛", "收纳 · 消息聚合" }, { "格格桌面", "文件收纳 · 刷新" },
+                { "格格提醒", "待办 · 准时提醒" }, { "格格天气", "7日 · 着装 · 雨伞" },
+                { "格格传书", "局域网 · 文件群聊" }, { "格格搜索", "本地文件快捷搜" },
+                { "格格极磁", "磁力解析下载" }, { "音乐 · 宝盒", "歌词播放 · 工具箱" }
+            };
+            int cw = 147, ch = 58, gap = 12, x0 = 48, y0 = 526, rgap = 10;
+            using (Font fName = new Font("Microsoft YaHei", 15.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fDesc = new Font("Microsoft YaHei", 11f, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    int col = i % 4, row = i / 4;
+                    Rectangle cr = new Rectangle(x0 + col * (cw + gap), y0 + row * (ch + rgap), cw, ch);
+                    using (GraphicsPath gp = HubForm.RoundedPath(cr, 12))
+                    {
+                        using (SolidBrush fill = new SolidBrush(Color.FromArgb(18, 34, 55))) g.FillPath(fill, gp);
+                        using (Pen pen = new Pen(Color.FromArgb(43, 64, 88), 1f)) g.DrawPath(pen, gp);
+                    }
+                    using (SolidBrush dot = new SolidBrush(goldC)) g.FillEllipse(dot, cr.X + 12, cr.Y + 12, 6, 6);
+                    g.DrawString(items[i, 0], fName, ivory, new PointF(cr.X + 24, cr.Y + 7));
+                    g.DrawString(items[i, 1], fDesc, muted, new PointF(cr.X + 12, cr.Y + 33));
+                }
+            }
+
+            using (Pen sep = new Pen(Color.FromArgb(48, 67, 90), 1f)) g.DrawLine(sep, 48, 684, 672, 684);
+            using (Font fQrTitle = new Font("Microsoft YaHei", 23f, FontStyle.Bold, GraphicsUnit.Pixel))
+                g.DrawString("扫码查看简书文章", fQrTitle, gold, new PointF(48, 708));
+            using (Font fQrSub = new Font("Microsoft YaHei", 14f, FontStyle.Regular, GraphicsUnit.Pixel))
+                g.DrawString("微信扫一扫，阅读格格坞更多内容", fQrSub, ivory, new PointF(48, 748));
+            using (Font fOs = new Font("Microsoft YaHei", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
+                g.DrawString("支持 Windows 7 SP1 / 8 / 8.1 / 10 / 11", fOs, soft, new PointF(48, 800));
+            using (Font fSpec = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                g.DrawString("32/64 位 · 单 exe · 零第三方 DLL · 本地优先", fSpec, muted, new PointF(48, 830));
+            using (Font fFoot = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+                g.DrawString("GeGeWu · 桌面效率与沟通中枢", fFoot, muted, new PointF(48, 886));
+            }
+        }
+
+        static void DrawPosterQr(Graphics g)
+        {
+            Rectangle tile = new Rectangle(496, 700, 176, 176);
+            using (GraphicsPath gp = HubForm.RoundedPath(tile, 14))
+            {
+                using (SolidBrush white = new SolidBrush(Color.White)) g.FillPath(white, gp);
+                using (Pen pen = new Pen(Color.FromArgb(217, 164, 65), 2f)) g.DrawPath(pen, gp);
+            }
+            Bitmap qr = QrCode.Render(SettingsForm.AboutShareArticleUrl, 4, 2);
+            if (qr != null)
+            {
+                int qx = tile.X + (tile.Width - qr.Width) / 2;
+                int qy = tile.Y + (tile.Height - qr.Height) / 2;
+                InterpolationMode oldIm = g.InterpolationMode;
+                PixelOffsetMode oldPx = g.PixelOffsetMode;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImageUnscaled(qr, qx, qy);
+                g.InterpolationMode = oldIm;
+                g.PixelOffsetMode = oldPx;
+                qr.Dispose();
+            }
+            using (Font f = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(216, 201, 168)))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center;
+                g.DrawString("微信扫一扫", f, b, new RectangleF(tile.X, 882, tile.Width, 20), sf);
+            }
+        }
+
+        static string BuildShareText()
+        {
+            if (AppData.Lang == "en")
+                return "GeGeWu | One app to keep your Windows desktop in order.\nDynamic Island, desktop organizer, LAN P2P chat, reminders, weather, search, downloader, music and toolbox in a single exe — for Windows 7 SP1 to Windows 11.\nRead on Jianshu: " + SettingsForm.AboutShareArticleUrl;
+            return "格格坞 GeGeWu｜一个格格坞，管好整台 Windows。\n灵动岛、桌面整理、局域网传书、提醒天气、搜索下载、音乐宝盒，单 exe 全搞定；支持 Windows 7 SP1 / 8 / 8.1 / 10 / 11。\n扫码查看简书文章：" + SettingsForm.AboutShareArticleUrl;
         }
     }
 

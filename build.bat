@@ -190,6 +190,7 @@ echo [1/4] GeGeWu.exe
 /resource:skins\figures\female_winter.png,fig_female_winter.png ^
 /resource:res\moli.wav,moli.wav ^
 /resource:res\medal_personal.png,medal_personal.png ^
+/resource:res\share_ui.png,share_ui.png ^
 ChuanShu.cs DesktopGrids.cs DownloadManager.cs BtEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
 if errorlevel 1 goto err
 echo [2/4] GeGeWuGuard.exe
