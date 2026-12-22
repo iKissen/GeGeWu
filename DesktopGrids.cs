@@ -6724,7 +6724,7 @@ namespace DesktopGrids
             { "dmDeleteFailed", "已下载的文件/文件夹删除失败：{0}\n任务已保留，请关闭占用它的程序后重试。", "Failed to delete the downloaded file/folder: {0}\nThe task was kept; close any program using it and try again." },
             { "dmKindFile",     "文件", "file" },
             { "dmKindFolder",   "文件夹", "folder" },
-            { "dmUrlSchemeBad",  "只支持 http / https / ftp 链接与 magnet 磁力：\n{0}", "Only http / https / ftp links and magnet URIs are supported:\n{0}" },
+            { "dmUrlSchemeBad",  "只支持 http / https / ftp 链接、magnet 磁力与 ed2k 电驴链接：\n{0}", "Only http / https / ftp links, magnet URIs and ed2k links are supported:\n{0}" },
             { "dmAddTitle",      "添加下载链接", "Add download link" },
             { "dmAddUrlLabel",   "下载链接（一行一个，可批量）", "Download links (one per line)" },
             { "dmAddSaveAs",     "保存为（留空自动按链接推断）", "Save as (blank = infer from link)" },
@@ -6753,10 +6753,10 @@ namespace DesktopGrids
             { "dmDoneKeepAwake", "下载时阻止系统睡眠", "Prevent sleep while downloading" },
             { "dmQrTitle",       "手机扫码投任务", "Add task by phone QR" },
             { "close",           "关闭", "Close" },
-            { "dmQrHint",        "手机与电脑连接同一 Wi-Fi，扫码后在网页里粘贴磁力或下载链接即可添加到格格极磁。", "Connect your phone to the same Wi-Fi, scan the code and paste a magnet or download link." },
+            { "dmQrHint",        "手机与电脑连接同一 Wi-Fi，扫码后在网页里粘贴磁力、ed2k 或下载链接即可添加到格格极磁。", "Connect your phone to the same Wi-Fi, scan the code and paste a magnet, ed2k or download link." },
             { "dmQrOpenFail",    "无法启动手机投任务服务（端口被占用）", "Cannot start phone task service (port in use)" },
             { "dmQrCountFmt",    "已通过手机添加 {0} 个任务", "{0} task(s) added from phone" },
-            { "dmQrPageHint",    "粘贴磁力链接、HTTP/HTTPS 或 FTP 下载地址，提交后任务会直接出现在电脑端的格格极磁里。", "Paste a magnet, HTTP/HTTPS or FTP link; it will be added to GeGe Magnet on your PC." },
+            { "dmQrPageHint",    "粘贴磁力链接、ed2k 电驴链接、HTTP/HTTPS 或 FTP 下载地址，提交后任务会直接出现在电脑端的格格极磁里。", "Paste a magnet, ed2k, HTTP/HTTPS or FTP link; it will be added to GeGe Magnet on your PC." },
             { "dmQrSubmit",      "添加到格格极磁", "Add to GeGe Magnet" },
             { "dmQrEmpty",       "请先粘贴下载链接", "Please paste a link first" },
             { "dmQrOkPrefix",    "已添加：", "Added: " },
@@ -11182,6 +11182,7 @@ namespace DesktopGrids
             try { text = Clipboard.GetText(); } catch { }
             text = (text ?? "").Trim();
             bool ok = text.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase)
+                || text.StartsWith("ed2k://", StringComparison.OrdinalIgnoreCase)
                 || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                 || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                 || text.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase)
@@ -13836,7 +13837,7 @@ static class DesktopGuard
                 using (SolidBrush b = new SolidBrush(on ? Theme.Accent : Theme.Text))
                     g.DrawString(CsEmoji.Label(p), f, b, new RectangleF(r.X, r.Bottom - Dpi.S(17), r.Width, Dpi.S(15)), new StringFormat { Alignment = StringAlignment.Center });
                 for (int j = 0; j < 2 && j < p.Items.Length; j++)
-                    EmojiArt.DrawToken(g, p.Items[j], new Rectangle(
+                    EmojiArt.DrawTokenStatic(g, p.Items[j], new Rectangle(
                         r.X + Dpi.S(7) + j * Dpi.S(21), r.Y + Dpi.S(2), Dpi.S(18), Dpi.S(18)));
             }
         }

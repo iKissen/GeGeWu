@@ -4104,6 +4104,17 @@ namespace DesktopGrids
 
         public static void DrawToken(Graphics g, string token, Rectangle r)
         {
+            DrawTokenCore(g, token, r, true);
+        }
+
+        // 静态绘制：输入框小字形、表情面板未悬停格子、表情包选择器预览等不参与动效的位置使用（画静帧第 0 帧）
+        public static void DrawTokenStatic(Graphics g, string token, Rectangle r)
+        {
+            DrawTokenCore(g, token, r, false);
+        }
+
+        static void DrawTokenCore(Graphics g, string token, Rectangle r, bool animate)
+        {
             if (string.IsNullOrEmpty(token) || token.Length != 1 || !IsToken(token[0])) return;
             int raw = token[0];
             GraphicsState st = g.Save();
@@ -4121,7 +4132,7 @@ namespace DesktopGrids
             }
             int code = raw - Base;
             int pack = code / Span, idx = code % Span;
-            if (pack == 8) DrawZodiac(g, idx);
+            if (pack == 8) { if (!(animate && DrawZodiacAnimated(g, idx)) && !DrawZodiacBitmap(g, idx)) DrawZodiac(g, idx); }
             else if (pack == 9) DrawFestive(g, idx);
             else if (pack == 7) DrawAnimal(g, idx % 24);
             else if (pack == 3) DrawEmoji(g, idx);
@@ -4158,6 +4169,492 @@ namespace DesktopGrids
             Color.FromArgb(166,96,44), Color.FromArgb(138,102,56), Color.FromArgb(170,86,86)
         };
 
+        // 十二生肖瑞兽：240×240 透明 PNG 静帧（编译期内嵌资源 zd_00.png ~ zd_47.png，按 12 生肖 × 4 动作排列）。
+        // 懒加载 + 静态缓存：真正画到某一枚时才解码，未用到的表情不占内存；资源缺失时回退到旧的矢量字牌。
+        static readonly Bitmap[] ZodiacBits = new Bitmap[48];
+        static readonly object ZodiacBitsLock = new object();
+
+        public static bool IsZodiacSticker(char c)
+        {
+            if (c < Base) return false;
+            int code = c - Base;
+            return code >= 0 && code < Span * PackCount && code / Span == 8;
+        }
+
+        static Bitmap ZodiacBitmap(int idx)
+        {
+            idx = ((idx % 48) + 48) % 48;
+            Bitmap cached = ZodiacBits[idx];
+            if (cached != null) return cached;
+            lock (ZodiacBitsLock)
+            {
+                if (ZodiacBits[idx] != null) return ZodiacBits[idx];
+                try
+                {
+                    using (Stream st = typeof(EmojiArt).Assembly.GetManifestResourceStream("zd_" + idx.ToString("00") + ".png"))
+                    {
+                        if (st == null) return null;
+                        using (Bitmap raw = new Bitmap(st))
+                        {
+                            // 复制一份脱离流的 32bpp 位图，避免 GDI+ 原图依赖已关闭的流
+                            Bitmap copy = new Bitmap(raw.Width, raw.Height, PixelFormat.Format32bppArgb);
+                            using (Graphics cg = Graphics.FromImage(copy))
+                            {
+                                cg.Clear(Color.Transparent);
+                                cg.CompositingMode = CompositingMode.SourceCopy;
+                                cg.DrawImage(raw, new Rectangle(0, 0, raw.Width, raw.Height));
+                            }
+                            ZodiacBits[idx] = copy;
+                            return copy;
+                        }
+                    }
+                }
+                catch { return null; }
+            }
+        }
+
+        static bool DrawZodiacBitmap(Graphics g, int idx)
+        {
+            Bitmap b = ZodiacBitmap(idx);
+            if (b == null) return false;
+            InterpolationMode oldIm = g.InterpolationMode;
+            CompositingQuality oldCq = g.CompositingQuality;
+            PixelOffsetMode oldPo = g.PixelOffsetMode;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(b, new RectangleF(0f, 0f, 64f, 64f));
+            g.InterpolationMode = oldIm;
+            g.CompositingQuality = oldCq;
+            g.PixelOffsetMode = oldPo;
+            return true;
+        }
+
+        // ================= 十二生肖贴纸动效（12fps，24 帧 / 2 秒无缝循环） =================
+        // 纸偶微动效：基于 240×240 静帧做绕脚底的旋转 / 缩放 / 切变（呼吸、作揖、蹦跳、摇篮），
+        // 再叠加与动作匹配的手绘粒子（拜年：金屑；比心：爱心；加油：火花；晚安：月牙 + Zzz）。
+        // 不内嵌额外序列帧：运行时按 12fps 实时绘制，聊天与表情面板悬停共用同一套算法，exe 不增重。
+        public const int AnimFrames = 24;
+        public const int AnimFps = 12;
+        public static int ZodiacAnimFrameForProbe = -1;   // 探针用：固定帧号（0..23），-1 表示跟随系统时钟
+
+        struct ZodiacMotion { public float theta, sx, sy, tx, ty, shear; }
+
+        static ZodiacMotion ZodiacMotionAt(int action, double p)
+        {
+            ZodiacMotion m;
+            m.theta = 0f; m.sx = 1f; m.sy = 1f; m.tx = 0f; m.ty = 0f; m.shear = 0f;
+            double w = 2 * Math.PI * p;
+            float H = 240f;
+            if (action == 0)
+            {
+                // 拜年：两次作揖压身 + 轻摇摆
+                double bow = 0.5 * (1 - Math.Cos(2 * w));
+                m.theta = (float)(2.2 * Math.Sin(w));
+                m.sx = (float)(1 + 0.045 * bow);
+                m.sy = (float)(1 - 0.105 * bow);
+                m.tx = (float)(0.006 * H * Math.Sin(w));
+                m.ty = (float)(0.020 * H * bow);
+                m.shear = (float)(0.020 * Math.Sin(w + 0.6) * (0.55 + 0.45 * (1 - bow)));
+            }
+            else if (action == 1)
+            {
+                // 比心：左右轻摆 + 小弹 + 顶部柔软摇摆
+                m.theta = (float)(4.6 * Math.Sin(w));
+                m.sx = (float)(1 + 0.014 * Math.Sin(2 * w));
+                m.sy = (float)(1 + 0.020 * Math.Sin(2 * w));
+                m.tx = (float)(0.008 * H * Math.Sin(w));
+                m.ty = (float)(-0.014 * H * Math.Abs(Math.Sin(w)));
+                m.shear = (float)(0.036 * Math.Sin(w));
+            }
+            else if (action == 2)
+            {
+                // 加油：两次蹦跳（落地压扁、腾空拉伸）
+                double u = (2 * p) % 1.0;
+                double s = Math.Sin(Math.PI * u);
+                double land = Math.Pow(1 - s, 4);
+                m.theta = (float)(2.6 * Math.Sin(2 * w) * s);
+                m.sx = (float)(1 - 0.028 * s + 0.05 * land);
+                m.sy = (float)(1 + 0.06 * s - 0.06 * land);
+                m.tx = (float)(0.006 * H * Math.Sin(2 * w) * s);
+                m.ty = (float)(-0.072 * H * s + 0.008 * H * land);
+                m.shear = (float)(0.022 * Math.Sin(2 * w) * s);
+            }
+            else
+            {
+                // 晚安：缓慢深呼吸 + 摇篮轻晃
+                double b = Math.Sin(w);
+                m.theta = (float)(2.6 * Math.Sin(w));
+                m.sx = (float)(1 + 0.018 * b);
+                m.sy = (float)(1 + 0.030 * b);
+                m.tx = (float)(0.006 * H * Math.Sin(w));
+                m.ty = (float)(0.012 * H * b);
+                m.shear = (float)(0.036 * Math.Sin(w));
+            }
+            return m;
+        }
+
+        static int ZodiacAnimFrame(int idx)
+        {
+            if (ZodiacAnimFrameForProbe >= 0)
+                return ((ZodiacAnimFrameForProbe + idx * 5) % AnimFrames + AnimFrames) % AnimFrames;
+            uint tick = unchecked((uint)Environment.TickCount);
+            long k = (tick * (long)AnimFps / 1000L) % AnimFrames;
+            return (int)((k + idx * 5) % AnimFrames);
+        }
+
+        public static bool IsZodiacToken(string token)
+        {
+            return !string.IsNullOrEmpty(token) && token.Length == 1 && IsZodiacSticker(token[0]);
+        }
+
+        public static bool ContainsZodiacSticker(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+                if (IsZodiacSticker(text[i])) return true;
+            return false;
+        }
+
+        // ---------------- 动画驱动登记：12fps 定时让在屏控件重绘，无目标时自动停表 ----------------
+        static System.Windows.Forms.Timer zodiacAnimTimer;
+        static readonly List<WeakReference> zodiacAnimTargets = new List<WeakReference>();
+
+        public static void RegisterAnimated(Control c)
+        {
+            if (c == null) return;
+            lock (zodiacAnimTargets)
+            {
+                for (int i = zodiacAnimTargets.Count - 1; i >= 0; i--)
+                {
+                    Control t = zodiacAnimTargets[i].Target as Control;
+                    if (t == null || t.IsDisposed) { zodiacAnimTargets.RemoveAt(i); continue; }
+                    if (t == c) { EnsureZodiacAnimTimer(); return; }
+                }
+                zodiacAnimTargets.Add(new WeakReference(c));
+                EnsureZodiacAnimTimer();
+            }
+        }
+
+        static void EnsureZodiacAnimTimer()
+        {
+            if (zodiacAnimTimer == null)
+            {
+                zodiacAnimTimer = new System.Windows.Forms.Timer();
+                zodiacAnimTimer.Interval = 1000 / AnimFps;   // 83ms ≈ 12fps
+                zodiacAnimTimer.Tick += ZodiacAnimTick;
+            }
+            if (!zodiacAnimTimer.Enabled) zodiacAnimTimer.Start();
+        }
+
+        public static void UnregisterAnimated(Control c)
+        {
+            if (c == null) return;
+            lock (zodiacAnimTargets)
+            {
+                for (int i = zodiacAnimTargets.Count - 1; i >= 0; i--)
+                {
+                    Control t = zodiacAnimTargets[i].Target as Control;
+                    if (t == null || t == c) zodiacAnimTargets.RemoveAt(i);
+                }
+                if (zodiacAnimTargets.Count == 0 && zodiacAnimTimer != null) zodiacAnimTimer.Stop();
+            }
+        }
+
+        static void ZodiacAnimTick(object sender, EventArgs e)
+        {
+            lock (zodiacAnimTargets)
+            {
+                int alive = 0;
+                for (int i = zodiacAnimTargets.Count - 1; i >= 0; i--)
+                {
+                    Control t = zodiacAnimTargets[i].Target as Control;
+                    if (t == null || t.IsDisposed) { zodiacAnimTargets.RemoveAt(i); continue; }
+                    alive++;
+                    try { t.Invalidate(); } catch { }
+                }
+                if (alive == 0 && zodiacAnimTimer != null) zodiacAnimTimer.Stop();
+            }
+        }
+
+        // ---------------- 手绘粒子 / 符号（240 设计坐标，与贴纸静帧同画布） ----------------
+        static Color ZodiacAlpha(Color c, double a)
+        {
+            int al = (int)Math.Round(Math.Max(0.0, Math.Min(1.0, a)) * 255.0);
+            return Color.FromArgb(al, c.R, c.G, c.B);
+        }
+
+        static PointF[] ZodiacRotPts(float[] ux, float[] uy, float cx, float cy, double rot, float scale)
+        {
+            float c = (float)Math.Cos(rot), s = (float)Math.Sin(rot);
+            PointF[] pts = new PointF[ux.Length];
+            for (int i = 0; i < ux.Length; i++)
+                pts[i] = new PointF(cx + (ux[i] * c - uy[i] * s) * scale, cy + (ux[i] * s + uy[i] * c) * scale);
+            return pts;
+        }
+
+        static readonly float[] ZodiacSparkleUx = { 0f, 0.24f, 1f, 0.24f, 0f, -0.24f, -1f, -0.24f };
+        static readonly float[] ZodiacSparkleUy = { -1f, -0.24f, 0f, 0.24f, 1f, 0.24f, 0f, -0.24f };
+
+        static void ZodiacDrawSparkle(Graphics g, float cx, float cy, float r, Color rgb, double alpha, double rot)
+        {
+            if (alpha <= 0.02 || r <= 0.5f) return;
+            PointF[] pts = ZodiacRotPts(ZodiacSparkleUx, ZodiacSparkleUy, cx, cy, rot, r);
+            using (SolidBrush b = new SolidBrush(ZodiacAlpha(rgb, alpha))) g.FillPolygon(b, pts);
+            float cr = Math.Max(1.2f, r * 0.18f);
+            using (SolidBrush b2 = new SolidBrush(ZodiacAlpha(Color.FromArgb(255, 250, 235), Math.Min(1.0, alpha * 1.1))))
+                g.FillEllipse(b2, cx - cr, cy - cr, cr * 2f, cr * 2f);
+        }
+
+        static void ZodiacDrawDot(Graphics g, float cx, float cy, float r, Color rgb, double alpha)
+        {
+            if (alpha <= 0.02 || r <= 0.3f) return;
+            using (SolidBrush b = new SolidBrush(ZodiacAlpha(rgb, alpha))) g.FillEllipse(b, cx - r, cy - r, r * 2f, r * 2f);
+        }
+
+        static void ZodiacDrawHeart(Graphics g, float cx, float cy, float size, Color rgb, double alpha, double rot)
+        {
+            if (alpha <= 0.02 || size < 1f) return;
+            float[] ux = new float[36];
+            float[] uy = new float[36];
+            for (int k = 0; k < 36; k++)
+            {
+                double t = 2 * Math.PI * k / 36.0;
+                ux[k] = (float)(16.0 * Math.Pow(Math.Sin(t), 3) / 32.0);
+                uy[k] = (float)(-(13 * Math.Cos(t) - 5 * Math.Cos(2 * t) - 2 * Math.Cos(3 * t) - Math.Cos(4 * t)) / 32.0);
+            }
+            PointF[] pts = ZodiacRotPts(ux, uy, cx, cy, rot, size);
+            using (SolidBrush b = new SolidBrush(ZodiacAlpha(rgb, alpha))) g.FillPolygon(b, pts);
+            using (SolidBrush hl = new SolidBrush(ZodiacAlpha(Color.FromArgb(255, 235, 238), alpha * 0.72)))
+                g.FillEllipse(hl, cx - 0.23f * size, cy - 0.24f * size, 0.13f * size, 0.11f * size);
+        }
+
+        static void ZodiacDrawCrescent(Graphics g, float cx, float cy, float r, Color rgb, double alpha, float rotDeg)
+        {
+            if (alpha <= 0.02 || r < 1f) return;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.TranslateTransform(cx, cy);
+                if (rotDeg != 0f) g.RotateTransform(rotDeg);
+                using (GraphicsPath p = new GraphicsPath(FillMode.Alternate))
+                {
+                    p.AddEllipse(-r, -r, r * 2f, r * 2f);
+                    float dx = r * 0.40f, dy = -r * 0.18f, r2 = r * 0.86f;
+                    p.AddEllipse(dx - r2, dy - r2, r2 * 2f, r2 * 2f);
+                    using (SolidBrush b = new SolidBrush(ZodiacAlpha(rgb, alpha))) g.FillPath(b, p);
+                }
+            }
+            finally { g.Restore(st); }
+        }
+
+        static FontFamily zodiacZFamily;
+        static FontFamily ZodiacZFamily()
+        {
+            if (zodiacZFamily == null)
+            {
+                try { zodiacZFamily = new FontFamily("Segoe UI"); }
+                catch
+                {
+                    try { zodiacZFamily = new FontFamily("Arial"); }
+                    catch { zodiacZFamily = FontFamily.GenericSansSerif; }
+                }
+            }
+            return zodiacZFamily;
+        }
+
+        static void ZodiacDrawZText(Graphics g, string text, float cx, float cy, float emPx, Color rgb, double alpha, float rotDeg)
+        {
+            if (alpha <= 0.02 || emPx <= 2f) return;
+            try
+            {
+                using (GraphicsPath path = new GraphicsPath())
+                {
+                    using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                    {
+                        sf.FormatFlags |= StringFormatFlags.NoClip;
+                        path.AddString(text, ZodiacZFamily(), (int)FontStyle.Bold, emPx, new PointF(0f, 0f), sf);
+                    }
+                    RectangleF b = path.GetBounds();
+                    if (b.Width <= 0f || b.Height <= 0f) return;
+                    using (Matrix m = new Matrix())
+                    {
+                        m.Translate(-(b.X + b.Width / 2f), -(b.Y + b.Height / 2f));
+                        if (rotDeg != 0f) m.Rotate(rotDeg);
+                        m.Translate(cx, cy);
+                        path.Transform(m);
+                    }
+                    using (Pen edge = new Pen(ZodiacAlpha(Color.FromArgb(120, 108, 160), alpha * 0.55), 1.6f))
+                    {
+                        edge.LineJoin = LineJoin.Round;
+                        g.DrawPath(edge, path);
+                    }
+                    using (SolidBrush fb = new SolidBrush(ZodiacAlpha(rgb, alpha))) g.FillPath(fb, path);
+                }
+            }
+            catch { }
+        }
+
+        static void DrawZodiacEffects(Graphics g, int action, double p)
+        {
+            const float W = 240f;
+            double w = 2 * Math.PI * p;
+            Color gold = Color.FromArgb(255, 214, 110);
+            Color gold2 = Color.FromArgb(255, 238, 176);
+            Color red = Color.FromArgb(226, 74, 54);
+            Color pink = Color.FromArgb(255, 92, 122);
+            Color pink2 = Color.FromArgb(255, 150, 170);
+
+            if (action == 0)
+            {
+                // 拜年：金色光点 + 红金小纸屑从两侧升起，顶部常驻小星闪烁
+                for (int i = 0; i < 8; i++)
+                {
+                    double ph = i / 8.0;
+                    double q = (p + ph) % 1.0;
+                    float side = (i % 2 == 0) ? -1f : 1f;
+                    float bx = W * (float)(0.5 + side * (0.36 + 0.045 * Math.Sin(i * 2.1)));
+                    float by = W * (float)(0.60 - 0.48 * q);
+                    float drift = W * (float)(0.022 * Math.Sin(2 * Math.PI * q + i * 1.7) * side);
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.8);
+                    float r = W * (float)(0.012 + 0.006 * (i % 3));
+                    if (i % 3 == 0)
+                        ZodiacDrawSparkle(g, bx + drift, by, r * 2.1f, (i % 2 == 0) ? gold2 : gold, alpha, q * 0.9);
+                    else
+                    {
+                        Color col = (i % 4 == 1) ? red : gold;
+                        ZodiacDrawDot(g, bx + drift, by, r * 1.15f, col, alpha * 0.95);
+                    }
+                }
+                for (int k = 0; k < 3; k++)
+                {
+                    double tw = 0.5 + 0.5 * Math.Sin(w * 2 + k * 2.1);
+                    float sx = W * (k == 0 ? 0.12f : (k == 1 ? 0.88f : 0.80f));
+                    float sy = W * (k == 0 ? 0.17f : (k == 1 ? 0.14f : 0.36f));
+                    ZodiacDrawSparkle(g, sx, sy, W * (float)(0.022 + 0.012 * tw), gold2, 0.45 + 0.5 * tw, w * 0.4 + k);
+                }
+            }
+            else if (action == 1)
+            {
+                // 比心：粉色爱心从两侧冒出上浮 + 小闪星
+                double[] phs = { 0.0, 0.5, 0.25, 0.75 };
+                float[] bxs = { 0.77f, 0.80f, 0.20f, 0.17f };
+                float[] bys = { 0.58f, 0.52f, 0.55f, 0.50f };
+                float[] szs = { 0.075f, 0.058f, 0.052f, 0.042f };
+                Color[] cols = { pink, pink2, pink2, pink };
+                for (int i = 0; i < 4; i++)
+                {
+                    double ph = phs[i];
+                    double q = (p + ph) % 1.0;
+                    float cx = W * (float)(bxs[i] + 0.035 * Math.Sin(2 * Math.PI * q + ph * 6));
+                    float cy = W * (float)(bys[i] - 0.42 * q);
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.7);
+                    double scale = 0.62 + 0.50 * q;
+                    ZodiacDrawHeart(g, cx, cy, W * szs[i] * (float)scale, cols[i], alpha, 0.18 * Math.Sin(2 * Math.PI * q + ph * 4));
+                }
+                for (int k = 0; k < 4; k++)
+                {
+                    double tw = 0.5 + 0.5 * Math.Sin(w * 2 + k * 1.57);
+                    float sx = W * ((k % 2 == 0) ? 0.12f : 0.88f);
+                    float sy = W * (0.22f + 0.12f * (k / 2));
+                    ZodiacDrawSparkle(g, sx, sy, W * (float)(0.016 + 0.01 * tw), Color.FromArgb(255, 225, 236), 0.35 + 0.55 * tw, k);
+                }
+            }
+            else if (action == 2)
+            {
+                // 加油：四角火花迸发 + 与角色同步弹起的小星
+                for (int k = 0; k < 4; k++)
+                {
+                    double tw = 0.5 + 0.5 * Math.Sin(w * 2 + k * 1.57);
+                    float sx = W * ((k % 2 == 0) ? 0.11f : 0.89f);
+                    float sy = W * (k < 2 ? 0.14f : 0.30f);
+                    Color col = (k % 2 == 0) ? gold : Color.FromArgb(255, 170, 70);
+                    ZodiacDrawSparkle(g, sx, sy, W * (float)(0.022 + 0.026 * tw), col, 0.55 + 0.45 * tw, 0.4 * k + 0.3 * Math.Sin(w));
+                }
+                for (int k = 0; k < 2; k++)
+                {
+                    double u = (2 * p + k * 0.5) % 1.0;
+                    double s = Math.Sin(Math.PI * u);
+                    float bx = W * (k == 0 ? 0.16f : 0.85f);
+                    float by = W * (float)(0.72 - 0.16 * s);
+                    ZodiacDrawSparkle(g, bx, by, W * (float)(0.016 + 0.01 * s), gold2, 0.25 + 0.65 * s, u * Math.PI);
+                }
+            }
+            else
+            {
+                // 晚安：月牙 + 星星闪烁 + Zzz 上浮
+                ZodiacDrawCrescent(g, W * 0.19f, W * 0.20f, W * 0.070f, Color.FromArgb(255, 226, 140), 0.95, -20f);
+                for (int k = 0; k < 5; k++)
+                {
+                    double tw = 0.5 + 0.5 * Math.Sin(w + k * 1.3);
+                    float sx = W * (k < 2 ? (0.11f + 0.08f * (k % 2)) : (0.78f + 0.06f * ((k - 2) % 2)));
+                    float sy = W * (0.11f + 0.09f * (k / 2));
+                    ZodiacDrawSparkle(g, sx, sy, W * (float)(0.012 + 0.012 * tw), Color.FromArgb(255, 246, 210), 0.35 + 0.55 * tw, k * 0.7);
+                }
+                for (int k = 0; k < 3; k++)
+                {
+                    double q = (p + k / 3.0) % 1.0;
+                    float cx = W * (float)(0.74 + 0.11 * q);
+                    float cy = W * (float)(0.56 - 0.42 * q);
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.85);
+                    float px = W * (float)(0.085 + 0.045 * q);
+                    ZodiacDrawZText(g, "Z", cx, cy, px, Color.FromArgb(222, 214, 255), alpha, -10f);
+                }
+                ZodiacDrawZText(g, "z", W * 0.80f, W * 0.54f, W * 0.055f, Color.FromArgb(222, 214, 255), 0.85 * (0.6 + 0.4 * Math.Sin(w)), -8f);
+            }
+        }
+
+        static bool DrawZodiacAnimated(Graphics g, int idx)
+        {
+            Bitmap bmp = ZodiacBitmap(idx);
+            if (bmp == null) return false;
+            int frame = ZodiacAnimFrame(idx);
+            double p = frame / (double)AnimFrames;
+            ZodiacMotion m = ZodiacMotionAt(idx & 3, p);
+            const float S = 64f / 240f;     // 切到 240×240 设计坐标
+            const float ax = 120f, ay = 222f;   // 脚底锚点
+
+            // 1) 角色本体：绕脚底锚点的旋转 / 缩放 / 顶部切变
+            GraphicsState stImg = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                double th = m.theta * Math.PI / 180.0;
+                float c = (float)Math.Cos(th), s = (float)Math.Sin(th);
+                float m11 = c * m.sx, m12 = s * m.sx;
+                float m21 = -s * m.sy - m.shear, m22 = c * m.sy;
+                float dx = ax - m11 * ax - m21 * ay + m.tx;
+                float dy = ay - m12 * ax - m22 * ay + m.ty;
+                using (Matrix mat = new Matrix(m11, m12, m21, m22, dx, dy))
+                {
+                    g.MultiplyTransform(mat);
+                    using (ImageAttributes ia = new ImageAttributes())
+                    {
+                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                        g.DrawImage(bmp, new Rectangle(0, 0, 240, 240), 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
+                    }
+                }
+            }
+            finally { g.Restore(stImg); }
+
+            // 2) 粒子层：不随角色变形，画在贴纸画布坐标上
+            GraphicsState stFx = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                DrawZodiacEffects(g, idx & 3, p);
+            }
+            finally { g.Restore(stFx); }
+            return true;
+        }
+
+        // 旧版矢量字牌：仅在资源缺失时兜底
         static void DrawZodiac(Graphics g, int idx)
         {
             int a = (idx / 4) % 12, act = idx % 4;
@@ -5762,14 +6259,18 @@ namespace DesktopGrids
             public bool Emoji;
             public int X;
             public int W;
+            public int H;   // 仅表情使用：该枚表情占用的行高（普通表情 = emojiSize，生肖贴纸 = stickerSize）
         }
         class Line
         {
             public List<Piece> Pieces = new List<Piece>();
             public int Width;
+            public int Height;
         }
 
         int emojiSize = 20;
+        int stickerSize = 96;   // 十二生肖贴纸在消息里的显示尺寸（Dpi.S(96)，接近 96~120px 规格）
+        bool animRegistered;    // 含十二生肖贴纸时登记 12fps 重绘
 
         public EmojiLabel()
         {
@@ -5779,6 +6280,27 @@ namespace DesktopGrids
         }
 
         public int EmojiSize { get { return emojiSize; } set { emojiSize = Math.Max(12, value); Invalidate(); } }
+        public int StickerSize { get { return stickerSize; } set { stickerSize = Math.Max(24, value); Invalidate(); } }
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            base.OnTextChanged(e);
+            if (animRegistered && !EmojiArt.ContainsZodiacSticker(Text))
+            {
+                animRegistered = false;
+                EmojiArt.UnregisterAnimated(this);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && animRegistered)
+            {
+                animRegistered = false;
+                EmojiArt.UnregisterAnimated(this);
+            }
+            base.Dispose(disposing);
+        }
 
         // 单字符直接用 TextRenderer.MeasureText 会附带左右留白（英文字符实测 16px，
         // 而整句测量只有 135px/22 字符），导致气泡按近两倍宽度提前换行、右侧留白很大。
@@ -5792,7 +6314,7 @@ namespace DesktopGrids
             return Math.Max(1, withSentinel - sentinel);
         }
 
-        static List<Line> LayoutText(string text, Font font, int maxWidth, int emojiSize)
+        static List<Line> LayoutText(string text, Font font, int maxWidth, int emojiSize, int stickerSize)
         {
             List<Line> lines = new List<Line>();
             Line line = new Line();
@@ -5810,16 +6332,19 @@ namespace DesktopGrids
                 }
                 string s;
                 bool em = false;
+                int eh = 0;
                 if (IsEmoji(c))
                 {
                     s = c.ToString(); em = true;
+                    // 十二生肖贴纸用大尺寸显示（96px 档），其余表情仍按正文字号显示
+                    eh = EmojiArt.IsZodiacSticker(c) ? stickerSize : emojiSize;
                 }
                 else if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
                 {
                     s = text.Substring(i, 2); i++;
                 }
                 else s = c.ToString();
-                int w = em ? emojiSize : MeasureAdvance(s, font);
+                int w = em ? eh : MeasureAdvance(s, font);
                 if (x + w > maxWidth && x > 0)
                 {
                     // 英文等空格分词的语言：优先回退到最近的空格处换行，避免把单词劈成两半
@@ -5856,10 +6381,18 @@ namespace DesktopGrids
                     if (c == ' ') continue;   // 换行处的空格不带到下一行行首
                 }
                 Piece p = new Piece();
-                p.S = s; p.Emoji = em; p.X = x; p.W = w;
+                p.S = s; p.Emoji = em; p.X = x; p.W = w; p.H = em ? eh : 0;
                 line.Pieces.Add(p);
                 line.Width = Math.Max(line.Width, x + w);
                 x += w;
+            }
+            // 每行高度：正文行高与行内最高的一枚表情取大（贴纸 96px 时该行自动加高）
+            int baseH = Math.Max(font.Height, emojiSize);
+            foreach (Line l in lines)
+            {
+                int mh = baseH;
+                foreach (Piece q in l.Pieces) if (q.H > mh) mh = q.H;
+                l.Height = mh + 3;
             }
             return lines;
         }
@@ -5869,23 +6402,25 @@ namespace DesktopGrids
         // 视作“单词内字符”的范围：ASCII 可见字符（英文、数字、常见标点）
         static bool IsWordChar(char c) { return c > ' ' && c <= '~'; }
 
-        public static Size Measure(string text, Font font, int maxWidth, int emojiSize)
+        public static Size Measure(string text, Font font, int maxWidth, int emojiSize, int stickerSize)
         {
-            List<Line> lines = LayoutText(text, font, maxWidth, emojiSize);
-            int lineH = Math.Max(font.Height, emojiSize) + 3;
-            int w = 0;
-            foreach (Line l in lines) w = Math.Max(w, l.Width);
-            return new Size(Math.Max(1, w), Math.Max(lineH, lines.Count * lineH));
+            List<Line> lines = LayoutText(text, font, maxWidth, emojiSize, stickerSize);
+            int w = 0, h = 0;
+            foreach (Line l in lines) { w = Math.Max(w, l.Width); h += l.Height; }
+            return new Size(Math.Max(1, w), Math.Max(1, h));
         }
 
-        public static void Draw(Graphics g, string text, Font font, Color color, Rectangle bounds, int emojiSize)
+        public static void Draw(Graphics g, string text, Font font, Color color, Rectangle bounds, int emojiSize, int stickerSize)
         {
-            List<Line> lines = LayoutText(text, font, bounds.Width, emojiSize);
-            int lineH = Math.Max(font.Height, emojiSize) + 3;
+            List<Line> lines = LayoutText(text, font, bounds.Width, emojiSize, stickerSize);
+            int baseH = Math.Max(font.Height, emojiSize);
+            int lineTop = bounds.Y;
             for (int li = 0; li < lines.Count; li++)
             {
                 Line line = lines[li];
-                int y = bounds.Y + li * lineH;
+                int lineH = line.Height;
+                // 只有含大尺寸贴纸的行才需要把文字在行内垂直居中，普通行保持原有对齐不变
+                int textY = (lineH - 3 > baseH) ? lineTop + Math.Max(0, (lineH - 3 - font.Height) / 2) : lineTop;
                 int runX = 0;
                 StringBuilder run = new StringBuilder();
                 for (int i = 0; i < line.Pieces.Count; i++)
@@ -5895,11 +6430,11 @@ namespace DesktopGrids
                     {
                         if (run.Length > 0)
                         {
-                            TextRenderer.DrawText(g, run.ToString(), font, new Point(bounds.X + runX, y),
+                            TextRenderer.DrawText(g, run.ToString(), font, new Point(bounds.X + runX, textY),
                                 color, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
                             run.Length = 0;
                         }
-                        Rectangle er = new Rectangle(bounds.X + p.X, y + (lineH - emojiSize) / 2, emojiSize, emojiSize);
+                        Rectangle er = new Rectangle(bounds.X + p.X, lineTop + (lineH - p.W) / 2, p.W, p.W);
                         EmojiArt.DrawToken(g, p.S, er);
                     }
                     else
@@ -5909,14 +6444,21 @@ namespace DesktopGrids
                     }
                 }
                 if (run.Length > 0)
-                    TextRenderer.DrawText(g, run.ToString(), font, new Point(bounds.X + runX, y),
+                    TextRenderer.DrawText(g, run.ToString(), font, new Point(bounds.X + runX, textY),
                         color, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+                lineTop += lineH;
             }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Draw(e.Graphics, Text, Font, ForeColor, ClientRectangle, emojiSize);
+            // 含十二生肖贴纸时登记到 12fps 动效定时器（首次真正绘制时才登记，隐藏/无贴纸的标签不占开销）
+            if (!animRegistered && EmojiArt.ContainsZodiacSticker(Text))
+            {
+                animRegistered = true;
+                EmojiArt.RegisterAnimated(this);
+            }
+            Draw(e.Graphics, Text, Font, ForeColor, ClientRectangle, emojiSize, stickerSize);
         }
     }
 
@@ -5957,7 +6499,7 @@ namespace DesktopGrids
                             // 用背景色盖掉原生绘制的空白 / 豆腐块字形
                             using (SolidBrush bg = new SolidBrush(BackColor))
                                 g.FillRectangle(bg, x, gy, GlyphSize, GlyphSize);
-                            EmojiArt.DrawToken(g, c.ToString(), new Rectangle(x, gy, GlyphSize, GlyphSize));
+                            EmojiArt.DrawTokenStatic(g, c.ToString(), new Rectangle(x, gy, GlyphSize, GlyphSize));
                             x += GlyphSize;
                         }
                         else
@@ -5982,8 +6524,28 @@ namespace DesktopGrids
             BackColor = Color.Transparent;
             Cursor = Cursors.Hand;
         }
-        protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hot = true;
+            if (EmojiArt.IsZodiacToken(Token))
+            {
+                EmojiArt.RegisterAnimated(this);
+            }
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hot = false;
+            EmojiArt.UnregisterAnimated(this);
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) EmojiArt.UnregisterAnimated(this);
+            base.Dispose(disposing);
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -5994,7 +6556,10 @@ namespace DesktopGrids
                     g.FillPath(b, p);
             }
             int pad = Dpi.S(6);
-            EmojiArt.DrawToken(g, Token, new Rectangle(pad, pad, Width - pad * 2, Height - pad * 2));
+            Rectangle tr = new Rectangle(pad, pad, Width - pad * 2, Height - pad * 2);
+            // 悬停时播放 12fps 动效，其余格子画静帧第 0 帧，避免 48 枚同时乱动
+            if (hot) EmojiArt.DrawToken(g, Token, tr);
+            else EmojiArt.DrawTokenStatic(g, Token, tr);
         }
     }
 
@@ -14611,17 +15176,22 @@ class CsGroupFilesForm : Form
             if (m.Type == "Shake") DoShake();
         }
 
-        // 从消息文本里取出第一条磁力链接（遇到空白/引号/尖括号为止）
+        // 从消息文本里取出第一条磁力链接或 ed2k 电驴链接（遇到空白/引号/尖括号/中文标点为止）
         static string ExtractMagnet(string text)
         {
             if (string.IsNullOrEmpty(text)) return "";
-            int i = text.IndexOf("magnet:?", StringComparison.OrdinalIgnoreCase);
-            if (i < 0) return "";
+            int mg = text.IndexOf("magnet:?", StringComparison.OrdinalIgnoreCase);
+            int ed = text.IndexOf("ed2k://", StringComparison.OrdinalIgnoreCase);
+            int i;
+            if (mg < 0 && ed < 0) return "";
+            if (mg < 0) i = ed;
+            else if (ed < 0) i = mg;
+            else i = Math.Min(mg, ed);
             int j = i;
             while (j < text.Length)
             {
                 char ch = text[j];
-                if (char.IsWhiteSpace(ch) || ch == '"' || ch == '<' || ch == '>' || ch == '\u3002' || ch == '\uff0c') break;
+                if (char.IsWhiteSpace(ch) || ch == '"' || ch == '<' || ch == '>' || ch == '\u3002' || ch == '\uff0c' || ch == '\uff1b' || ch == '\uff09' || ch == '\u300b' || ch == '\u3001' || ch == '\uff01' || ch == '\uff1f') break;
                 j++;
             }
             return text.Substring(i, j - i);
@@ -14660,7 +15230,8 @@ class CsGroupFilesForm : Form
             txt.ForeColor = mine ? Color.White : FQ.Text;
             txt.BackColor = Color.Transparent;
             txt.EmojiSize = Dpi.S(20);
-            Size sz = EmojiLabel.Measure(body, txt.Font, maxW, txt.EmojiSize);
+            txt.StickerSize = Dpi.S(96);
+            Size sz = EmojiLabel.Measure(body, txt.Font, maxW, txt.EmojiSize, txt.StickerSize);
             txt.Size = sz;
             return txt;
         }
@@ -15603,11 +16174,14 @@ class CsGroupFilesForm : Form
 
             ToolStripDropDown dd = null;
             ToolStripControlHost tsh = null;
-            int cell = Dpi.S(38), cols = 10;
             Action fill = null;
             fill = delegate
             {
                 CsEmojiPack pack = CsEmoji.Current;
+                // 十二生肖是 240×240 插画贴纸，格子放大到 60px（8 列 × 6 行），小黄脸等矢量表情保持 38px / 10 列
+                bool stickerPack = pack.Key == "zodiac";
+                int cell = stickerPack ? Dpi.S(60) : Dpi.S(38);
+                int cols = stickerPack ? 8 : 10;
                 int rows = (pack.Items.Length + cols - 1) / cols;
                 int w = cols * cell + Dpi.S(16);
                 host.Size = new Size(w, rows * cell + Dpi.S(48));

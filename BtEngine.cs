@@ -370,16 +370,28 @@ namespace DesktopGrids
             "http://tracker.torrent.eu.org:451/announce",
             "http://tracker.theoks.net:6969/announce",
             "http://bt1.archive.org:6969/announce",
-            "http://tracker.ccc.de/announce",
             "http://tracker.openbittorrent.com:80/announce",
-            "http://www.warez-scene.com:2710/announce",
             "http://tracker.bt4g.com:2710/announce",
             "http://tracker.dler.org:6969/announce",
+            "http://tracker2.dler.org:80/announce",
+            "http://tracker.gbitt.info/announce",
+            "http://tracker2.itzmx.com:6961/announce",
+            "https://tracker.tamersunion.org:443/announce",
+            "https://tracker.bt4g.com:443/announce",
             "udp://tracker.opentrackr.org:1337/announce",
             "udp://open.stealth.si:80/announce",
             "udp://tracker.torrent.eu.org:451/announce",
             "udp://exodus.desync.com:6969/announce",
             "udp://tracker.openbittorrent.com:6969/announce",
+            "udp://open.demonii.com:1337/announce",
+            "udp://tracker.tiny-vps.com:6969/announce",
+            "udp://tracker.dler.org:6969/announce",
+            "udp://tracker.qu.ax:6969/announce",
+            "udp://explodie.org:6969/announce",
+            "udp://tracker1.bt.moack.co.kr:80/announce",
+            "udp://opentracker.io:6969/announce",
+            "udp://tracker2.dler.org:80/announce",
+            "udp://tracker-udp.gbitt.info:80/announce",
         };
 
         static string PeerId()
@@ -478,10 +490,12 @@ namespace DesktopGrids
                 sb.Append("&compact=1&numwant=200&event=started");
 
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(sb.ToString());
-                req.Timeout = 8000;
-                req.ReadWriteTimeout = 10000;
+                req.Timeout = 6000;
+                req.ReadWriteTimeout = 8000;
                 req.UserAgent = "BitTorrent/7.0 (GeGeWu)";
-                req.ServicePoint.ConnectionLimit = 16;
+                req.Proxy = null;                 // 直连 tracker，不走系统代理（代理/VPN 残留设置常导致 tracker 全部超时）
+                req.KeepAlive = false;
+                req.ServicePoint.ConnectionLimit = 64;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 using (Stream st = resp.GetResponseStream())
                 using (MemoryStream ms = new MemoryStream())
@@ -562,7 +576,9 @@ namespace DesktopGrids
             try
             {
                 byte[] selfId = new byte[20];
-                new Random().NextBytes(selfId);
+                byte[] rg = Guid.NewGuid().ToByteArray();
+                Buffer.BlockCopy(rg, 0, selfId, 0, 16);
+                Buffer.BlockCopy(rg, 0, selfId, 16, 4);   // 避免同一毫秒内两次查询用相同随机种子
                 udp = new UdpClient(0);
                 udp.Client.ReceiveTimeout = 180;
                 Dictionary<string, Node> table = new Dictionary<string, Node>();
@@ -600,10 +616,10 @@ namespace DesktopGrids
                     List<Node> cand = new List<Node>();
                     foreach (Node n in table.Values) if (!n.Queried && n.Id != null && n.Id.Length == 20) cand.Add(n);
                     cand.Sort(delegate(Node a, Node b) { return CompareDist(a.Id, b.Id, infoHash); });
-                    Node[] batch = new Node[Math.Min(3, cand.Count)];
+                    Node[] batch = new Node[Math.Min(6, cand.Count)];
                     for (int i = 0; i < batch.Length; i++) { batch[i] = cand[i]; batch[i].Queried = true; }
                     if (batch.Length > 0) { SendQuery(udp, selfId, infoHash, null, ref tidSeq, pending, batch); sent += batch.Length; }
-                    else if (sent > 0 && pending.Count == 0) { /* 等回复 */ }
+                    else if (sent > 0 && pending.Count == 0) break;   // 没有更多可查节点且无在途请求：提前结束
 
                     try { buf = udp.Receive(ref ep); }
                     catch { continue; }
@@ -754,7 +770,14 @@ namespace DesktopGrids
         public bool[] Have;           // 该 peer 拥有的 piece
         public byte[] Reserved;
         public long TotalDownloaded = 0;
+        public int BlocksReceived = 0;     // 本次会话收到的有效 piece 块数（诊断/调度用）
         public string LastMetaDiag = "";   // 诊断用：记录元数据交换过程
+        public long LastRecvTick = 0;      // 最近一次收到有效数据的时刻（用于失速判断）
+        public delegate void PeerAddrHandler(string ip, int port);
+        public PeerAddrHandler OnPeerFound; // ut_pex 带来的新 peer 地址回调
+
+        volatile bool disposed = false;
+        public bool IsDisposed { get { return disposed; } }
 
         TcpClient client;
         NetworkStream ns;
@@ -853,53 +876,106 @@ namespace DesktopGrids
             catch { try { c.Close(); } catch { } return null; }
         }
 
+        byte[] BuildExtHandshakePayload()
+        {
+            Dictionary<string, object> m = new Dictionary<string, object>();
+            m["ut_metadata"] = 1;
+            m["ut_pex"] = 2;      // 对端据此按 id=2 给我们推送 ut_pex 节点
+            Dictionary<string, object> top = new Dictionary<string, object>();
+            top["m"] = m;
+            top["v"] = "GG/2.0";
+            top["reqq"] = 64;
+            return BtEncode.Encode(top);
+        }
+
+        // 只发扩展握手，不等回复（回复会在后续 Unchoke / 下载读帧时由 HandleExtended 解析）
+        public void SendExtensionHandshakePacket()
+        {
+            if (!Handshaked || !SupportsExt) return;
+            try
+            {
+                byte[] payload = BuildExtHandshakePayload();
+                byte[] msg = new byte[2 + payload.Length];
+                msg[0] = 20; msg[1] = 0;
+                Buffer.BlockCopy(payload, 0, msg, 2, payload.Length);
+                SendFrame(msg);
+            }
+            catch { }
+        }
+
+        // 发扩展握手并等待对端扩展握手回复（取元数据阶段使用）
         public bool SendExtensionHandshake()
         {
             if (!Handshaked || !SupportsExt) return false;
             try
             {
-                Dictionary<string, object> m = new Dictionary<string, object>();
-                m["ut_metadata"] = 1;
-                Dictionary<string, object> top = new Dictionary<string, object>();
-                top["m"] = m;
-                top["v"] = "GG/1.0";
-                byte[] payload = BtEncode.Encode(top);
-                byte[] msg = new byte[2 + payload.Length];
-                msg[0] = 20; msg[1] = 0;
-                Buffer.BlockCopy(payload, 0, msg, 2, payload.Length);
-                SendFrame(msg);
-
-                // 现实中的客户端常在握手后先发 bitfield / have / keepalive，再回扩展握手；
-                // 以前只读第一帧，遇到这些前置帧就直接失败，误报“无 Peer 支持扩展”。
-                DateTime until = DateTime.Now.AddSeconds(14);
+                SendExtensionHandshakePacket();
+                DateTime until = DateTime.Now.AddSeconds(9);
                 while (DateTime.Now < until)
                 {
-                    byte[] frame = ReadFrame(4000);
+                    byte[] frame = ReadFrame(3000);
                     if (frame == null) continue;
                     if (frame.Length == 0) continue;                       // keepalive
                     if (frame[0] == 5) { CaptureBitfield(frame); continue; } // bitfield
                     if (frame[0] == 4 && frame.Length >= 5) { CaptureHave(frame); continue; }
-                    if (frame.Length < 3 || frame[0] != 20 || frame[1] != 0) continue;
-                    byte[] extPayload = new byte[frame.Length - 2];
-                    Buffer.BlockCopy(frame, 2, extPayload, 0, extPayload.Length);
-                    int p = 0;
-                    Dictionary<string, object> reply = BtEncode.Dict(BtEncode.Decode(extPayload, ref p));
-                    if (reply == null) continue;
-                    object mo;
-                    if (!reply.TryGetValue("m", out mo)) continue;
-                    Dictionary<string, object> rm = BtEncode.Dict(mo);
-                    object ut;
-                    if (rm != null && rm.TryGetValue("ut_metadata", out ut))
-                    {
-                        UtMetadataId = (int)BtEncode.Int(ut);
-                        object ms;
-                        if (reply.TryGetValue("metadata_size", out ms)) MetadataSize = (int)BtEncode.Int(ms);
-                        if (UtMetadataId > 0) return true;
-                    }
+                    if (frame.Length < 3 || frame[0] != 20) continue;
+                    HandleExtended(frame);
+                    if (UtMetadataId > 0) return true;
                 }
                 return false;
             }
             catch { return false; }
+        }
+
+        // 解析扩展消息：0=扩展握手回复；2=ut_pex（按我们声明的 id=2 接收）；1=ut_metadata（取元数据循环里单独处理）
+        void HandleExtended(byte[] frame)
+        {
+            try
+            {
+                if (frame == null || frame.Length < 3 || frame[0] != 20) return;
+                byte id = frame[1];
+                if (id == 0)
+                {
+                    byte[] extPayload = new byte[frame.Length - 2];
+                    Buffer.BlockCopy(frame, 2, extPayload, 0, extPayload.Length);
+                    int p = 0;
+                    Dictionary<string, object> reply = BtEncode.Dict(BtEncode.Decode(extPayload, ref p));
+                    if (reply == null) return;
+                    object mo;
+                    if (reply.TryGetValue("m", out mo))
+                    {
+                        Dictionary<string, object> rm = BtEncode.Dict(mo);
+                        object ut;
+                        if (rm != null && rm.TryGetValue("ut_metadata", out ut))
+                        {
+                            UtMetadataId = (int)BtEncode.Int(ut);
+                            object ms;
+                            if (reply.TryGetValue("metadata_size", out ms)) MetadataSize = (int)BtEncode.Int(ms);
+                        }
+                    }
+                }
+                else if (id == 2 && OnPeerFound != null)
+                {
+                    byte[] pay = new byte[frame.Length - 2];
+                    Buffer.BlockCopy(frame, 2, pay, 0, pay.Length);
+                    int p = 0;
+                    Dictionary<string, object> d = BtEncode.Dict(BtEncode.Decode(pay, ref p));
+                    if (d == null) return;
+                    object ao;
+                    if (d.TryGetValue("added", out ao))
+                    {
+                        byte[] added = BtEncode.Bytes(ao);
+                        if (added != null)
+                            for (int i = 0; i + 5 < added.Length; i += 6)
+                            {
+                                string ip = added[i] + "." + added[i + 1] + "." + added[i + 2] + "." + added[i + 3];
+                                int port = (added[i + 4] << 8) | added[i + 5];
+                                if (ip != "0.0.0.0" && port > 0 && port != Port) OnPeerFound(ip, port);
+                            }
+                    }
+                }
+            }
+            catch { }
         }
 
         void CaptureBitfield(byte[] frame)
@@ -959,7 +1035,7 @@ namespace DesktopGrids
                         if (frame[0] == 5) { CaptureBitfield(frame); continue; }
                         if (frame[0] == 4 && frame.Length >= 5) { CaptureHave(frame); continue; }
                         if (frame.Length < 3 || frame[0] != 20) continue;
-                        if (frame[1] == 0) continue;       // 对端也可能补发一次扩展握手
+                        if (frame[1] == 0 || frame[1] == 2) { HandleExtended(frame); continue; }   // 对端补发扩展握手 / PEX 节点
                         byte[] pay = new byte[frame.Length - 2];
                         Buffer.BlockCopy(frame, 2, pay, 0, pay.Length);
                         int p = 0;
@@ -1010,8 +1086,8 @@ namespace DesktopGrids
             }
         }
 
-        // 流水线请求整块 piece：一次发出多个 16KB request（默认窗口 32 = 512KB 在途），
-        // 收到一块立刻补发下一块。停等模式在 100ms+ 延迟链路上只能跑 100KB/s 左右，流水线可跑满对端上传。
+        // 流水线请求整块 piece：窗口内同时在途多个 16KB 块（默认 48 = 768KB），收一块补一块；
+        // 被 chore 时等重新 unchoke；失速 9 秒自动补发未到的块（最多补 6 轮），不因单个请求丢失就废掉整片。
         public byte[] FetchPiecePipelined(int index, int pieceSize, int window)
         {
             if (pieceSize <= 0) return null;
@@ -1020,80 +1096,112 @@ namespace DesktopGrids
             {
                 int chunks = (pieceSize + Chunk - 1) / Chunk;
                 if (window < 1) window = 1;
-                if (window > 128) window = 128;
+                if (window > 64) window = 64;
                 byte[] buf = new byte[pieceSize];
                 bool[] got = new bool[chunks];
-                int sent = 0, received = 0;
-                DateTime deadline = DateTime.Now.AddSeconds(300);
+                bool[] requested = new bool[chunks];
+                int inflight = 0, received = 0, stalls = 0, scan = 0;
+                DateTime deadline = DateTime.Now.AddSeconds(240);
+                long lastRecv = Environment.TickCount;
                 while (received < chunks && DateTime.Now < deadline)
                 {
-                    while (sent < chunks && sent - received < window)
+                    if (!Choked && inflight < window && received + inflight < chunks)
                     {
-                        int off = sent * Chunk;
-                        int len = Math.Min(Chunk, pieceSize - off);
-                        byte[] frame = new byte[13];
-                        frame[0] = 6;
-                        frame[1] = (byte)(index >> 24); frame[2] = (byte)(index >> 16); frame[3] = (byte)(index >> 8); frame[4] = (byte)index;
-                        frame[5] = (byte)(off >> 24); frame[6] = (byte)(off >> 16); frame[7] = (byte)(off >> 8); frame[8] = (byte)off;
-                        frame[9] = (byte)(len >> 24); frame[10] = (byte)(len >> 16); frame[11] = (byte)(len >> 8); frame[12] = (byte)len;
-                        SendFrame(frame);
-                        sent++;
+                        int guard = 0;
+                        while (inflight < window && guard <= chunks)
+                        {
+                            if (scan >= chunks) scan = 0;
+                            if (!got[scan] && !requested[scan])
+                            {
+                                int off = scan * Chunk;
+                                int len = Math.Min(Chunk, pieceSize - off);
+                                byte[] frame = new byte[13];
+                                frame[0] = 6;
+                                frame[1] = (byte)(index >> 24); frame[2] = (byte)(index >> 16); frame[3] = (byte)(index >> 8); frame[4] = (byte)index;
+                                frame[5] = (byte)(off >> 24); frame[6] = (byte)(off >> 16); frame[7] = (byte)(off >> 8); frame[8] = (byte)off;
+                                frame[9] = (byte)(len >> 24); frame[10] = (byte)(len >> 16); frame[11] = (byte)(len >> 8); frame[12] = (byte)len;
+                                SendFrame(frame);
+                                requested[scan] = true;
+                                inflight++;
+                            }
+                            scan++;
+                            guard++;
+                        }
                     }
-                    byte[] msg = ReadFrame(15000);
-                    if (msg == null) return null;
-                    if (msg.Length == 0) continue;
-                    if (msg[0] == 0) return null;             // choke
+                    byte[] msg = ReadFrame(1000);
+                    if (msg == null)
+                    {
+                        if (Environment.TickCount - lastRecv > 9000)
+                        {
+                            stalls++;
+                            if (stalls > 6 || (stalls >= 2 && received == 0)) return null;   // 长时间完全不给数据：换 peer
+                            lastRecv = Environment.TickCount;
+                            if (!Choked)
+                            {
+                                inflight = 0;
+                                scan = 0;
+                                for (int i = 0; i < chunks; i++) requested[i] = false;   // 重发所有还没拿到的块
+                            }
+                        }
+                        continue;
+                    }
+                    if (msg.Length == 0) continue;                 // keepalive
+                    if (msg[0] == 0)
+                    {
+                        Choked = true;
+                        inflight = 0;
+                        scan = 0;
+                        for (int i = 0; i < chunks; i++) requested[i] = false;
+                        continue;
+                    }
+                    if (msg[0] == 1) { Choked = false; continue; }
                     if (msg[0] == 5) { CaptureBitfield(msg); continue; }
                     if (msg[0] == 4 && msg.Length >= 5) { CaptureHave(msg); continue; }
-                    if (msg[0] == 20) continue;                // 扩展消息（PEX 等）暂不处理
+                    if (msg[0] == 20) { HandleExtended(msg); continue; }
                     if (msg[0] != 7 || msg.Length < 9) continue;
                     int pi = (msg[1] << 24) | (msg[2] << 16) | (msg[3] << 8) | msg[4];
                     int bo = (msg[5] << 24) | (msg[6] << 16) | (msg[7] << 8) | msg[8];
-                    if (pi != index || bo < 0 || bo >= pieceSize) continue;
-                    int ci = bo / Chunk;
                     int n = msg.Length - 9;
+                    if (pi != index) continue;
+                    if (bo < 0 || bo >= pieceSize) continue;
+                    if (n <= 0 || bo + n > pieceSize) return null;   // 0 长度/越界块（缺片或反吸血客户端），换 peer
+                    int ci = bo / Chunk;
                     if (ci < 0 || ci >= chunks) continue;
-                    if (n <= 0) return null;               // 0 长度块（缺片/反吸血客户端），换 peer
-                    if (n > 0 && bo + n <= pieceSize) Buffer.BlockCopy(msg, 9, buf, bo, n);
-                    if (!got[ci]) { got[ci] = true; received++; }
+                    Buffer.BlockCopy(msg, 9, buf, bo, n);
+                    lastRecv = Environment.TickCount;
+                    stalls = 0;
+                    if (!got[ci])
+                    {
+                        got[ci] = true;
+                        received++;
+                        BlocksReceived++;
+                        if (requested[ci]) { requested[ci] = false; inflight--; }
+                    }
                 }
                 return received >= chunks ? buf : null;
             }
             catch { return null; }
         }
 
-        // 发 interested，等 unchoke（最多等 timeoutMs）
+        // 发 interested，等 unchoke（最多等 timeoutMs）；期间持续解析 bitfield / have / 扩展握手 / PEX
         public bool Unchoke(int timeoutMs)
         {
             try
             {
                 SendFrame(new byte[] { 2 }); // interested
+                if (!Choked) return true;
                 DateTime until = DateTime.Now.AddMilliseconds(timeoutMs);
                 while (DateTime.Now < until)
                 {
-                    byte[] frame = ReadFrame(5000);
+                    int remain = (int)Math.Max(200, (until - DateTime.Now).TotalMilliseconds);
+                    byte[] frame = ReadFrame(Math.Min(1200, remain));
                     if (frame == null) continue;
-                    if (frame.Length >= 1 && frame[0] == 0) { Choked = true; continue; }  // choke
-                    if (frame.Length >= 1 && frame[0] == 1) { Choked = false; return true; }  // unchoke
-                    if (frame.Length >= 1 && frame[0] == 5 && frame.Length > 1)
-                    {
-                        // bitfield
-                        int bitCount = (frame.Length - 1) * 8;
-                        Have = new bool[bitCount];
-                        for (int i = 1; i < frame.Length; i++)
-                            for (int b = 0; b < 8; b++)
-                                Have[(i - 1) * 8 + b] = (frame[i] & (0x80 >> b)) != 0;
-                    }
-                    if (frame.Length >= 1 && frame[0] == 4)
-                    {
-                        // have
-                        if (frame.Length >= 5)
-                        {
-                            int idx = (frame[1] << 24) | (frame[2] << 16) | (frame[3] << 8) | frame[4];
-                            if (Have == null || idx >= Have.Length) Array.Resize(ref Have, idx + 1);
-                            Have[idx] = true;
-                        }
-                    }
+                    if (frame.Length == 0) continue;
+                    if (frame[0] == 0) { Choked = true; continue; }
+                    if (frame[0] == 1) { Choked = false; LastRecvTick = Environment.TickCount; return true; }
+                    if (frame[0] == 5) { CaptureBitfield(frame); continue; }
+                    if (frame[0] == 4 && frame.Length >= 5) { CaptureHave(frame); continue; }
+                    if (frame[0] == 20) HandleExtended(frame);
                 }
             }
             catch { }
@@ -1193,12 +1301,13 @@ namespace DesktopGrids
 
         public void Dispose()
         {
+            disposed = true;
             try { if (ns != null) ns.Close(); } catch { }
             try { if (client != null) client.Close(); } catch { }
         }
     }
 
-    // ---------------- BT 下载协调器 ----------------
+// ---------------- BT 下载协调器 ----------------
     // 回调：进度(Done/Size/Speed)、状态消息、是否暂停
     class BtClient
     {
@@ -1209,6 +1318,7 @@ namespace DesktopGrids
         string saveDir;
         volatile bool stop = false;
         public volatile bool Paused = false;
+        public volatile bool Finished = false;      // Run() 完全退出（含 finally 清理）后置 true，供重启时等待旧线程收尾
 
         public long Done = 0;
         public long Size = 0;
@@ -1222,9 +1332,14 @@ namespace DesktopGrids
         public HashSet<string> SelectedFiles;                   // 种子内文件选择：null=全部；否则只下这些相对路径
         bool[] pieceWanted;                                     // 由 SelectedFiles 推导出的待下载 piece
         public int ListenPort = 0;                              // >0 时开监听接受入站 peer（配合 UPnP 映射）
+        public string MetaCacheDir = "";                        // 缓存 ut_metadata 得到的 info 字典；续传时直接读缓存，不必重新取 metadata
+        public int MaxWorkers = 32;                             // 同时下载的 peer 连接数
         TcpListener listen;
         readonly List<BtPeer> inbound = new List<BtPeer>();
+        readonly List<BtPeer> livePeers = new List<BtPeer>();   // 所有在途连接（暂停/结束时统一关闭，尽快退出）
+        readonly object liveLock = new object();
         string myPeerIdCached = "";
+        int finderBusy = 0;
 
         public delegate void ProgressHandler(long done, long size, double speed, string status);
         public ProgressHandler OnProgress;
@@ -1235,6 +1350,7 @@ namespace DesktopGrids
         public string DonePiecesSerialized = "";
         public string MetaDiag = "";   // 诊断：元数据解析情况
         public int DiagUsable = 0, DiagReqOk = 0, DiagReqFail = 0, DiagVerifyFail = 0;
+        public int DiagPeersFound = 0, DiagPeersTried = 0, DiagPoolSize = 0, DiagConnecting = 0, DiagDead = 0;
 
         public BtClient(byte[] infoHash, string name, long size, string saveDir)
         {
@@ -1250,6 +1366,28 @@ namespace DesktopGrids
             if (!string.IsNullOrEmpty(PeerId)) return PeerId;
             if (myPeerIdCached.Length == 0) myPeerIdCached = "-GG0010-" + Guid.NewGuid().ToString("N").Substring(0, 12);
             return myPeerIdCached;
+        }
+
+        // 外部（暂停/删除任务）调用：关闭所有 socket，让阻塞在 ReadFrame 上的线程立刻返回
+        public void CloseConnections()
+        {
+            List<BtPeer> list;
+            lock (liveLock) list = new List<BtPeer>(livePeers);
+            foreach (BtPeer p in list) { try { p.Dispose(); } catch { } }
+            lock (inbound) { foreach (BtPeer p in inbound) { try { p.Dispose(); } catch { } } }
+        }
+
+        void TrackLive(BtPeer p)
+        {
+            lock (liveLock)
+            {
+                livePeers.Add(p);
+                if (livePeers.Count > 64)
+                {
+                    for (int i = livePeers.Count - 1; i >= 0 && livePeers.Count > 32; i--)
+                        if (livePeers[i].IsDisposed) livePeers.RemoveAt(i);
+                }
+            }
         }
 
         void StartListener()
@@ -1295,200 +1433,213 @@ namespace DesktopGrids
             }
         }
 
+        // 地址池：记录 tracker / DHT / PEX 找到的 peer；失败地址只冷却一段时间（换网/VPN 重连后还能再试）
+        class PeerPool
+        {
+            object gate = new object();
+            List<string[]> addrs = new List<string[]>();
+            Dictionary<string, bool> seen = new Dictionary<string, bool>();
+            Dictionary<string, long> deadUntil = new Dictionary<string, long>();
+
+            public bool Add(string ip, string port)
+            {
+                bool added = false;
+                lock (gate)
+                {
+                    string k = ip + ":" + port;
+                    if (!seen.ContainsKey(k)) { seen[k] = true; addrs.Add(new string[] { ip, port }); added = true; }
+                }
+                return added;
+            }
+
+            public int AddRange(List<string[]> ps)
+            {
+                int n = 0;
+                if (ps == null) return 0;
+                foreach (string[] p in ps) if (p != null && p.Length >= 2 && Add(p[0], p[1])) n++;
+                return n;
+            }
+
+            public void MarkDead(string key, int seconds)
+            {
+                lock (gate) deadUntil[key] = Environment.TickCount + seconds * 1000L;
+            }
+
+            public void ClearDead() { lock (gate) deadUntil.Clear(); }
+            public int Count { get { lock (gate) return addrs.Count; } }
+            public List<string[]> All() { lock (gate) return new List<string[]>(addrs); }
+
+            public List<string[]> CandidateList(HashSet<string> avoid, int max)
+            {
+                List<string[]> res = new List<string[]>();
+                lock (gate)
+                {
+                    for (int i = 0; i < addrs.Count && res.Count < max; i++)
+                    {
+                        string[] a = addrs[i];
+                        string k = a[0] + ":" + a[1];
+                        if (avoid != null && avoid.Contains(k)) continue;
+                        long t;
+                        if (deadUntil.TryGetValue(k, out t) && Environment.TickCount < t) continue;
+                        res.Add(a);
+                    }
+                }
+                return res;
+            }
+            public int DeadCount() { lock (gate) { int c = 0; long now = Environment.TickCount; foreach (long t in deadUntil.Values) if (now < t) c++; return c; } }
+        }
+
+        // ---------- 元数据缓存（btcache/<infohash>.torrent）----------
+        string MetaCachePath()
+        {
+            if (string.IsNullOrEmpty(MetaCacheDir)) return null;
+            try { return Path.Combine(MetaCacheDir, infoHashHex + ".torrent"); } catch { return null; }
+        }
+
+        BtMeta LoadMetaCache()
+        {
+            try
+            {
+                string p = MetaCachePath();
+                if (p == null || !File.Exists(p)) return null;
+                BtTorrent tor = BtTorrent.Load(p);
+                if (tor == null || tor.Meta == null) return null;
+                if (tor.InfoHashHex != infoHashHex) return null;
+                foreach (string tr in tor.Trackers) if (!Trackers.Contains(tr)) Trackers.Add(tr);
+                return tor.Meta;
+            }
+            catch { return null; }
+        }
+
+        void SaveMetaCache(byte[] infoBytes)
+        {
+            try
+            {
+                string p = MetaCachePath();
+                if (p == null || infoBytes == null || infoBytes.Length == 0) return;
+                Directory.CreateDirectory(MetaCacheDir);
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    byte[] head = Encoding.ASCII.GetBytes("d4:info");
+                    ms.Write(head, 0, head.Length);
+                    ms.Write(infoBytes, 0, infoBytes.Length);
+                    ms.WriteByte((byte)'e');
+                    File.WriteAllBytes(p, ms.ToArray());
+                }
+            }
+            catch { }
+        }
+
+        // ---------- peer 地址缓存（上次运行留下的地址，加速启动）----------
+        void LoadPeerCache(PeerPool pool)
+        {
+            try
+            {
+                string cache = Path.Combine(saveDir, "bt_peers_" + infoHashHex + ".txt");
+                if (File.Exists(cache))
+                    foreach (string line in File.ReadAllLines(cache))
+                    {
+                        int c = line.IndexOf(':');
+                        if (c <= 0) continue;
+                        pool.Add(line.Substring(0, c).Trim(), line.Substring(c + 1).Trim());
+                    }
+            }
+            catch { }
+        }
+
+        void SavePeerCache(PeerPool pool)
+        {
+            try
+            {
+                string cache = Path.Combine(saveDir, "bt_peers_" + infoHashHex + ".txt");
+                StringBuilder sb = new StringBuilder();
+                int cn = 0;
+                foreach (string[] p in pool.All()) { sb.Append(p[0]).Append(':').Append(p[1]).Append("\r\n"); if (++cn >= 400) break; }
+                File.WriteAllText(cache, sb.ToString());
+            }
+            catch { }
+        }
+
+        List<string> AllTrackers()
+        {
+            List<string> trs = new List<string>();
+            foreach (string tt in Trackers) if (!string.IsNullOrEmpty(tt) && !trs.Contains(tt)) trs.Add(tt);
+            foreach (string tt in BtTracker.PublicTrackers) if (!trs.Contains(tt)) trs.Add(tt);
+            return trs;
+        }
+
+        // 后台并行查一轮 tracker + DHT，结果随时写进地址池（不阻塞主流程；下载期间定期调用刷新）
+        void StartPeerFinders(PeerPool pool, int listenPort)
+        {
+            List<string> trs = AllTrackers();
+            foreach (string tr0 in trs)
+            {
+                string tr = tr0;
+                Thread t = new Thread(delegate()
+                {
+                    try
+                    {
+                        string pid;
+                        List<string[]> ps = BtTracker.Query(tr, infoHash, expectedSize > 0 ? expectedSize : 0, out pid, listenPort);
+                        if (string.IsNullOrEmpty(PeerId) && !string.IsNullOrEmpty(pid)) PeerId = pid;
+                        pool.AddRange(ps);
+                    }
+                    catch { }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+            if (Interlocked.CompareExchange(ref finderBusy, 1, 0) == 0)
+            {
+                Thread d = new Thread(delegate()
+                {
+                    try
+                    {
+                        List<string[]> dp = BtDht.Lookup(infoHash, 9000, listenPort);
+                        pool.AddRange(dp);
+                    }
+                    catch { }
+                    finally { Interlocked.Exchange(ref finderBusy, 0); }
+                });
+                d.IsBackground = true;
+                d.Start();
+            }
+        }
+
         public bool Run()
         {
             try
             {
                 if (Meta == null && PreloadedMeta != null) Meta = PreloadedMeta;
+                if (Meta == null) Meta = LoadMetaCache();
                 StartListener();
                 Status = "连接 Tracker / DHT";
                 Report();
-                // 1. 找 peer：Tracker（任务自带 + 公共 HTTP/UDP）与 DHT 并行查询，汇总去重
-                List<string[]> found = new List<string[]>();
-                object findLock = new object();
-                List<string> trs = new List<string>();
-                foreach (string tt in Trackers) if (!string.IsNullOrEmpty(tt) && !trs.Contains(tt)) trs.Add(tt);
-                foreach (string tt in BtTracker.PublicTrackers) if (!trs.Contains(tt)) trs.Add(tt);
-                Thread[] tq = new Thread[trs.Count];
-                for (int ti = 0; ti < trs.Count; ti++)
-                {
-                    string tr = trs[ti];
-                    tq[ti] = new Thread(delegate()
-                    {
-                        string pid;
-                        List<string[]> ps = BtTracker.Query(tr, infoHash, expectedSize > 0 ? expectedSize : 0, out pid, ListenPort > 0 ? ListenPort : 6881);
-                        lock (findLock)
-                        {
-                            if (string.IsNullOrEmpty(PeerId)) PeerId = pid;
-                            foreach (string[] p in ps)
-                                if (!Exists(found, p[0], p[1])) found.Add(p);
-                        }
-                    });
-                    tq[ti].IsBackground = true;
-                    tq[ti].Start();
-                }
-                Thread dhtTh = new Thread(delegate()
-                {
-                    try
-                    {
-                        List<string[]> dp = BtDht.Lookup(infoHash, 9000, ListenPort > 0 ? ListenPort : 6881);
-                        lock (findLock)
-                            foreach (string[] p in dp)
-                                if (!Exists(found, p[0], p[1])) found.Add(p);
-                    }
-                    catch { }
-                });
-                dhtTh.IsBackground = true;
-                dhtTh.Start();
-                foreach (Thread th in tq) { try { th.Join(10000); } catch { } }
-                try { dhtTh.Join(9500); } catch { }
-                // 合并上次运行缓存的 peer（加速启动、抵消 tracker 限流）
-                try
-                {
-                    string cache = Path.Combine(saveDir, "bt_peers_" + infoHashHex + ".txt");
-                    if (File.Exists(cache))
-                        foreach (string line in File.ReadAllLines(cache))
-                        {
-                            int c = line.IndexOf(':');
-                            if (c <= 0) continue;
-                            string ip = line.Substring(0, c);
-                            int pr;
-                            if (int.TryParse(line.Substring(c + 1), out pr) && pr > 0 && !Exists(found, ip, pr.ToString()))
-                                found.Add(new string[] { ip, pr.ToString() });
-                        }
-                }
-                catch { }
-                // 若太少，再串行补一轮（tracker 限流恢复）
-                if (found.Count < 8)
-                {
-                    for (int r = 0; r < 2 && found.Count < 15 && !Stopped; r++)
-                    {
-                        foreach (string tr in trs)
-                        {
-                            string pid;
-                            List<string[]> ps = BtTracker.Query(tr, infoHash, expectedSize > 0 ? expectedSize : 0, out pid, ListenPort > 0 ? ListenPort : 6881);
-                            foreach (string[] p in ps)
-                                if (!Exists(found, p[0], p[1])) found.Add(p);
-                        }
-                        if (found.Count < 8)
-                        {
-                            try
-                            {
-                                List<string[]> dp = BtDht.Lookup(infoHash, 5000, ListenPort > 0 ? ListenPort : 6881);
-                                foreach (string[] p in dp)
-                                    if (!Exists(found, p[0], p[1])) found.Add(p);
-                            }
-                            catch { }
-                        }
-                    }
-                }
-                Peers = found;
-                if (found.Count == 0)
-                {
-                    Status = "未找到可用 Peer";
-                    Report();
-                    StopListener();
-                    return false;
-                }
-                // 缓存 peer 供下次启动加速（保留最近 300 个）
-                try
-                {
-                    string cache = Path.Combine(saveDir, "bt_peers_" + infoHashHex + ".txt");
-                    StringBuilder sb = new StringBuilder();
-                    int cn = 0;
-                    foreach (string[] p in found) { sb.Append(p[0]).Append(':').Append(p[1]).Append("\r\n"); if (++cn >= 300) break; }
-                    File.WriteAllText(cache, sb.ToString());
-                }
-                catch { }
+                lock (liveLock) livePeers.Clear();
+                int listenPort = ListenPort > 0 ? ListenPort : 6881;
+                PeerPool pool = new PeerPool();
+                LoadPeerCache(pool);
+                StartPeerFinders(pool, listenPort);
 
-                // 2. 并行握手 + 取元数据（ut_metadata）；.torrent 已带元数据时跳过
-                byte[] infoBytes = null;
-                object metaLock = new object();
-                List<BtPeer> ready = new List<BtPeer>();
+                // 1. 需要时先取种子元数据（ut_metadata）：边走 tracker/DHT 边尝试地址池里的 peer，拿到后写入 btcache
                 if (Meta == null)
                 {
-                // 2. 分批并行握手 + 取元数据（ut_metadata）；每批 80 个，拿到即停。
-                // 公网 tracker 返回的 peer 常夹带大量不可达/假节点，真实做种者可能在 200 名之后；
-                // 以前只探测前 60 个，明明有种子也报“无 Peer 支持扩展”。
-                const int WaveSize = 80;
-                bool aborted = false;
-                DateTime metaDeadline = DateTime.Now.AddSeconds(55);
-                for (int baseIdx = 0; baseIdx < found.Count && !Stopped && DateTime.Now < metaDeadline; baseIdx += WaveSize)
-                {
-                    lock (metaLock) if (infoBytes != null) break;
-                    int end = Math.Min(found.Count, baseIdx + WaveSize);
-                    List<Thread> wave = new List<Thread>();
-                    for (int i = baseIdx; i < end && !Stopped; i++)
+                    byte[] infoBytes = FetchMetadata(pool, listenPort);
+                    if (infoBytes == null && Meta == null)
                     {
-                        string[] pinfo = found[i];
-                        Thread th = new Thread(delegate()
-                        {
-                            BtPeer peer = null;
-                            try
-                            {
-                                lock (metaLock) if (infoBytes != null) return;
-                                peer = new BtPeer(pinfo[0], int.Parse(pinfo[1]), infoHash, string.IsNullOrEmpty(PeerId) ? "-GG0010-" + Guid.NewGuid().ToString("N").Substring(0, 12) : PeerId);
-                                if (!peer.Connect(2500)) { peer.Dispose(); return; }
-                                bool hasMeta;
-                                lock (metaLock) hasMeta = infoBytes != null;
-                                if (peer.SupportsExt && peer.SendExtensionHandshake() && !hasMeta)
-                                {
-                                    byte[] ib = peer.FetchMetadata(256);
-                                    if (ib != null) lock (metaLock) if (infoBytes == null) infoBytes = ib;
-                                }
-                                bool drop;
-                                lock (metaLock)
-                                {
-                                    drop = aborted;
-                                    if (!drop) { ready.Add(peer); peer = null; }
-                                }
-                                if (drop && peer != null) { peer.Dispose(); peer = null; }
-                            }
-                            catch { }
-                            finally { if (peer != null) { try { peer.Dispose(); } catch { } } }
-                        });
-                        th.IsBackground = true;
-                        wave.Add(th);
-                        th.Start();
+                        if (Stopped) { Status = "已暂停"; Report(); return false; }
+                        Status = pool.Count == 0 ? "未找到可用 Peer" : "无法获取种子元数据（无 Peer 支持扩展）";
+                        Report();
+                        return false;
                     }
-                    DateTime waveDeadline = DateTime.Now.AddSeconds(16);
-                    while (DateTime.Now < waveDeadline && !Stopped)
+                    if (Meta == null)
                     {
-                        bool haveMeta;
-                        lock (metaLock) haveMeta = infoBytes != null;
-                        if (haveMeta) { Thread.Sleep(1200); break; }
-                        bool alive = false;
-                        foreach (Thread th in wave) if (th.IsAlive) { alive = true; break; }
-                        if (!alive) break;
-                        Thread.Sleep(150);
+                        int p0 = 0;
+                        Dictionary<string, object> infoDict = BtEncode.Dict(BtEncode.Decode(infoBytes, ref p0));
+                        Meta = BtMeta.FromInfoDict(infoDict);
+                        if (Meta == null || Meta.PieceCount == 0) { Status = "种子元数据无效"; Report(); return false; }
+                        SaveMetaCache(infoBytes);
                     }
-                }
-                lock (metaLock) aborted = true;
-                }
-                List<BtPeer> readySnapshot;
-                lock (metaLock) readySnapshot = new List<BtPeer>(ready); // 快照，避免探针线程继续 Add 导致枚举异常
-                if (infoBytes == null && Meta == null)
-                {
-                    Status = "无法获取种子元数据（无 Peer 支持扩展）";
-                    Report();
-                    foreach (BtPeer p in readySnapshot) p.Dispose();
-                    StopListener();
-                    return false;
-                }
-
-                if (Meta == null)
-                {
-                    int p0 = 0;
-                    Dictionary<string, object> infoDict = BtEncode.Dict(BtEncode.Decode(infoBytes, ref p0));
-                    MetaDiag = "infoBytes=" + infoBytes.Length + " keys=";
-                    if (infoDict != null)
-                        foreach (string k in infoDict.Keys)
-                        {
-                            object kv;
-                            infoDict.TryGetValue(k, out kv);
-                            MetaDiag += k + "(" + (kv is byte[] ? ((byte[])kv).Length.ToString() : kv == null ? "null" : kv.ToString()) + ") ";
-                        }
-                    Meta = BtMeta.FromInfoDict(infoDict);
                 }
                 if (string.IsNullOrEmpty(displayName)) displayName = Meta.Name;
                 Size = Meta.TotalLength;
@@ -1496,10 +1647,10 @@ namespace DesktopGrids
                 Status = "下载中";
                 Report();
 
-                // 3. 准备文件（稀疏预分配）
+                // 2. 准备文件（稀疏预分配）
                 PrepareFiles();
 
-                // 4. 加载已完成 piece
+                // 3. 加载已完成 piece
                 bool[] pieceDone = new bool[Meta.PieceCount];
                 if (!string.IsNullOrEmpty(DonePiecesSerialized))
                     foreach (string s in DonePiecesSerialized.Split(','))
@@ -1511,36 +1662,390 @@ namespace DesktopGrids
                 for (int i = 0; i < pieceDone.Length; i++)
                     if (pieceDone[i] && (pieceWanted == null || pieceWanted[i])) Done += Meta.PieceSize(i);
 
-                // 5. 下载 piece：优先复用已握手连接，地址池补充
-                List<string[]> dlAddrs = new List<string[]>();
-                foreach (BtPeer p in readySnapshot) dlAddrs.Add(new string[] { p.Ip, p.Port.ToString() });
-                foreach (string[] pa in Peers) if (!AddrExists(dlAddrs, pa[0], pa[1])) dlAddrs.Add(pa);
-                MetaDiag += " dlAddrs=" + dlAddrs.Count;
-                DownloadPiecesV2(readySnapshot, dlAddrs, pieceDone);
-
+                // 4. 多 peer 并发下载（动态补位 + 按 peer 已有分片调度 + PEX 扩池 + 定期刷新 tracker/DHT）
+                DownloadPiecesV3(pool, pieceDone, listenPort);
                 SerializeDone(pieceDone);
+                SavePeerCache(pool);
+                Peers = pool.All();
+
                 if (Done >= Size && Size > 0)
                 {
                     FinalizeFiles();
                     Status = "已完成";
                     Report();
-                    foreach (BtPeer p in readySnapshot) p.Dispose();
-                    StopListener();
                     return true;
                 }
-                Status = Stopped ? "已暂停" : "未完成";
-                Report();
-                foreach (BtPeer p in readySnapshot) p.Dispose();
-                StopListener();
+                if (Stopped) { Status = "已暂停"; Report(); }
+                else if (Status == "下载中") { Status = pool.Count == 0 ? "未找到可用 Peer" : "未完成"; Report(); }
                 return false;
             }
             catch (Exception ex)
             {
                 Status = "错误: " + ex.Message;
                 Report();
-                StopListener();
                 return false;
             }
+            finally
+            {
+                StopListener();
+                CloseConnections();
+                Finished = true;
+            }
+        }
+
+        // 从地址池并行握手取种子元数据：每批最多 32 个；拿到即停；地址池由后台 tracker/DHT 持续补充。
+        byte[] FetchMetadata(PeerPool pool, int listenPort)
+        {
+            byte[] infoBytes = null;
+            object metaLock = new object();
+            HashSet<string> tried = new HashSet<string>();
+            DateTime deadline = DateTime.Now.AddSeconds(75);
+            DateTime lastGrow = DateTime.Now;
+            int lastCount = -1;
+            while (!Stopped && DateTime.Now < deadline)
+            {
+                bool have;
+                lock (metaLock) have = infoBytes != null;
+                if (have) break;
+                List<string[]> cand = pool.CandidateList(tried, 32);
+                if (cand.Count == 0)
+                {
+                    if (pool.Count != lastCount) { lastCount = pool.Count; lastGrow = DateTime.Now; }
+                    if (pool.Count == 0 && (DateTime.Now - lastGrow).TotalSeconds > 15) break;
+                    if (pool.Count > 0 && (DateTime.Now - lastGrow).TotalSeconds > 20) { pool.ClearDead(); tried.Clear(); lastGrow = DateTime.Now; }
+                    Thread.Sleep(350);
+                    continue;
+                }
+                lastCount = pool.Count; lastGrow = DateTime.Now;
+                List<Thread> wave = new List<Thread>();
+                foreach (string[] pinfo in cand)
+                {
+                    int port;
+                    if (!int.TryParse(pinfo[1], out port) || port <= 0) continue;
+                    string ip = pinfo[0];
+                    string key = pinfo[0] + ":" + pinfo[1];
+                    tried.Add(key);
+                    Thread th = new Thread(delegate()
+                    {
+                        BtPeer peer = null;
+                        try
+                        {
+                            lock (metaLock) if (infoBytes != null) return;
+                            peer = new BtPeer(ip, port, infoHash, MyPeerId());
+                            TrackLive(peer);
+                            if (!peer.Connect(2500)) { pool.MarkDead(key, 45); return; }
+                            bool hasMeta;
+                            lock (metaLock) hasMeta = infoBytes != null;
+                            if (peer.SupportsExt && !hasMeta && peer.SendExtensionHandshake())
+                            {
+                                byte[] ib = peer.FetchMetadata(256);
+                                if (ib != null) lock (metaLock) if (infoBytes == null) infoBytes = ib;
+                            }
+                        }
+                        catch { }
+                        finally { if (peer != null) { try { peer.Dispose(); } catch { } } }
+                    });
+                    th.IsBackground = true;
+                    wave.Add(th);
+                    th.Start();
+                }
+                DateTime waveDeadline = DateTime.Now.AddSeconds(9);
+                while (DateTime.Now < waveDeadline && !Stopped)
+                {
+                    lock (metaLock) have = infoBytes != null;
+                    if (have) { Thread.Sleep(400); break; }
+                    bool alive = false;
+                    foreach (Thread th in wave) if (th.IsAlive) { alive = true; break; }
+                    if (!alive) break;
+                    Thread.Sleep(120);
+                }
+            }
+            return infoBytes;
+        }
+
+        // 分片调度上下文
+        class DlCtx
+        {
+            public PeerPool pool;
+            public bool[] done;
+            public bool[] inUse;
+            public int cursor;
+            public object gate = new object();          // 保护调度游标与下面几个集合
+            public List<BtPeer> workers = new List<BtPeer>();
+            public HashSet<string> activeKeys = new HashSet<string>();
+            public HashSet<string> connecting = new HashSet<string>();
+            public int connectingCount = 0;
+        }
+
+        int PickPiece(DlCtx ctx, BtPeer p)
+        {
+            lock (ctx.gate)
+            {
+                int n = Meta.PieceCount;
+                for (int k = 0; k < n; k++)
+                {
+                    int i = ctx.cursor + k;
+                    if (i >= n) i -= n;
+                    if (ctx.done[i] || ctx.inUse[i]) continue;
+                    if (pieceWanted != null && !pieceWanted[i]) continue;
+                    if (!p.HasPiece(i)) continue;
+                    ctx.inUse[i] = true;
+                    ctx.cursor = i + 1;
+                    if (ctx.cursor >= n) ctx.cursor = 0;
+                    return i;
+                }
+                return -1;
+            }
+        }
+
+        bool AllDone(DlCtx ctx)
+        {
+            lock (ctx.gate)
+            {
+                for (int i = 0; i < ctx.done.Length; i++)
+                {
+                    if (pieceWanted != null && !pieceWanted[i]) continue;
+                    if (!ctx.done[i]) return false;
+                }
+                return true;
+            }
+        }
+
+        // 某个 peer 停工时：手里还有没有「未完成且它有」的片（不管是否正在被别人下载）
+        bool PeerHasWork(DlCtx ctx, BtPeer p)
+        {
+            lock (ctx.gate)
+            {
+                for (int i = 0; i < ctx.done.Length; i++)
+                {
+                    if (ctx.done[i]) continue;
+                    if (pieceWanted != null && !pieceWanted[i]) continue;
+                    if (p.HasPiece(i)) return true;
+                }
+                return false;
+            }
+        }
+
+        // 单个 worker：循环向同一个 peer 要它有的片；返回 false 表示这个 peer 本次没干出活（可用于冷却标记）
+        bool RunWorker(BtPeer p, DlCtx ctx)
+        {
+            int fails = 0, verifyFails = 0, idleTicks = 0;
+            bool didWork = false;
+            try
+            {
+                while (!Stopped && !p.IsDisposed)
+                {
+                    if (AllDone(ctx)) break;
+                    int idx = PickPiece(ctx, p);
+                    if (idx < 0)
+                    {
+                        if (!PeerHasWork(ctx, p)) break;      // 剩下的片它都没有，立刻让位
+                        idleTicks++;
+                        if (idleTicks > 80) break;             // 40 秒都排不上（片都在被别人下）：断开换人
+                        Thread.Sleep(500);
+                        continue;
+                    }
+                    idleTicks = 0;
+                    long psz = Meta.PieceSize(idx);
+                    byte[] piece = p.FetchPiecePipelined(idx, (int)psz, 48);
+                    if (piece == null || piece.Length < psz)
+                    {
+                        Interlocked.Increment(ref DiagReqFail);
+                        lock (ctx.gate) ctx.inUse[idx] = false;
+                        if (MetaDiag.Length < 1500) MetaDiag += "[" + p.Ip + ":" + p.Port + " blk=" + p.BlocksReceived + " chk=" + p.Choked + " have=" + (p.Have == null ? -1 : p.Have.Length) + "];";
+                        fails++;
+                        if (fails >= 2 || p.Choked || p.IsDisposed) break;
+                        Thread.Sleep(250);
+                        continue;
+                    }
+                    Interlocked.Increment(ref DiagReqOk);
+                    if (!Verify(piece, idx))
+                    {
+                        Interlocked.Increment(ref DiagVerifyFail);
+                        lock (ctx.gate) ctx.inUse[idx] = false;
+                        fails++; verifyFails++;
+                        if (verifyFails >= 2 || fails >= 4) break;
+                        continue;
+                    }
+                    fails = 0; verifyFails = 0; didWork = true;
+                    if (MetaDiag.Length < 1500) MetaDiag += "+" + p.Ip + ":" + p.Port + "(" + psz + ");";
+                    WritePiece(idx, piece);
+                    lock (ctx.gate)
+                    {
+                        if (!ctx.done[idx]) { ctx.done[idx] = true; ctx.inUse[idx] = false; Done += psz; SerializeDone(ctx.done); }
+                    }
+                    Report();   // 立即回调：把 Done / BtPieces 写回任务，异常退出也能续传
+                }
+            }
+            catch { }
+            return didWork;
+        }
+
+        void TryStartConnections(DlCtx ctx, int maxWorkers, int listenPort)
+        {
+            int slots;
+            HashSet<string> avoid = new HashSet<string>();
+            lock (ctx.gate)
+            {
+                slots = maxWorkers - (ctx.workers.Count + ctx.connectingCount);
+                if (slots <= 0) return;
+                foreach (string k in ctx.activeKeys) avoid.Add(k);
+                foreach (string k in ctx.connecting) avoid.Add(k);
+            }
+            List<string[]> cand = ctx.pool.CandidateList(avoid, slots);
+            DiagPeersFound = cand.Count;
+            foreach (string[] addr in cand)
+            {
+                int port;
+                if (!int.TryParse(addr[1], out port) || port <= 0 || port > 65535) continue;
+                string key = addr[0] + ":" + addr[1];
+                lock (ctx.gate)
+                {
+                    if (ctx.connecting.Contains(key) || ctx.activeKeys.Contains(key)) continue;
+                    if (ctx.workers.Count + ctx.connectingCount >= maxWorkers) break;
+                    ctx.connecting.Add(key);
+                    ctx.connectingCount++;
+                }
+                string ip = addr[0];
+                Thread th = new Thread(delegate() { ConnectAndWork(ctx, ip, port, key); });
+                th.IsBackground = true;
+                th.Start();
+            }
+        }
+
+        // 连接一个候选 peer：TCP + BT 握手 → 扩展握手（PEX 回传的新地址实时入池）→ interested/等 unchoke → 进入下载循环
+        void ConnectAndWork(DlCtx ctx, string ip, int port, string key)
+        {
+            BtPeer p = null;
+            bool handedOff = false;
+            try
+            {
+                p = new BtPeer(ip, port, infoHash, MyPeerId());
+                p.OnPeerFound = delegate(string pip, int pport) { ctx.pool.Add(pip, pport.ToString()); };
+                TrackLive(p);
+                Interlocked.Increment(ref DiagPeersTried);
+                if (!p.Connect(3500)) { ctx.pool.MarkDead(key, 90); return; }
+                if (p.SupportsExt) p.SendExtensionHandshakePacket();
+                if (!p.Unchoke(7000)) { ctx.pool.MarkDead(key, 90); return; }
+                lock (ctx.gate)
+                {
+                    ctx.connecting.Remove(key); ctx.connectingCount--;
+                    ctx.workers.Add(p); ctx.activeKeys.Add(key);
+                }
+                handedOff = true;
+                bool didWork = RunWorker(p, ctx);
+                if (!didWork && !Stopped && !AllDone(ctx)) ctx.pool.MarkDead(key, 60);
+            }
+            catch { ctx.pool.MarkDead(key, 60); }
+            finally
+            {
+                if (!handedOff)
+                {
+                    lock (ctx.gate) { ctx.connecting.Remove(key); ctx.connectingCount--; }
+                }
+                else
+                {
+                    lock (ctx.gate) { ctx.workers.Remove(p); ctx.activeKeys.Remove(key); }
+                }
+                if (p != null) { try { p.Dispose(); } catch { } }
+            }
+        }
+
+        // 被动连接（UPnP 映射端口进来的 peer）也加入下载
+        void PromoteInbound(DlCtx ctx)
+        {
+            List<BtPeer> inb;
+            lock (inbound)
+            {
+                if (inbound.Count == 0) return;
+                inb = new List<BtPeer>(inbound);
+                inbound.Clear();
+            }
+            foreach (BtPeer p0 in inb)
+            {
+                BtPeer pp = p0;
+                Thread th = new Thread(delegate()
+                {
+                    bool added = false;
+                    try
+                    {
+                        pp.OnPeerFound = delegate(string pip, int pport) { ctx.pool.Add(pip, pport.ToString()); };
+                        if (!pp.Unchoke(5000)) { pp.Dispose(); return; }
+                        lock (ctx.gate) { if (ctx.workers.Count < MaxWorkers + 8) { ctx.workers.Add(pp); added = true; } }
+                        if (!added) { pp.Dispose(); return; }
+                        RunWorker(pp, ctx);
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (added) lock (ctx.gate) ctx.workers.Remove(pp);
+                        try { pp.Dispose(); } catch { }
+                    }
+                });
+                th.IsBackground = true;
+                th.Start();
+            }
+        }
+
+        // 第 3 代分片调度：
+        // · 最多 MaxWorkers 条 peer 连接并发下载，连接关闭/失败随时从地址池补位（修复旧版只连 8 个、死一个少一个的问题）；
+        // · 每个 peer 只领它 Have 里有的未完成 piece（不再乱发请求干等超时）；
+        // · 同一 piece 同时只由一个 peer 负责，完成后立即写盘并释放；
+        // · 下载期间每 120 秒重查一轮 tracker + DHT（换网/VPN 切换后重新找回 peer）；ut_pex 新地址实时入池。
+        void DownloadPiecesV3(PeerPool pool, bool[] done, int listenPort)
+        {
+            DlCtx ctx = new DlCtx();
+            ctx.pool = pool; ctx.done = done; ctx.inUse = new bool[Meta.PieceCount];
+            int maxWorkers = Math.Max(8, Math.Min(64, MaxWorkers));
+            long lastFinder = Environment.TickCount;
+            long lastTick = Environment.TickCount, lastDone = Done;
+            long deadClearAt = Environment.TickCount + 120000;
+            long zeroSince = 0;
+            DateTime endAt = DateTime.Now.AddHours(24);
+            Status = "下载中";
+            Report();
+
+            while (!Stopped && DateTime.Now < endAt)
+            {
+                if (AllDone(ctx)) break;
+                PromoteInbound(ctx);
+                TryStartConnections(ctx, maxWorkers, listenPort);
+                long now = Environment.TickCount;
+                if (now >= deadClearAt) { pool.ClearDead(); deadClearAt = now + 120000; }
+                if (now - lastFinder >= 120000) { lastFinder = now; StartPeerFinders(pool, listenPort); }
+
+                int busy;
+                lock (ctx.gate) busy = ctx.workers.Count + ctx.connectingCount;
+                if (busy == 0)
+                {
+                    if (zeroSince == 0)
+                    {
+                        zeroSince = now;
+                        pool.ClearDead();                   // 全部断开（如退出 VPN）：立刻解除冷却再试一轮
+                        StartPeerFinders(pool, listenPort);
+                    }
+                    else if (now - zeroSince > 90000)
+                    {
+                        Status = "无可用 Peer（全部未响应 unchoke）";
+                        Report();
+                        break;
+                    }
+                }
+                else zeroSince = 0;
+
+                long span = now - lastTick;
+                if (span >= 1000)
+                {
+                    Speed = Math.Max(0, (Done - lastDone) * 1000.0 / span);
+                    lastTick = now; lastDone = Done;
+                    lock (ctx.gate) { DiagUsable = ctx.workers.Count; DiagPoolSize = pool.Count; DiagConnecting = ctx.connectingCount; }
+                    DiagDead = pool.DeadCount();
+                    Report();
+                }
+                Thread.Sleep(350);
+            }
+            Speed = 0;
+            Report();
         }
 
         // 根据 SelectedFiles 计算要下载的 piece 以及选中文件的总大小
@@ -1561,14 +2066,6 @@ namespace DesktopGrids
             long sel = 0;
             for (int i = 0; i < w.Length; i++) if (w[i]) sel += Meta.PieceSize(i);
             Size = sel;
-        }
-
-        bool Exists(List<string[]> list, string ip, string port) { return AddrExists(list, ip, port); }
-
-        static bool AddrExists(List<string[]> list, string ip, string port)
-        {
-            foreach (string[] x in list) if (x[0] == ip && x[1] == port) return true;
-            return false;
         }
 
         bool Stopped { get { return stop || (ShouldStop != null && ShouldStop()); } }
@@ -1611,367 +2108,6 @@ namespace DesktopGrids
                 }
             }
             catch { }
-        }
-
-        void DownloadPieces(List<BtPeer> handshaked, List<string[]> addrs, bool[] done)
-        {
-            // 优先复用元数据阶段已握手成功的连接（它们存活且支持扩展）；不足再用地址池新建
-            List<BtPeer> usable = new List<BtPeer>();
-            object connLock = new object();
-            foreach (BtPeer hp in handshaked)
-            {
-                try { if (hp.Unchoke(8000)) usable.Add(hp); } catch { }
-                if (usable.Count >= 8) break;
-            }
-            DiagUsable = usable.Count;
-            if (usable.Count < 6)
-            {
-                Thread[] cths = new Thread[Math.Min(addrs.Count, 40)];
-                for (int ci = 0; ci < cths.Length; ci++)
-                {
-                    string[] addr = addrs[ci];
-                    cths[ci] = new Thread(delegate()
-                    {
-                        BtPeer np = new BtPeer(addr[0], int.Parse(addr[1]), infoHash, string.IsNullOrEmpty(PeerId) ? "-GG0010-" + Guid.NewGuid().ToString("N").Substring(0, 12) : PeerId);
-                        try
-                        {
-                            if (np.Connect(5000) && np.Unchoke(9000)) { lock (connLock) if (usable.Count < 12) usable.Add(np); else np.Dispose(); return; }
-                        }
-                        catch { }
-                        np.Dispose();
-                    });
-                    cths[ci].IsBackground = true;
-                    cths[ci].Start();
-                }
-                foreach (Thread ct in cths) { try { ct.Join(12000); } catch { } }
-            }
-            // 被动连接（UPnP 映射端口进来的 peer）也可以用来下载
-            List<BtPeer> inb;
-            lock (inbound) inb = new List<BtPeer>(inbound);
-            if (inb.Count > 0)
-            {
-                Thread[] iths = new Thread[inb.Count];
-                for (int ii = 0; ii < inb.Count; ii++)
-                {
-                    BtPeer ip2 = inb[ii];
-                    iths[ii] = new Thread(delegate()
-                    {
-                        try
-                        {
-                            if (ip2.Unchoke(6000))
-                            {
-                                lock (connLock) if (!usable.Contains(ip2) && usable.Count < 16) usable.Add(ip2);
-                            }
-                        }
-                        catch { }
-                    });
-                    iths[ii].IsBackground = true;
-                    iths[ii].Start();
-                }
-                foreach (Thread it in iths) { try { it.Join(7000); } catch { } }
-            }
-            DiagUsable = usable.Count;
-            if (usable.Count == 0)
-            {
-                Status = "无可用 Peer（全部未响应 unchoke）";
-                Report();
-                return;
-            }
-
-            object queueLock = new object();
-            int next = 0;
-            object doneLock = new object();
-            long lastTick = Environment.TickCount;
-            long lastDone = Done;
-            int fails = 0;
-
-            Thread[] ths = new Thread[usable.Count];
-            for (int w = 0; w < usable.Count; w++)
-            {
-                BtPeer myPeer = usable[w];
-                ths[w] = new Thread(delegate()
-                {
-                    while (!Stopped)
-                    {
-                        int idx = -1;
-                        lock (queueLock)
-                        {
-                            while (next < Meta.PieceCount && (done[next] || (pieceWanted != null && !pieceWanted[next]))) next++;
-                            if (next < Meta.PieceCount) idx = next++; // 占用该 piece
-                        }
-                        if (idx < 0) break;
-                        if (done[idx]) continue;
-
-                        long psz = Meta.PieceSize(idx);
-                        // 流水线取整片（多请求在途），单连接也能吃满对端上传
-                        byte[] piece = myPeer.FetchPiecePipelined(idx, (int)psz, 32);
-                        if (piece == null || piece.Length < psz)
-                        {
-                            System.Threading.Interlocked.Increment(ref DiagReqFail);
-                            lock (queueLock) { next = Math.Min(next, idx); } // 归还队列重试
-                            System.Threading.Thread.Sleep(500);
-                            continue;
-                        }
-                        System.Threading.Interlocked.Increment(ref DiagReqOk);
-                        if (!Verify(piece, idx))
-                        {
-                            System.Threading.Interlocked.Increment(ref DiagVerifyFail);
-                            lock (queueLock) { next = Math.Min(next, idx); } // 归还队列重试
-                            lock (doneLock) fails++;
-                            System.Threading.Thread.Sleep(400);
-                            continue;
-                        }
-                        WritePiece(idx, piece);
-                        lock (doneLock)
-                        {
-                            if (!done[idx]) { done[idx] = true; Done += psz; SerializeDone(done); }
-                        }
-                        Report();   // 立即回调：把 Done / BtPieces 写回任务，异常退出也能续传
-                    }
-                });
-                ths[w].IsBackground = true;
-                ths[w].Start();
-            }
-
-            DateTime allDone = DateTime.Now.AddMinutes(60);
-            while (DateTime.Now < allDone && !Stopped)
-            {
-                bool finished = true;
-                lock (doneLock)
-                {
-                    for (int di = 0; di < done.Length; di++)
-                    {
-                        if (pieceWanted != null && !pieceWanted[di]) continue;
-                        if (!done[di]) { finished = false; break; }
-                    }
-                }
-                if (finished) break;
-                long now = Environment.TickCount;
-                long span = now - lastTick;
-                if (span >= 1000)
-                {
-                    Speed = Math.Max(0, (Done - lastDone) * 1000.0 / span);
-                    lastTick = now; lastDone = Done;
-                }
-                Report();
-                System.Threading.Thread.Sleep(500);
-            }
-            foreach (BtPeer p in usable) if (!Stopped) p.Dispose();
-        }
-
-        // 带自动重连的流水线下载：
-        // · 每个 peer 用 FetchPiecePipelined 一次在途 8 个块，单连接吃满对端上传；
-        // · 连接被对端关闭/超时后自动丢弃旧连接，重新连接地址池里的 peer 接着下已完成片之后的 piece；
-        // · 已下完的 piece 索引实时写入 DonePiecesSerialized（任务持久化），异常重启后可续传。
-        void DownloadPiecesV2(List<BtPeer> handshaked, List<string[]> addrs, bool[] done)
-        {
-            List<BtPeer> usable = new List<BtPeer>();
-            object connLock = new object();
-            HashSet<string> dead = new HashSet<string>();
-            object queueLock = new object();
-            object doneLock = new object();
-            int next = 0;
-            int emptyRounds = 0;
-
-            // 地址池：元数据阶段已握手 peer 排最前（重连优先），其余 tracker/DHT 地址在后
-            List<string[]> pool = new List<string[]>();
-            foreach (BtPeer hp in handshaked)
-                if (!AddrExists(pool, hp.Ip, hp.Port.ToString())) pool.Add(new string[] { hp.Ip, hp.Port.ToString() });
-            foreach (string[] pa in addrs)
-                if (!AddrExists(pool, pa[0], pa[1])) pool.Add(pa);
-
-            // 并行向已握手连接发 interested，最多等 12 秒，避免个别不回应 peer 卡住整轮
-            List<Thread> uThreads = new List<Thread>();
-            foreach (BtPeer myHp in handshaked)
-            {
-                BtPeer hp = myHp;
-                Thread uth = new Thread(delegate()
-                {
-                    bool ok = false;
-                    try { ok = hp.Unchoke(10000); } catch { }
-                    if (ok)
-                    {
-                        lock (connLock) { if (usable.Count < 8) usable.Add(hp); else { try { hp.Dispose(); } catch { } } }
-                    }
-                    else { try { hp.Dispose(); } catch { } }
-                });
-                uth.IsBackground = true;
-                uThreads.Add(uth);
-                uth.Start();
-            }
-            foreach (Thread ut in uThreads) { try { ut.Join(12000); } catch { } }
-            DiagUsable = usable.Count;
-
-            Func<bool> allDone = delegate()
-            {
-                lock (doneLock)
-                {
-                    for (int di = 0; di < done.Length; di++)
-                    {
-                        if (pieceWanted != null && !pieceWanted[di]) continue;
-                        if (!done[di]) return false;
-                    }
-                    return true;
-                }
-            };
-
-            DateTime endAt = DateTime.Now.AddHours(12);
-            while (!Stopped && DateTime.Now < endAt)
-            {
-                if (allDone()) break;
-
-                if (usable.Count == 0)
-                {
-                    // 分小批连接未拉黑地址；这里按池顺序，能快速重连上刚才还活着的 peer
-                    List<string[]> cand = new List<string[]>();
-                    foreach (string[] pa in pool)
-                    {
-                        string key = pa[0] + ":" + pa[1];
-                        if (!dead.Contains(key)) cand.Add(pa);
-                    }
-                    for (int baseI = 0; baseI < cand.Count && usable.Count == 0 && !Stopped; baseI += 40)
-                    {
-                        int cnt = Math.Min(40, cand.Count - baseI);
-                        Thread[] cths = new Thread[cnt];
-                        for (int ci = 0; ci < cnt; ci++)
-                        {
-                            string[] addr = cand[baseI + ci];
-                            cths[ci] = new Thread(delegate()
-                            {
-                                BtPeer np = null;
-                                try
-                                {
-                                    np = new BtPeer(addr[0], int.Parse(addr[1]), infoHash, string.IsNullOrEmpty(PeerId) ? "-GG0010-" + Guid.NewGuid().ToString("N").Substring(0, 12) : PeerId);
-                                    if (np.Connect(emptyRounds == 0 ? 3500 : 2500) && np.Unchoke(emptyRounds == 0 ? 8000 : 6000))
-                                    {
-                                        lock (connLock) { if (usable.Count < 8) usable.Add(np); else np.Dispose(); }
-                                        return;
-                                    }
-                                }
-                                catch { }
-                                if (np != null) { try { np.Dispose(); } catch { } }
-                                lock (connLock) dead.Add(addr[0] + ":" + addr[1]);
-                            });
-                            cths[ci].IsBackground = true;
-                            cths[ci].Start();
-                        }
-                        foreach (Thread ct in cths) { try { ct.Join(emptyRounds == 0 ? 12000 : 9000); } catch { } }
-                    }
-                    DiagUsable = usable.Count;
-                    if (usable.Count == 0)
-                    {
-                        emptyRounds++;
-                        if (cand.Count == 0) dead.Clear();   // 一轮全失败：下轮重试
-                        if (emptyRounds >= 5)
-                        {
-                            Status = "无可用 Peer（全部未响应 unchoke）";
-                            Report();
-                            return;
-                        }
-                        Status = "正在重连 Peer（" + emptyRounds + "）...";
-                        Report();
-                        Thread.Sleep(2500);
-                        continue;
-                    }
-                }
-                emptyRounds = 0;
-
-                // 启动本轮 worker；每个 worker 独占一个 peer，失败 3 次自动退出
-                List<BtPeer> current = new List<BtPeer>(usable);
-                usable.Clear();
-                int activeWorkers = current.Count;
-                foreach (BtPeer myPeer in current)
-                {
-                    BtPeer p = myPeer;
-                    Thread th = new Thread(delegate()
-                    {
-                        int failStreak = 0;
-                        try
-                        {
-                            while (!Stopped)
-                            {
-                                int idx = -1;
-                                lock (queueLock)
-                                {
-                                    while (next < Meta.PieceCount && (done[next] || (pieceWanted != null && !pieceWanted[next]))) next++;
-                                    if (next < Meta.PieceCount) idx = next++;
-                                }
-                                if (idx < 0) break;
-                                if (done[idx]) continue;
-
-                                long psz = Meta.PieceSize(idx);
-                                byte[] piece = p.FetchPiecePipelined(idx, (int)psz, 128);
-                                if (piece == null || piece.Length < psz)
-                                {
-                                    System.Threading.Interlocked.Increment(ref DiagReqFail);
-                                    lock (queueLock) { next = Math.Min(next, idx); }
-                                    failStreak++;
-                                    if (failStreak >= 3) break;
-                                    Thread.Sleep(400);
-                                    continue;
-                                }
-                                System.Threading.Interlocked.Increment(ref DiagReqOk);
-                                if (!Verify(piece, idx))
-                                {
-                                    System.Threading.Interlocked.Increment(ref DiagVerifyFail);
-                                    lock (queueLock) { next = Math.Min(next, idx); }
-                                    failStreak++;
-                                    if (failStreak >= 3) break;
-                                    Thread.Sleep(400);
-                                    continue;
-                                }
-                                failStreak = 0;
-                                WritePiece(idx, piece);
-                                lock (doneLock)
-                                {
-                                    if (!done[idx]) { done[idx] = true; Done += psz; SerializeDone(done); }
-                                }
-                                Report();
-                            }
-                        }
-                        catch { }
-                        finally
-                        {
-                            lock (connLock)
-                            {
-                                try { p.Dispose(); } catch { }
-                                activeWorkers--;
-                            }
-                        }
-                    });
-                    th.IsBackground = true;
-                    th.Start();
-                }
-
-                long lastTick = Environment.TickCount;
-                long lastDone = Done;
-                while (!Stopped && DateTime.Now < endAt)
-                {
-                    if (allDone()) break;
-                    int alive;
-                    lock (connLock) alive = activeWorkers;
-                    if (alive <= 0) break;
-                    long now = Environment.TickCount;
-                    long span = now - lastTick;
-                    if (span >= 1000)
-                    {
-                        Speed = Math.Max(0, (Done - lastDone) * 1000.0 / span);
-                        lastTick = now; lastDone = Done;
-                    }
-                    Status = "下载中";
-                    Report();
-                    Thread.Sleep(500);
-                }
-                if (allDone()) break;
-                if (Stopped) break;
-                Thread.Sleep(300);
-            }
-            Speed = 0;
-            if (!Stopped && !allDone())
-            {
-                Status = "未完成";
-                Report();
-            }
         }
 
         bool Verify(byte[] piece, int index)

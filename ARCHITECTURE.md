@@ -14,7 +14,7 @@ Windows 桌面效率套件，四大模块 + 便签：
 | --- | --- | --- |
 | 格格桌面 | 桌面毛玻璃方格、拖放归类、皮肤、搜索、撤销、布局、空间体检 | `DesktopGrids.cs` |
 | 格格传书 | 局域网即时通讯（好友/群聊/文件/远程协助/形象） | `ChuanShu.cs` |
-| 格格极磁 | 下载器（HTTP/FTP 分片、BT/磁力、HLS、浏览器接管） | `DownloadManager.cs` + `BtEngine.cs` |
+| 格格极磁 | 下载器（HTTP/FTP 分片、BT/磁力、eD2K 电驴、HLS、浏览器接管） | `DownloadManager.cs` + `BtEngine.cs` + `Ed2kEngine.cs` |
 | 格格宝盒 | 工具/开发者站点快捷入口 + 离线本地工具箱 | `DesktopGrids.cs`（BoxData/BoxForm/BoxTools） |
 | 桌面便签 | 便签、便签中心、壁纸挂件入口 | `Notes.cs` |
 
@@ -150,6 +150,7 @@ ChuanShu.cs         格格传书（网络、聊天窗、形象、头像、远程
 Rewards.cs          梅花积分账本 / 奖励中心 / 加速账本 / .ggwr 加密奖励包 / 离线用户手册
 DownloadManager.cs  格格极磁（任务、面板、浏览器桥、HLS）
 BtEngine.cs         BT：BEncode / Tracker / DHT / Peer / 分片校验
+Ed2kEngine.cs        eD2K：链接解析 / 服务器查源 / 客户端握手 / MD4 分片校验 / 断点续传
 GgDb.cs             嵌入式文件数据库（gege.db）
 Notes.cs            便签
 Setup.cs / Uninstall.cs  安装 / 卸载

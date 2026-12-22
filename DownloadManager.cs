@@ -78,9 +78,9 @@ namespace DesktopGrids
         public long Size = 0;
         public long Done = 0;
         public int Connections = 8;
-        public string Parts = "";            // 各分片已完成字节数（逗号分隔），用于断点续传
+        public string Parts = "";            // HTTP：各分片已完成字节数；eD2K：分片号:MD4,...（逗号分隔），用于断点续传
         public bool AutoPaused = false;      // 由计划任务自动暂停
-        public string Kind = "http";         // http / bt（磁力、种子）/ hls
+        public string Kind = "http";         // http / bt（磁力、种子）/ hls / ed2k
         public string BtPieces = "";         // BT 已完成 piece 索引（逗号分隔）
         public string Referer = "";          // 浏览器接管时透传的 Referer
         public string UserAgent = "";        // 浏览器接管时透传的 User-Agent
@@ -387,7 +387,7 @@ namespace DesktopGrids
             else if (k == "done") { long x; if (long.TryParse(v, out x)) t.Done = x; }
             else if (k == "connections") t.Connections = ClampInt(v, 1, 16, 8);
             else if (k == "parts") t.Parts = v;
-            else if (k == "kind") t.Kind = (v == "bt" || v == "hls") ? v : "http";
+            else if (k == "kind") t.Kind = (v == "bt" || v == "hls" || v == "ed2k") ? v : "http";
             else if (k == "referer") t.Referer = v;
             else if (k == "ua") t.UserAgent = v;
             else if (k == "selFiles") t.SelectedFiles = v;
@@ -486,6 +486,17 @@ namespace DesktopGrids
                     if (string.IsNullOrEmpty(name)) name = mag.Name;
                     if (mag.Size > 0) t.Size = mag.Size;
                     t.Category = DmCat.Of(name);
+                }
+            }
+            if (t.Kind == "http" && url != null && Ed2kLink.IsEd2k(url))
+            {
+                Ed2kLink el = Ed2kLink.Parse(url);
+                if (el != null)
+                {
+                    t.Kind = "ed2k";
+                    if (string.IsNullOrEmpty(name)) name = el.Name;
+                    t.Size = el.Size;
+                    t.Url = el.Raw;
                 }
             }
             if (string.IsNullOrEmpty(name)) name = GuessName(url);
@@ -684,6 +695,7 @@ namespace DesktopGrids
         static Dictionary<string, DmWorker> active = new Dictionary<string, DmWorker>();
         static Dictionary<string, BtClient> btActive = new Dictionary<string, BtClient>();
         static Dictionary<string, HlsDownloader> hlsActive = new Dictionary<string, HlsDownloader>();
+        static Dictionary<string, Ed2kClient> ed2kActive = new Dictionary<string, Ed2kClient>();
         public static object SyncRoot { get { return sync; } }
         public static void RaiseChanged() { Notify(); }
         static System.Windows.Forms.Timer timer;
@@ -739,7 +751,7 @@ namespace DesktopGrids
             {
                 // 上次异常退出残留的断点任务自动回到队列
                 foreach (DmTask t in DmData.Tasks)
-                    if (t.Status == "paused" && t.AutoPaused && (t.Parts != "" || t.Kind == "bt" || t.Kind == "hls")) { t.Status = "queued"; t.AutoPaused = false; }
+                    if (t.Status == "paused" && t.AutoPaused && (t.Parts != "" || t.Kind == "bt" || t.Kind == "hls" || t.Kind == "ed2k")) { t.Status = "queued"; t.AutoPaused = false; }
                 timer.Start();
             }
         }
@@ -754,9 +766,19 @@ namespace DesktopGrids
                 foreach (DmTask t in DmData.Tasks) if (t.Running) t.EndTiming();
                 List<DmWorker> all;
                 List<BtClient> bts;
-                lock (sync) { all = new List<DmWorker>(active.Values); bts = new List<BtClient>(btActive.Values); }
+                List<HlsDownloader> hlss;
+                List<Ed2kClient> ed2ks;
+                lock (sync)
+                {
+                    all = new List<DmWorker>(active.Values);
+                    bts = new List<BtClient>(btActive.Values);
+                    hlss = new List<HlsDownloader>(hlsActive.Values);
+                    ed2ks = new List<Ed2kClient>(ed2kActive.Values);
+                }
                 foreach (DmWorker w in all) w.Stop(false);
-                foreach (BtClient bt in bts) bt.Paused = true;
+                foreach (BtClient bt in bts) { bt.Paused = true; bt.CloseConnections(); }
+                foreach (HlsDownloader hx in hlss) hx.Paused = true;
+                foreach (Ed2kClient ec in ed2ks) { ec.Paused = true; ec.CloseConnections(); }
                 UpdateKeepAwake(false);
                 ReleaseUpnp();
             }
@@ -898,6 +920,7 @@ namespace DesktopGrids
             lock (sync)
             {
                 if (t.Kind == "bt") { StartBt(t); return; }
+                if (t.Kind == "ed2k") { StartEd2k(t); return; }
                 if (t.Kind == "hls") { StartHls(t); return; }
                 if (active.ContainsKey(t.Id)) return;
                 DmWorker w = new DmWorker(t);
@@ -915,43 +938,79 @@ namespace DesktopGrids
         }
 
         // 启动一个 BT/磁力任务（BtClient 自管线程，回调写回 DmTask）
+        // 每次启动都是一个新的「代次」：旧线程收尾时若发现自己已不是当前实例（btActive 里换成了新实例），
+        // 只做收尾清理，不再改任务状态和进度 —— 修复「刚暂停就继续 / 退出 VPN 后重启」被旧线程冲成 paused/error 或把 Done 清 0。
         static void StartBt(DmTask t)
         {
-            if (btActive.ContainsKey(t.Id)) return;
+            BtClient old;
+            lock (sync) btActive.TryGetValue(t.Id, out old);
+            if (old != null)
+            {
+                old.Paused = true;
+                old.CloseConnections();     // 正在阻塞读的线程立刻返回
+                for (int i = 0; i < 40 && !old.Finished; i++) Thread.Sleep(50);   // 最多等 2 秒，确保端口/句柄释放
+            }
             string dir = DmData.SaveDir;
             BtClient bt = BtClientFromTask(t, dir);
             EnsureUpnp();
             bt.ListenPort = DmData.UpnpOn || DmData.BtPort > 0 ? DmData.BtPort : 0;
-            btActive[t.Id] = bt;
+            lock (sync) btActive[t.Id] = bt;
             t.Status = "running";
             t.Message = "";
             t.AutoPaused = false;
             bt.OnProgress = delegate(long done, long size, double speed, string status)
             {
-                // 回调可能来自任意线程；只更新内存字段，UI 通过 Changed 事件刷新
-                long prevDone = t.Done;
-                t.Done = done > 0 ? done : t.Done;
-                if (size > 0) t.Size = size;
-                t.Speed = speed;
-                t.Message = status;
-                t.BtPieces = bt.DonePiecesSerialized;
-                if (done != prevDone) Notify();
+                bool changed = false;
+                lock (sync)
+                {
+                    BtClient cur;
+                    if (!btActive.TryGetValue(t.Id, out cur) || !ReferenceEquals(cur, bt)) return;   // 旧代次回调：丢弃
+                    if (done > 0) { if (done != t.Done) changed = true; t.Done = done; }
+                    if (size > 0) t.Size = size;
+                    t.Speed = speed;
+                    t.Message = status;
+                    if (!string.IsNullOrEmpty(bt.DonePiecesSerialized)) t.BtPieces = bt.DonePiecesSerialized;
+                }
+                if (changed) Notify();
             };
             bt.ShouldStop = delegate { return bt.Paused || t.Status == "paused" || t.Status == "error"; };
             Thread th = new Thread(delegate()
             {
                 bool ok = bt.Run();
                 t.EndTiming();
-                lock (sync) btActive.Remove(t.Id);
-                if (t.Status != "paused" && t.Status != "error")
+                bool current;
+                lock (sync)
                 {
-                    t.Done = bt.Done;
-                    t.Size = bt.Size > 0 ? bt.Size : t.Size;
-                    t.BtPieces = bt.DonePiecesSerialized;
-                    t.Status = ok ? "done" : (bt.Done > 0 ? "paused" : "error");
-                    if (ok) { t.Finished = DateTime.Now.ToString("yyyy-MM-dd HH:mm"); t.Message = ""; }
-                    else if (bt.Done > 0) t.Message = "已下载部分分片，可继续";
-                    else t.Message = bt.Status;
+                    BtClient cur;
+                    current = btActive.TryGetValue(t.Id, out cur) && ReferenceEquals(cur, bt);
+                    if (current) btActive.Remove(t.Id);
+                }
+                if (current)
+                {
+                    if (!string.IsNullOrEmpty(bt.DonePiecesSerialized)) t.BtPieces = bt.DonePiecesSerialized;
+                    if (bt.Done > t.Done) t.Done = bt.Done;
+                    if (bt.Size > 0) t.Size = bt.Size;
+                    // 只有任务仍处于 running 才改状态：用户已暂停（paused）或已重新排队（queued）时不动状态
+                    if (t.Status == "running")
+                    {
+                        if (ok)
+                        {
+                            if (t.Size > 0) t.Done = t.Size;
+                            t.Status = "done";
+                            t.Finished = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+                            t.Message = "";
+                        }
+                        else if (t.Done > 0)
+                        {
+                            t.Status = "paused";
+                            t.Message = "已下载部分分片，可继续";
+                        }
+                        else
+                        {
+                            t.Status = "error";
+                            t.Message = bt.Status;
+                        }
+                    }
                     DmData.Save();
                 }
                 Notify();
@@ -959,6 +1018,102 @@ namespace DesktopGrids
             th.IsBackground = true;
             th.Name = "GeGeWu-BT-" + t.Id;
             th.Start();
+        }
+
+        // 启动一个 ed2k 任务（Ed2kClient 自管线程；同样按「代次」隔离旧线程回调）
+        static void StartEd2k(DmTask t)
+        {
+            Ed2kClient old;
+            lock (sync) ed2kActive.TryGetValue(t.Id, out old);
+            if (old != null)
+            {
+                old.Paused = true;
+                old.CloseConnections();
+                for (int i = 0; i < 40 && !old.Finished; i++) Thread.Sleep(50);
+            }
+            Ed2kClient ec = Ed2kClientFromTask(t, DmData.SaveDir);
+            if (ec == null)
+            {
+                t.Status = "error";
+                t.Message = "ed2k 链接无效";
+                try { DmData.Save(); } catch { }
+                return;
+            }
+            lock (sync) ed2kActive[t.Id] = ec;
+            t.Status = "running";
+            t.Message = "";
+            t.AutoPaused = false;
+            ec.OnProgress = delegate(long done, long size, double speed, string status)
+            {
+                bool changed = false;
+                lock (sync)
+                {
+                    Ed2kClient cur;
+                    if (!ed2kActive.TryGetValue(t.Id, out cur) || !ReferenceEquals(cur, ec)) return;
+                    if (done != t.Done) changed = true;
+                    t.Done = done;
+                    if (size > 0) t.Size = size;
+                    t.Speed = speed;
+                    t.Message = status;
+                    t.Parts = ec.DonePartsSerialized ?? "";
+                }
+                if (changed) Notify();
+            };
+            ec.ShouldStop = delegate { return ec.Paused || t.Status == "paused" || t.Status == "error"; };
+            Thread th = new Thread(delegate()
+            {
+                bool ok = ec.Run();
+                t.EndTiming();
+                bool current;
+                lock (sync)
+                {
+                    Ed2kClient cur;
+                    current = ed2kActive.TryGetValue(t.Id, out cur) && ReferenceEquals(cur, ec);
+                    if (current) ed2kActive.Remove(t.Id);
+                }
+                if (current)
+                {
+                    if (ec.DonePartsSerialized != null) t.Parts = ec.DonePartsSerialized;
+                    if (ec.Size > 0) t.Size = ec.Size;
+                    if (ec.Done > 0 && ec.Done <= ec.Size) t.Done = ec.Done;
+                    if (t.Status == "running")
+                    {
+                        if (ok)
+                        {
+                            t.Done = t.Size;
+                            t.Status = "done";
+                            t.Finished = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+                            t.Message = "";
+                        }
+                        else if (t.Done > 0)
+                        {
+                            t.Status = "paused";
+                            t.Message = "已下载部分分片，可继续";
+                        }
+                        else
+                        {
+                            t.Status = "error";
+                            t.Message = ec.Status;
+                        }
+                    }
+                    DmData.Save();
+                }
+                Notify();
+            });
+            th.IsBackground = true;
+            th.Name = "GeGeWu-ED2K-" + t.Id;
+            th.Start();
+        }
+
+        static Ed2kClient Ed2kClientFromTask(DmTask t, string dir)
+        {
+            Ed2kLink link = Ed2kLink.Parse(t.Url);
+            if (link == null) return null;
+            string name = string.IsNullOrEmpty(t.FileName) ? link.Name : t.FileName;
+            string full = Path.Combine(Path.Combine(dir, DmCat.Name(t.Category)), name);
+            Ed2kClient c = new Ed2kClient(link, full);
+            c.DonePartsSerialized = t.Parts;
+            return c;
         }
 
         // 启动一个 m3u8 / HLS 任务（分片下载 + AES-128 解密 + 顺序拼接为 .ts）
@@ -1025,6 +1180,7 @@ namespace DesktopGrids
                     c = new BtClient(new byte[20], t.FileName, t.Size, dir);
             }
             c.DonePiecesSerialized = t.BtPieces;
+            try { c.MetaCacheDir = Path.Combine(AppData.DataRoot, "btcache"); } catch { }
             if (!string.IsNullOrEmpty(t.SelectedFiles))
             {
                 HashSet<string> hs = new HashSet<string>();
@@ -1041,11 +1197,26 @@ namespace DesktopGrids
             DmWorker w;
             BtClient bt;
             HlsDownloader hls;
-            lock (sync) { active.TryGetValue(t.Id, out w); btActive.TryGetValue(t.Id, out bt); hlsActive.TryGetValue(t.Id, out hls); }
+            Ed2kClient ec;
+            lock (sync)
+            {
+                active.TryGetValue(t.Id, out w);
+                btActive.TryGetValue(t.Id, out bt);
+                hlsActive.TryGetValue(t.Id, out hls);
+                ed2kActive.TryGetValue(t.Id, out ec);
+            }
             if (bt != null)
             {
                 t.Status = "paused";
                 bt.Paused = true;
+                bt.CloseConnections();     // 立刻断开所有连接：阻塞在 ReadFrame / Connect 的线程马上退出，断点（已完成 piece）已随回调落库
+                DmData.Save();
+            }
+            else if (ec != null)
+            {
+                t.Status = "paused";
+                ec.Paused = true;
+                ec.CloseConnections();
                 DmData.Save();
             }
             else if (hls != null)
@@ -1107,12 +1278,14 @@ namespace DesktopGrids
             DmWorker w;
             BtClient bt;
             HlsDownloader hls;
-            lock (sync) { active.TryGetValue(t.Id, out w); btActive.TryGetValue(t.Id, out bt); hlsActive.TryGetValue(t.Id, out hls); }
-            if (bt != null) bt.Paused = true;
+            Ed2kClient ec;
+            lock (sync) { active.TryGetValue(t.Id, out w); btActive.TryGetValue(t.Id, out bt); hlsActive.TryGetValue(t.Id, out hls); ed2kActive.TryGetValue(t.Id, out ec); }
+            if (bt != null) { bt.Paused = true; bt.CloseConnections(); }
+            if (ec != null) { ec.Paused = true; ec.CloseConnections(); }
             if (hls != null) hls.Paused = true;
             if (w != null) w.Stop(false);
             t.EndTiming();
-            bool activeNow = w != null || bt != null || hls != null;
+            bool activeNow = w != null || bt != null || hls != null || ec != null;
             if (deleteFiles)
             {
                 if (activeNow)
@@ -1125,7 +1298,7 @@ namespace DesktopGrids
                             for (int i = 0; i < 600; i++)
                             {
                                 bool still;
-                                lock (sync) still = active.ContainsKey(t.Id) || btActive.ContainsKey(t.Id) || hlsActive.ContainsKey(t.Id);
+                                lock (sync) still = active.ContainsKey(t.Id) || btActive.ContainsKey(t.Id) || hlsActive.ContainsKey(t.Id) || ed2kActive.ContainsKey(t.Id);
                                 if (!still) break;
                                 Thread.Sleep(100);
                             }
@@ -1166,7 +1339,7 @@ namespace DesktopGrids
             if (sample)
             {
                 int activeNow = 0;
-                lock (sync) activeNow = active.Count + btActive.Count + hlsActive.Count;
+                lock (sync) activeNow = active.Count + btActive.Count + hlsActive.Count + ed2kActive.Count;
                 UpdateKeepAwake(DmData.AvoidSleep && activeNow > 0);
                 foreach (DmTask t in DmData.Tasks)
                 {
@@ -1198,7 +1371,7 @@ namespace DesktopGrids
             if (!DmData.QueueOn) return;
 
             int running = 0;
-            lock (sync) running = active.Count + btActive.Count + hlsActive.Count;
+            lock (sync) running = active.Count + btActive.Count + hlsActive.Count + ed2kActive.Count;
             if (running >= DmData.MaxTasks) return;
             for (int i = DmData.Tasks.Count - 1; i >= 0; i--)
             {
@@ -1805,6 +1978,8 @@ namespace DesktopGrids
 
         static string Host(string url)
         {
+            if (url != null && url.StartsWith("ed2k://", StringComparison.OrdinalIgnoreCase)) return "eD2K";
+            if (url != null && url.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase)) return "Magnet";
             try { return new Uri(url).Host; } catch { return I18n.T("dmLibLocal"); }
         }
 
@@ -2185,11 +2360,12 @@ namespace DesktopGrids
                     string url = u.Trim();
                     if (url == "") continue;
                     bool magnet = url.IndexOf("magnet:?", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool ed2k = url.StartsWith("ed2k://", StringComparison.OrdinalIgnoreCase);
                     bool torrentFile = url.EndsWith(".torrent", StringComparison.OrdinalIgnoreCase) && File.Exists(url);
-                    if (!(magnet || torrentFile || url.StartsWith("http://") || url.StartsWith("https://") || url.StartsWith("ftp://")))
+                    if (!(magnet || ed2k || torrentFile || url.StartsWith("http://") || url.StartsWith("https://") || url.StartsWith("ftp://")))
                     { MsgBox.Show(this, I18n.F("dmUrlSchemeBad", url), I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Warning); continue; }
                     string nm = f.FileName.Trim();
-                    if (f.Urls.Length > 1 || nm == "") nm = (magnet || torrentFile) ? "" : DmData.GuessName(url);
+                    if (f.Urls.Length > 1 || nm == "") nm = (magnet || ed2k || torrentFile) ? "" : DmData.GuessName(url);
                     DmData.Add(url, nm, "");
                 }
                 list.RefreshView();
@@ -2381,7 +2557,7 @@ namespace DesktopGrids
             urlBox.BackColor = Theme.FieldBg; urlBox.ForeColor = Theme.Text;
             urlBox.SetBounds(Dpi.S(18), Dpi.S(42), Dpi.S(424), Dpi.S(84)); Controls.Add(urlBox);
             ThinTextScroll.Attach(urlBox);
-            try { string c = Clipboard.GetText(); if (c.StartsWith("http://") || c.StartsWith("https://") || c.StartsWith("magnet:?") || c.EndsWith(".torrent")) urlBox.Text = c.Split('\n')[0].Trim(); } catch { }
+            try { string c = Clipboard.GetText(); if (c.StartsWith("http://") || c.StartsWith("https://") || c.StartsWith("magnet:?") || c.StartsWith("ed2k://") || c.EndsWith(".torrent")) urlBox.Text = c.Split('\n')[0].Trim(); } catch { }
 
             Label l2 = new Label(); l2.Text = I18n.T("dmAddSaveAs"); l2.ForeColor = Theme.Hint;
             l2.SetBounds(Dpi.S(18), Dpi.S(134), Dpi.S(420), Dpi.S(20)); Controls.Add(l2);
@@ -3270,6 +3446,7 @@ namespace DesktopGrids
             if (string.IsNullOrEmpty(url)) return false;
             url = url.Trim();
             return url.StartsWith("magnet:?", StringComparison.OrdinalIgnoreCase)
+                || url.StartsWith("ed2k://", StringComparison.OrdinalIgnoreCase)
                 || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                 || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                 || url.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase);
@@ -3356,7 +3533,7 @@ namespace DesktopGrids
             h.Append(".ok{color:#15803d}.err{color:#b91c1c}</style></head><body>");
             h.Append("<h1>").Append(I18n.T("dmQrTitle")).Append("</h1>");
             h.Append("<p>").Append(I18n.T("dmQrPageHint")).Append("</p>");
-            h.Append("<textarea id=\"u\" placeholder=\"magnet:?xt=urn:btih:...&#10;https://example.com/a.mp4\"></textarea>");
+            h.Append("<textarea id=\"u\" placeholder=\"magnet:?xt=urn:btih:...&#10;ed2k://|file|name.iso|123456|HASH|/&#10;https://example.com/a.mp4\"></textarea>");
             h.Append("<button id=\"b\" onclick=\"send()\">").Append(I18n.T("dmQrSubmit")).Append("</button>");
             h.Append("<div id=\"m\" class=\"msg\"></div>");
             h.Append("<script>var T='").Append(t.Replace("'", "")).Append("';");

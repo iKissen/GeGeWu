@@ -1,4 +1,4 @@
-﻿@echo off
+@echo off
 setlocal
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v3.5\csc.exe
 if not exist "%CSC%" set CSC=%WINDIR%\Microsoft.NET\Framework\v3.5\csc.exe
@@ -250,7 +250,7 @@ echo [1/4] GeGeWu.exe
 /resource:skins\zodiac_emoji\zd_45.png,zd_45.png ^
 /resource:skins\zodiac_emoji\zd_46.png,zd_46.png ^
 /resource:skins\zodiac_emoji\zd_47.png,zd_47.png ^
-ChuanShu.cs DesktopGrids.cs Rewards.cs DownloadManager.cs BtEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
+ChuanShu.cs DesktopGrids.cs Rewards.cs DownloadManager.cs BtEngine.cs Ed2kEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
 if errorlevel 1 goto err
 echo [2/4] GeGeWuGuard.exe
 "%CSC%" /nologo /target:winexe /codepage:65001 /out:GeGeWuGuard.exe /r:System.dll GeGeWuGuard.cs
