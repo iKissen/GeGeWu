@@ -5452,7 +5452,7 @@ namespace DesktopGrids
         {
             { "appName",        "格格坞", "GeGeWu" },
             { "newGrid",        "新建方格    Ctrl+Alt+N", "New grid    Ctrl+Alt+N" },
-            { "searchFile",     "格格搜索    Ctrl+Alt+F", "GeGe Search    Ctrl+Alt+F" },
+            { "searchFile",     "格格搜索    Ctrl+Alt+S", "GeGe Search    Ctrl+Alt+S" },
             { "guide",          "使用指引", "Usage Guide" },
             { "hideAll",        "隐藏所有方格", "Hide all grids" },
             { "showAll",        "显示所有方格", "Show all grids" },
@@ -11699,7 +11699,10 @@ namespace DesktopGrids
             m.Items.Add(miBox);
 
             // ---- 5-7. 搜索 / 偏好设置 / 退出 ----
-            m.Items.Add(new ToolStripMenuItem(I18n.T("searchFile"), TrayMenuIcon("search"), delegate { Search(); }));
+            string searchMenuLabel = I18n.T("searchFile");
+            string curSearchHotkey = (AppData.HotkeySearch ?? "").Trim();
+            if (curSearchHotkey.Length > 0) searchMenuLabel = searchMenuLabel.Replace("Ctrl+Alt+S", curSearchHotkey);
+            m.Items.Add(new ToolStripMenuItem(searchMenuLabel, TrayMenuIcon("search"), delegate { Search(); }));
             m.Items.Add(new ToolStripMenuItem(I18n.T("settings"), TrayMenuIcon("gear"), delegate { OpenSettings(); }));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(new ToolStripMenuItem(I18n.T("exit"), TrayMenuIcon("exit"), delegate { ExitApp(); }));
@@ -15009,7 +15012,7 @@ static class DesktopGuard
             TextBox hkNew = EnhText(c, AppData.HotkeyNew, 22, cy + 24, Dpi.S(180));
             TextBox hkSearch = EnhText(c, AppData.HotkeySearch, 220, cy + 24, Dpi.S(180));
             hkNew.Leave += delegate { AppData.HotkeyNew = hkNew.Text.Trim(); Save(); };
-            hkSearch.Leave += delegate { AppData.HotkeySearch = hkSearch.Text.Trim(); Save(); };
+            hkSearch.Leave += delegate { AppData.HotkeySearch = hkSearch.Text.Trim(); Save(); if (TrayApp.Current != null) TrayApp.Current.BuildTray(); };
             Label hkTip = new Label(); hkTip.Text = I18n.T("hotkeyTip") + "  " + I18n.T("hotkeyNew") + " / " + I18n.T("hotkeySearch");
             hkTip.ForeColor = Theme.Hint; hkTip.Location = new Point(Dpi.S(22), Dpi.S(cy + 54)); hkTip.Size = new Size(c.Width - Dpi.S(44), Dpi.S(24));
             c.Controls.Add(hkTip); cy += 80;
