@@ -2926,6 +2926,22 @@ namespace DesktopGrids
 
     class LevelRulesForm : Form
     {
+        Panel rulesScroll;
+        LevelRulesGrid rulesGrid;
+        ThinScrollBar rulesBar;
+
+        void ScrollRulesTo(int y)
+        {
+            if (rulesBar == null || rulesGrid == null) return;
+            rulesBar.Value = y;
+            rulesGrid.Top = -rulesBar.Value;
+        }
+
+        public void ScrollRulesToForProbe(int y) { ScrollRulesTo(y); }
+        public int RulesScrollMaxForProbe { get { return rulesBar == null ? 0 : rulesBar.MaxValue; } }
+        public int RulesScrollValueForProbe { get { return rulesBar == null ? 0 : rulesBar.Value; } }
+        public Rectangle RulesScrollThumbForProbe { get { return rulesBar == null ? Rectangle.Empty : rulesBar.ThumbRect; } }
+
         public LevelRulesForm()
         {
             bool en = AppData.Lang == "en";
@@ -2983,21 +2999,43 @@ namespace DesktopGrids
             Panel scroll = new Panel();
             scroll.SetBounds(Dpi.S(18), Dpi.S(120) + dy, Dpi.S(564), Dpi.S(378));
             scroll.BackColor = Theme.FieldBg;
-            scroll.AutoScroll = true;
             Controls.Add(scroll);
+            rulesScroll = scroll;
 
             LevelRulesGrid grid = new LevelRulesGrid();
             grid.SetBounds(0, 0, Dpi.S(538), LevelRulesGrid.ContentHeight());
             scroll.Controls.Add(grid);
+            rulesGrid = grid;
+
+            ThinScrollBar bar = new ThinScrollBar();
+            bar.SetBounds(scroll.Width - Dpi.S(16), Dpi.S(4), Dpi.S(16), scroll.Height - Dpi.S(8));
+            bar.SmallChange = LevelRulesGrid.RowPixelHeight();
+            bar.LargeChange = scroll.Height;
+            bar.Maximum = Math.Max(1, LevelRulesGrid.ContentHeight() - 1);
+            bar.ValueChanged += delegate { grid.Top = -bar.Value; };
+            scroll.Controls.Add(bar);
+            bar.BringToFront();
+            rulesBar = bar;
+
+            MouseEventHandler rulesWheel = delegate(object s0, MouseEventArgs e0)
+            {
+                int step = Math.Max(Dpi.S(24), LevelRulesGrid.RowPixelHeight() * 3);
+                ScrollRulesTo(bar.Value + (e0.Delta > 0 ? -step : step));
+            };
+            scroll.MouseWheel += rulesWheel;
+            grid.MouseWheel += rulesWheel;
+            scroll.Resize += delegate
+            {
+                bar.SetBounds(scroll.Width - Dpi.S(16), Dpi.S(4), Dpi.S(16), scroll.Height - Dpi.S(8));
+                bar.LargeChange = Math.Max(1, scroll.Height);
+                bar.Maximum = Math.Max(1, LevelRulesGrid.ContentHeight() - 1);
+                grid.Top = -bar.Value;
+            };
 
             // 直接滚到当前等级附近，省得用户自己找（表格由高到低排序，行号需倒置）
             int curRow = Level.Count - 1 - Level.Index();
             int showTop = Math.Max(0, (curRow - 2) * LevelRulesGrid.RowPixelHeight());
-            Load += delegate
-            {
-                scroll.PerformLayout();
-                scroll.AutoScrollPosition = new Point(0, showTop);
-            };
+            Load += delegate { ScrollRulesTo(Math.Min(showTop, bar.MaxValue)); };
 
             Label now = new Label();
             now.ForeColor = Theme.Text;
@@ -7095,8 +7133,8 @@ namespace DesktopGrids
                 TextBox tb = new TextBox();
                 tb.Multiline = true;
                 tb.ReadOnly = true;
-                tb.ScrollBars = ScrollBars.Both;
-                tb.WordWrap = false;
+                tb.ScrollBars = ScrollBars.None;
+                tb.WordWrap = true;
                 tb.BorderStyle = BorderStyle.None;
                 tb.BackColor = Theme.FieldBg;
                 tb.ForeColor = Theme.Text;
@@ -7117,6 +7155,7 @@ namespace DesktopGrids
                 }
                 catch (Exception ex) { tb.Text = ex.Message; }
                 content.Controls.Add(tb);
+                ThinTextScroll.Attach(tb);
                 return;
             }
 
@@ -9926,8 +9965,55 @@ namespace DesktopGrids
 
     class BoxForm : Form
     {
-        ListBox cats;
+        class BoxCatRow : Control
+        {
+            public int Index;
+            public bool Selected;
+            public string Caption = "";
+            bool hover;
+            public BoxCatRow()
+            {
+                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                    | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+                SetStyle(ControlStyles.Selectable, false);
+                BackColor = Theme.FieldBg;
+                Cursor = Cursors.Hand;
+                TabStop = false;
+            }
+            protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (SolidBrush bb = new SolidBrush(Theme.FieldBg)) g.FillRectangle(bb, ClientRectangle);
+                if (Selected)
+                {
+                    Rectangle pill = new Rectangle(Dpi.S(6), Dpi.S(3), Width - Dpi.S(12), Height - Dpi.S(6));
+                    using (GraphicsPath pp = BoxCard.Round(pill, Dpi.S(7)))
+                    using (SolidBrush pb = new SolidBrush(Theme.AccentLight)) g.FillPath(pb, pp);
+                    using (SolidBrush bar = new SolidBrush(Theme.Accent))
+                        g.FillRectangle(bar, new Rectangle(Dpi.S(6), Dpi.S(9), Dpi.S(3), Height - Dpi.S(18)));
+                }
+                else if (hover)
+                {
+                    Rectangle pill = new Rectangle(Dpi.S(6), Dpi.S(3), Width - Dpi.S(12), Height - Dpi.S(6));
+                    using (GraphicsPath pp = BoxCard.Round(pill, Dpi.S(7)))
+                    using (SolidBrush pb = new SolidBrush(Theme.Light ? Color.FromArgb(246, 241, 232) : Color.FromArgb(45, 46, 54))) g.FillPath(pb, pp);
+                }
+                using (Font cf = new Font("Microsoft YaHei", 10f, Selected ? FontStyle.Bold : FontStyle.Regular))
+                    TextRenderer.DrawText(g, Caption, cf, new Rectangle(Dpi.S(18), 0, Width - Dpi.S(20), Height),
+                        Selected ? Theme.Accent : Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        Panel catPanel, catContent;
+        ThinScrollBar catBar;
+        readonly List<BoxCatRow> catRows = new List<BoxCatRow>();
+        int catIndex;
         FlowLayoutPanel cards;
+        Panel cardsView;
+        ThinScrollBar cardsBar;
         TextBox search;
         List<string[]> shown = new List<string[]>();
         string[] selected;
@@ -9975,7 +10061,7 @@ namespace DesktopGrids
             Font = new Font("Microsoft YaHei", 9.5f);
             BackColor = Theme.WindowBg; ForeColor = Theme.Text;
             Ui.ApplyDialogStyle(this);
-            Shown += delegate { ActiveControl = cats; };   // 保留搜索框占位提示，不自动聚焦
+            Shown += delegate { ActiveControl = null; };   // 保留搜索框占位提示，不自动聚焦
 
             Panel top = new Panel();
             top.Dock = DockStyle.Top; top.Height = Dpi.S(54); top.BackColor = Theme.BarBg;
@@ -10035,42 +10121,40 @@ namespace DesktopGrids
             top.HandleCreated += boxSearchLayout;
             Controls.Add(top);
 
-            cats = new ListBox();
-            cats.Dock = DockStyle.Left;
-            cats.Width = Dpi.S(150);
-            cats.BorderStyle = BorderStyle.None;
-            cats.BackColor = Theme.FieldBg; cats.ForeColor = Theme.Text;
-            cats.Font = new Font("Microsoft YaHei", 10f);
-            cats.ItemHeight = Dpi.S(34);
-            cats.DrawMode = DrawMode.OwnerDrawFixed;
-            cats.DrawItem += delegate(object s0, DrawItemEventArgs e)
-            {
-                if (e.Index < 0) return;
-                Graphics cg = e.Graphics;
-                cg.SmoothingMode = SmoothingMode.AntiAlias;
-                Rectangle cr = e.Bounds;
-                using (SolidBrush bb = new SolidBrush(Theme.FieldBg)) cg.FillRectangle(bb, cr);
-                bool on = (e.State & DrawItemState.Selected) != 0;
-                if (on)
-                {
-                    Rectangle pill = new Rectangle(cr.X + Dpi.S(6), cr.Y + Dpi.S(3), cr.Width - Dpi.S(12), cr.Height - Dpi.S(6));
-                    using (GraphicsPath pp = BoxCard.Round(pill, Dpi.S(7)))
-                    using (SolidBrush pb = new SolidBrush(Theme.AccentLight)) cg.FillPath(pb, pp);
-                    using (SolidBrush bar = new SolidBrush(Theme.Accent))
-                        cg.FillRectangle(bar, new Rectangle(cr.X + Dpi.S(6), cr.Y + Dpi.S(9), Dpi.S(3), cr.Height - Dpi.S(18)));
-                }
-                string ct = cats.Items[e.Index].ToString();
-                using (Font cf = new Font("Microsoft YaHei", 10f, on ? FontStyle.Bold : FontStyle.Regular))
-                    TextRenderer.DrawText(cg, ct, cf, new Rectangle(cr.X + Dpi.S(18), cr.Y, cr.Width - Dpi.S(20), cr.Height),
-                        on ? Theme.Accent : Theme.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
-            };
+            // 左侧分类：自绘胶囊行 + 极简滑条，替代带系统灰轨的原生 ListBox
+            catPanel = new Panel();
+            catPanel.Dock = DockStyle.Left;
+            catPanel.Width = Dpi.S(150);
+            catPanel.BackColor = Theme.FieldBg;
+            catContent = new Panel();
+            catContent.BackColor = Theme.FieldBg;
+            catContent.Location = Point.Empty;
+            catPanel.Controls.Add(catContent);
+            catBar = new ThinScrollBar();
+            catBar.Visible = false;
+            catBar.SmallChange = Dpi.S(34);
+            catBar.ValueChanged += delegate { if (catContent != null) catContent.Top = -catBar.Value; };
+            catPanel.Controls.Add(catBar);
+            catPanel.Resize += delegate { LayoutCats(); };
+            catPanel.MouseWheel += delegate(object s0, MouseEventArgs e0) { CatWheel(e0.Delta); };
+            catContent.MouseWheel += delegate(object s0, MouseEventArgs e0) { CatWheel(e0.Delta); };
             object[] catItems = new object[CatKeys.Length + 1];
             catItems[0] = I18n.T("boxAll");
             for (int ci = 0; ci < CatKeys.Length; ci++) catItems[ci + 1] = CatLabel(CatKeys[ci]);
-            cats.Items.AddRange(catItems);
-            cats.SelectedIndex = 0;
-            cats.SelectedIndexChanged += delegate { RefreshList(); };
-            Controls.Add(cats);
+            for (int ci = 0; ci < catItems.Length; ci++)
+            {
+                BoxCatRow row = new BoxCatRow();
+                row.Index = ci;
+                row.Caption = catItems[ci].ToString();
+                row.MouseWheel += delegate(object s0, MouseEventArgs e0) { CatWheel(e0.Delta); };
+                int idx = ci;
+                row.Click += delegate { SelectCat(idx); };
+                catRows.Add(row);
+                catContent.Controls.Add(row);
+            }
+            catIndex = 0;
+            catRows[0].Selected = true;
+            Controls.Add(catPanel);
 
             Panel bottom = new Panel();
             bottom.Dock = DockStyle.Bottom; bottom.Height = Dpi.S(50); bottom.BackColor = Theme.BarBg;
@@ -10111,16 +10195,29 @@ namespace DesktopGrids
             Controls.Add(bottom);
 
             // 卡片网格：一行多枚「图标 + 名称 + 描述」，点击即打开；分组标题对应左侧分类
+            // 外层视口 + 极简胶囊滑条，去掉 FlowLayoutPanel 系统灰轨滚动条
+            cardsView = new Panel();
+            cardsView.Dock = DockStyle.Fill;
+            cardsView.BackColor = Theme.WindowBg;
             cards = new FlowLayoutPanel();
-            cards.Dock = DockStyle.Fill;
+            cards.AutoScroll = false;
             cards.FlowDirection = FlowDirection.LeftToRight;
             cards.WrapContents = true;
-            cards.AutoScroll = true;
             cards.BackColor = Theme.WindowBg;
             cards.Padding = new Padding(Dpi.S(16), Dpi.S(10), Dpi.S(16), Dpi.S(16));
+            cards.Location = Point.Empty;
             cards.Resize += delegate { ResizeHeaders(); };
-            Controls.Add(cards);
-            cards.BringToFront();
+            cardsView.Controls.Add(cards);
+            cardsBar = new ThinScrollBar();
+            cardsBar.SmallChange = Dpi.S(48);
+            cardsBar.Visible = false;
+            cardsBar.ValueChanged += delegate { cards.Top = -cardsBar.Value; };
+            cardsView.Controls.Add(cardsBar);
+            cardsView.Resize += delegate { LayoutCardsScroll(); };
+            cardsView.MouseWheel += delegate(object s0, MouseEventArgs e0) { CardsWheel(e0.Delta); };
+            cards.MouseWheel += delegate(object s0, MouseEventArgs e0) { CardsWheel(e0.Delta); };
+            Controls.Add(cardsView);
+            cardsView.BringToFront();
 
             KeyPreview = true;
             KeyDown += delegate(object s0, KeyEventArgs e)
@@ -10129,6 +10226,93 @@ namespace DesktopGrids
                 { OpenUrl(selected[2]); e.Handled = true; }
             };
             RefreshList();
+            Shown += delegate { LayoutCats(); LayoutCardsScroll(); };
+            MouseWheel += delegate(object s0, MouseEventArgs e0)
+            {
+                Point mp = Control.MousePosition;
+                if (catPanel != null && catPanel.RectangleToScreen(catPanel.ClientRectangle).Contains(mp)) CatWheel(e0.Delta);
+                else if (cardsView != null && cardsView.RectangleToScreen(cardsView.ClientRectangle).Contains(mp)) CardsWheel(e0.Delta);
+            };
+        }
+
+        void SelectCat(int idx)
+        {
+            SelectCat(idx, true);
+        }
+
+        void SelectCat(int idx, bool notify)
+        {
+            if (idx < 0 || idx >= catRows.Count) return;
+            if (catIndex == idx) return;
+            catIndex = idx;
+            foreach (BoxCatRow r in catRows)
+            {
+                bool on = r.Index == idx;
+                if (r.Selected != on) { r.Selected = on; r.Invalidate(); }
+            }
+            if (notify) RefreshList();
+        }
+
+        void CatWheel(int delta)
+        {
+            if (catBar == null || catBar.MaxValue <= 0) return;
+            int step = Dpi.S(34) * 2;
+            catBar.Value = catBar.Value + (delta > 0 ? -step : step);
+            catContent.Top = -catBar.Value;
+        }
+
+        void LayoutCats()
+        {
+            if (catPanel == null || catContent == null || catBar == null || catPanel.IsDisposed) return;
+            int vw = Math.Max(1, catPanel.ClientSize.Width);
+            int vh = Math.Max(1, catPanel.ClientSize.Height);
+            int cw = Math.Max(Dpi.S(60), vw - Dpi.S(16));
+            int rowH = Dpi.S(34), top = Dpi.S(8);
+            int need = Math.Max(vh, top + catRows.Count * rowH + Dpi.S(10));
+            for (int i = 0; i < catRows.Count; i++)
+                catRows[i].SetBounds(0, top + i * rowH, cw, rowH);
+            int keep = catBar.Value;
+            catContent.SetBounds(0, 0, cw, need);
+            catBar.SetBounds(vw - Dpi.S(16), Dpi.S(4), Dpi.S(16), Math.Max(1, vh - Dpi.S(8)));
+            catBar.LargeChange = vh;
+            catBar.Maximum = Math.Max(1, need - 1);
+            catBar.SetValueSilent(Math.Min(keep, catBar.MaxValue));
+            catBar.Visible = catBar.MaxValue > 0;
+            catContent.Top = -catBar.Value;
+            catBar.BringToFront();
+        }
+
+        void CardsWheel(int delta)
+        {
+            if (cardsBar == null || cardsBar.MaxValue <= 0) return;
+            int step = Dpi.S(60);
+            cardsBar.Value = cardsBar.Value + (delta > 0 ? -step : step);
+            cards.Top = -cardsBar.Value;
+        }
+
+        void LayoutCardsScroll()
+        {
+            if (cardsView == null || cards == null || cardsBar == null || cardsView.IsDisposed) return;
+            int vw = Math.Max(1, cardsView.ClientSize.Width);
+            int vh = Math.Max(1, cardsView.ClientSize.Height);
+            int keep = cardsBar.Value;
+            cards.SuspendLayout();
+            cards.Width = vw;
+            cards.Left = 0;
+            cards.Height = Math.Max(1, vh);
+            cards.PerformLayout();
+            int need = cards.GetPreferredSize(new Size(vw, 0)).Height;
+            if (need < vh) need = vh;
+            cards.SetBounds(0, 0, vw, need);
+            cards.ResumeLayout(true);
+            ResizeHeaders();
+            cardsBar.SetBounds(vw - Dpi.S(16), Dpi.S(4), Dpi.S(16), Math.Max(1, vh - Dpi.S(8)));
+            cardsBar.LargeChange = vh;
+            cardsBar.Maximum = Math.Max(1, need - 1);
+            cardsBar.SetValueSilent(Math.Min(keep, cardsBar.MaxValue));
+            cardsBar.Visible = cardsBar.MaxValue > 0;
+            cards.Top = -cardsBar.Value;
+            cardsBar.BringToFront();
         }
 
         void ResizeHeaders()
@@ -10155,6 +10339,7 @@ namespace DesktopGrids
                 using (SolidBrush b = new SolidBrush(Theme.Accent))
                     e.Graphics.FillRectangle(b, new Rectangle(Dpi.S(2), Dpi.S(7), Dpi.S(3), h.Height - Dpi.S(14)));
             };
+            h.MouseWheel += delegate(object s0, MouseEventArgs e0) { CardsWheel(e0.Delta); };
             cards.Controls.Add(h);
             cards.SetFlowBreak(h, true);
         }
@@ -10166,6 +10351,7 @@ namespace DesktopGrids
             c.Size = new Size(Dpi.S(178), Dpi.S(62));
             c.Margin = new Padding(0, 0, Dpi.S(9), Dpi.S(9));
             c.CardClick += delegate(object s0, EventArgs e) { SelectCard(c); OpenUrl(r[2]); };
+            c.MouseWheel += delegate(object s0, MouseEventArgs e0) { CardsWheel(e0.Delta); };
             cards.Controls.Add(c);
         }
 
@@ -10183,7 +10369,7 @@ namespace DesktopGrids
 
         void RefreshList()
         {
-            string cat = (cats.SelectedIndex > 0 && cats.SelectedIndex <= CatKeys.Length) ? CatKeys[cats.SelectedIndex - 1] : null;
+            string cat = (catIndex > 0 && catIndex <= CatKeys.Length) ? CatKeys[catIndex - 1] : null;
             string q = search.ForeColor == Theme.Hint ? "" : search.Text.Trim().ToLowerInvariant();
             shown.Clear();
             List<string[]> rows = new List<string[]>();
@@ -10207,7 +10393,7 @@ namespace DesktopGrids
                 foreach (string[] r in grp) AddCard(r);
             }
             cards.ResumeLayout(true);
-            ResizeHeaders();
+            LayoutCardsScroll();
         }
 
         void OpenUrl(string url)
@@ -10247,7 +10433,7 @@ namespace DesktopGrids
                 }
                 BoxData.All.Add(new string[] { "我的书签", name, url });
                 BoxData.SaveMine();
-                cats.SelectedIndex = cats.Items.Count - 1;
+                SelectCat(catRows.Count - 1, false);
                 RefreshList();
             }
         }
@@ -14397,7 +14583,7 @@ static class DesktopGuard
                 snapLab.Size = new Size(Dpi.S(120), Dpi.S(26));
                 snapLab.TextAlign = ContentAlignment.MiddleRight;
                 c3.Controls.Add(snapLab);
-                TrackBar snap = new TrackBar();
+                ThinTrackSlider snap = new ThinTrackSlider();
                 snap.AutoSize = false;
                 snap.Minimum = 10; snap.Maximum = 100; snap.TickFrequency = 10;
                 snap.SmallChange = 10; snap.LargeChange = 10; snap.Value = AppData.SnapMs;
@@ -15179,7 +15365,7 @@ static class DesktopGuard
             CsLabel(cMe, I18n.T("csSign"), 126);
             TextBox sign = new TextBox();
             sign.Multiline = true;
-            sign.ScrollBars = ScrollBars.Vertical;
+            sign.ScrollBars = ScrollBars.None;
             sign.MaxLength = 150;
             sign.Text = AppData.CsSign == null ? "" : AppData.CsSign;
             sign.BackColor = Theme.FieldBg; sign.ForeColor = Theme.Text;
@@ -15187,6 +15373,7 @@ static class DesktopGuard
             sign.Font = new Font("Microsoft YaHei", 9f);
             sign.SetBounds(Dpi.S(150), Dpi.S(112), Dpi.S(300), Dpi.S(64));
             cMe.Controls.Add(sign);
+            ThinTextScroll.Attach(sign);
             Label signHint = new Label();
             signHint.ForeColor = Theme.Hint; signHint.AutoSize = true;
             signHint.Font = new Font("Microsoft YaHei", 8f);
@@ -16241,14 +16428,14 @@ static class DesktopGuard
             PictureBox preview = new PictureBox();
             preview.Name = "sharePosterPreview";
             preview.SizeMode = PictureBoxSizeMode.Zoom;
-            preview.BackColor = Color.FromArgb(8, 17, 30);
+            preview.BackColor = Theme.FieldBg;
             preview.Image = poster;
             preview.SetBounds(1, 1, posterFrame.Width - 2, posterFrame.Height - 2);
             posterFrame.Controls.Add(preview);
             Controls.Add(posterFrame);
 
             Label pmeta = new Label();
-            pmeta.Text = AppData.Lang == "en" ? "PNG · 720 × 960 · QR code included" : "PNG · 720 × 960 · 已自动附带二维码";
+            pmeta.Text = AppData.Lang == "en" ? "PNG · 720 × 1080 · QR code included" : "PNG · 720 × 1080 · 已自动附带二维码";
             pmeta.Font = new Font("Microsoft YaHei", 8.2f);
             pmeta.ForeColor = Theme.Hint;
             pmeta.AutoSize = false;
@@ -16323,7 +16510,7 @@ static class DesktopGuard
             TextBox shareBox = new TextBox();
             shareBox.Multiline = true;
             shareBox.ReadOnly = true;
-            shareBox.ScrollBars = ScrollBars.Vertical;
+            shareBox.ScrollBars = ScrollBars.None;
             shareBox.BackColor = Theme.FieldBg;
             shareBox.ForeColor = Theme.Text;
             shareBox.BorderStyle = BorderStyle.FixedSingle;
@@ -16331,6 +16518,7 @@ static class DesktopGuard
             shareBox.Text = shareText;
             shareBox.SetBounds(Dpi.S(344), Dpi.S(282), Dpi.S(372), Dpi.S(122));
             Controls.Add(shareBox);
+            ThinTextScroll.Attach(shareBox);
 
             Button copyTextBtn = Ui.ModernButton(I18n.T("shareCopyBtn"), false);
             copyTextBtn.Name = "shareCopyTextButton";
@@ -16465,7 +16653,7 @@ static class DesktopGuard
 
         static Bitmap BuildSharePoster()
         {
-            Bitmap bmp = new Bitmap(720, 960, PixelFormat.Format32bppArgb);
+            Bitmap bmp = new Bitmap(720, 1080, PixelFormat.Format32bppArgb);
             try
             {
                 using (Graphics g = Graphics.FromImage(bmp))
@@ -16476,7 +16664,7 @@ static class DesktopGuard
                     if (custom != null)
                     {
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(custom, new Rectangle(0, 0, 720, 960));
+                        g.DrawImage(custom, new Rectangle(0, 0, 720, 1080));
                         custom.Dispose();
                     }
                     else DrawPosterBase(g);
@@ -16487,15 +16675,48 @@ static class DesktopGuard
             return bmp;
         }
 
+        static void DrawPosterSection(Graphics g, int y, string no, string title, string right,
+            Font fNo, Font fTitle, Font fHint, Brush ink, Brush orange, Brush hint)
+        {
+            using (SolidBrush bar = new SolidBrush(Color.FromArgb(232, 151, 44)))
+            using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(48, y + 7, 3, 17), 1))
+                g.FillPath(bar, bp);
+            g.DrawString(no, fNo, orange, new PointF(58, y + 2));
+            g.DrawString(title, fTitle, ink, new PointF(79, y - 2));
+            using (StringFormat far = new StringFormat())
+            {
+                far.Alignment = StringAlignment.Far;
+                g.DrawString(right, fHint, hint, new RectangleF(300, y + 3, 372, 18), far);
+            }
+        }
+
+        static void DrawPosterShot(Graphics g, string resName, Rectangle rect, int radius, Color border)
+        {
+            Bitmap shot = LoadResourceBitmap(resName);
+            if (shot == null) return;
+            using (GraphicsPath clip = HubForm.RoundedPath(rect, radius))
+            {
+                GraphicsState st = g.Save();
+                g.SetClip(clip);
+                InterpolationMode oldIm = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(shot, rect);
+                g.InterpolationMode = oldIm;
+                g.Restore(st);
+                using (Pen pen = new Pen(border, 1f)) g.DrawPath(pen, clip);
+            }
+            shot.Dispose();
+        }
+
         static void DrawPosterBase(Graphics g)
         {
-            // 暖象牙纸感底色（替代原深色底），商务画册风；四张真实 UI 截图均完整放入画面
-            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, 720, 960),
+            // 暖象牙纸感底色，商务画册风：灵动岛四卡 + 格格传书真实界面（用户面板 / 群聊窗口）
+            using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, 720, 1080),
                 Color.FromArgb(251, 247, 239), Color.FromArgb(239, 225, 203), 90f))
-                g.FillRectangle(bg, 0, 0, 720, 960);
+                g.FillRectangle(bg, 0, 0, 720, 1080);
             using (SolidBrush glow1 = new SolidBrush(Color.FromArgb(36, 232, 151, 44))) g.FillEllipse(glow1, 505, -150, 360, 360);
-            using (SolidBrush glow2 = new SolidBrush(Color.FromArgb(26, 206, 156, 78))) g.FillEllipse(glow2, -170, 730, 360, 360);
-            using (SolidBrush glow3 = new SolidBrush(Color.FromArgb(26, 255, 255, 255))) g.FillEllipse(glow3, 430, 610, 260, 260);
+            using (SolidBrush glow2 = new SolidBrush(Color.FromArgb(26, 206, 156, 78))) g.FillEllipse(glow2, -170, 840, 360, 360);
+            using (SolidBrush glow3 = new SolidBrush(Color.FromArgb(26, 255, 255, 255))) g.FillEllipse(glow3, 430, 720, 260, 260);
 
             Color inkC = Color.FromArgb(24, 33, 47);
             Color subC = Color.FromArgb(82, 94, 111);
@@ -16514,41 +16735,39 @@ static class DesktopGuard
             {
                 // 顶部品牌行
                 using (SolidBrush brandBar = new SolidBrush(orangeC))
-                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(48, 38, 5, 24), 2))
+                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(48, 27, 5, 22), 2))
                     g.FillPath(brandBar, bp);
                 using (Font fBrand = new Font("Microsoft YaHei", 23f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("GeGeWu 格格坞", fBrand, ink, new PointF(62, 34));
+                    g.DrawString("GeGeWu 格格坞", fBrand, ink, new PointF(62, 22));
                 using (Font fTag = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (StringFormat far = new StringFormat())
                 {
                     far.Alignment = StringAlignment.Far;
-                    g.DrawString("Windows 桌面效率与沟通中枢", fTag, amber, new RectangleF(360, 43, 312, 20), far);
+                    g.DrawString("Windows 桌面效率与沟通中枢", fTag, amber, new RectangleF(360, 32, 312, 20), far);
                 }
-                using (Pen topLine = new Pen(lineC, 1f)) g.DrawLine(topLine, 48, 80, 672, 80);
+                using (Pen topLine = new Pen(lineC, 1f)) g.DrawLine(topLine, 48, 62, 672, 62);
 
                 // 主标题
-                using (Font fT1 = new Font("Microsoft YaHei", 40f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("一个格格坞，", fT1, ink, new PointF(48, 94));
-                using (Font fT2 = new Font("Microsoft YaHei", 42f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("管好整台 Windows", fT2, ink, new PointF(48, 139));
-                using (Font fSub = new Font("Microsoft YaHei", 16.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString("桌面收纳 · 文档/程序管理 · 天气待办 · 局域网传书", fSub, sub, new PointF(48, 198));
+                using (Font fT1 = new Font("Microsoft YaHei", 35f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("一个格格坞，", fT1, ink, new PointF(48, 68));
+                using (Font fT2 = new Font("Microsoft YaHei", 38f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("管好整台 Windows", fT2, ink, new PointF(48, 106));
+                using (Font fSub = new Font("Microsoft YaHei", 16f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("桌面收纳 · 文档/程序管理 · 天气待办 · 局域网传书", fSub, sub, new PointF(48, 156));
 
-                // 四张核心功能卡（2×2），截图保持完整灵动岛，不裁切
+                // 01 灵动岛（四卡紧凑展示）
+                using (Font fSecNo = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fSec = new Font("Microsoft YaHei", 17.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fSecHint = new Font("Microsoft YaHei", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    DrawPosterSection(g, 182, "01", "灵动岛 · 一屏管理桌面", "文档 / 程序 / 天气 / 待办",
+                        fSecNo, fSec, fSecHint, ink, orange, hint);
+
                 string[] titles = { "文档管理", "程序管理", "格格天气", "待办提醒" };
                 string[] tags = { "桌面收纳", "快捷启动", "7 日预报", "到点提醒" };
-                string[] caps = {
-                    "文件自动收纳 · 分页浏览 · 一键刷新",
-                    "常用程序集中管理 · 拖放 / 添加 / 移除",
-                    "选日期查看穿衣 · 雨伞 / 紫外线 / 空气质量",
-                    "活动与喝水待办 · 进度与到点提醒"
-                };
                 string[] resNames = { "share_doc.png", "share_prog.png", "share_weather.png", "share_todo.png" };
-                int cardW = 302, cardH = 158, gapX = 20, gapY = 12, gridX = 48, gridY = 232;
-                using (Font fNo = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                int cardW = 302, cardH = 114, gapX = 20, gapY = 10, gridX = 48, gridY = 210;
                 using (Font fName = new Font("Microsoft YaHei", 15.5f, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Font fTagC = new Font("Microsoft YaHei", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (Font fCap = new Font("Microsoft YaHei", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (StringFormat far = new StringFormat())
                 {
                     far.Alignment = StringAlignment.Far;
@@ -16556,83 +16775,65 @@ static class DesktopGuard
                     {
                         int col = i % 2, row = i / 2;
                         Rectangle cr = new Rectangle(gridX + col * (cardW + gapX), gridY + row * (cardH + gapY), cardW, cardH);
-                        using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(cr.X + 1, cr.Y + 4, cr.Width, cr.Height), 16))
+                        using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(cr.X + 1, cr.Y + 3, cr.Width, cr.Height), 14))
                         using (SolidBrush shb = new SolidBrush(Color.FromArgb(20, 80, 54, 24))) g.FillPath(shb, shp);
-                        using (GraphicsPath cp = HubForm.RoundedPath(cr, 16))
+                        using (GraphicsPath cp = HubForm.RoundedPath(cr, 14))
                         {
                             using (SolidBrush cb = new SolidBrush(cardC)) g.FillPath(cb, cp);
                             using (Pen cpen = new Pen(cardLineC, 1f)) g.DrawPath(cpen, cp);
                         }
-                        string no = "0" + (i + 1).ToString();
-                        g.DrawString(no, fNo, orange, new PointF(cr.X + 14, cr.Y + 13));
-                        g.DrawString(titles[i], fName, ink, new PointF(cr.X + 38, cr.Y + 8));
-                        g.DrawString(tags[i], fTagC, hint, new RectangleF(cr.Right - 114, cr.Y + 14, 100, 16), far);
-
-                        Rectangle shotRect = new Rectangle(cr.X + 12, cr.Y + 39, 278, 81);
-                        Bitmap shot = LoadResourceBitmap(resNames[i]);
-                        if (shot != null)
-                        {
-                            InterpolationMode oldIm = g.InterpolationMode;
-                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                            g.DrawImage(shot, shotRect);
-                            g.InterpolationMode = oldIm;
-                            shot.Dispose();
-                        }
-                        g.DrawString(caps[i], fCap, sub, new PointF(cr.X + 14, cr.Y + 130));
+                        g.DrawString(titles[i], fName, ink, new PointF(cr.X + 14, cr.Y + 5));
+                        g.DrawString(tags[i], fTagC, hint, new RectangleF(cr.Right - 114, cr.Y + 10, 100, 16), far);
+                        DrawPosterShot(g, resNames[i], new Rectangle(cr.X + 12, cr.Y + 27, 278, 81), 8, cardLineC);
                     }
                 }
+                using (Font fCap = new Font("Microsoft YaHei", 11.3f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("文件自动收纳与一键刷新 · 常用程序集中启动 · 7 日预报与穿衣建议 · 活动/喝水到点提醒", fCap, sub, new PointF(48, 452));
 
-                // 其余组件条：一屏聚合 8 大组件
-                string[] chips = { "灵动岛", "格格传书", "格格搜索", "格格极磁", "格格音乐", "格格宝盒" };
-                using (Font fChip = new Font("Microsoft YaHei", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (SolidBrush chipBg = new SolidBrush(Color.FromArgb(255, 252, 246)))
-                using (Pen chipPen = new Pen(cardLineC, 1f))
-                using (SolidBrush chipTx = new SolidBrush(Color.FromArgb(64, 79, 99)))
-                using (StringFormat csf = new StringFormat())
+                // 02 格格传书（好友与群聊混排用户面板 + 群聊窗口）
+                using (Font fSecNo = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fSec = new Font("Microsoft YaHei", 17.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fSecHint = new Font("Microsoft YaHei", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    DrawPosterSection(g, 478, "02", "格格传书 · 局域网即时沟通", "好友 / 群聊 · 文件闪传 · 已读回执",
+                        fSecNo, fSec, fSecHint, ink, orange, hint);
+
+                Rectangle cc = new Rectangle(48, 504, 624, 398);
+                using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(cc.X + 1, cc.Y + 4, cc.Width, cc.Height), 16))
+                using (SolidBrush shb = new SolidBrush(Color.FromArgb(20, 80, 54, 24))) g.FillPath(shb, shp);
+                using (GraphicsPath cp = HubForm.RoundedPath(cc, 16))
                 {
-                    csf.Alignment = StringAlignment.Center;
-                    csf.LineAlignment = StringAlignment.Center;
-                    int chipW = 96, chipH = 27, chipGap = 8, chipY = 568;
-                    for (int i = 0; i < chips.Length; i++)
-                    {
-                        Rectangle cpr = new Rectangle(48 + i * (chipW + chipGap), chipY, chipW, chipH);
-                        using (GraphicsPath cgp = HubForm.RoundedPath(cpr, 13))
-                        {
-                            g.FillPath(chipBg, cgp);
-                            g.DrawPath(chipPen, cgp);
-                        }
-                        g.DrawString(chips[i], fChip, chipTx, new RectangleF(cpr.X, cpr.Y - 1, cpr.Width, cpr.Height), csf);
-                    }
+                    using (SolidBrush cb = new SolidBrush(cardC)) g.FillPath(cb, cp);
+                    using (Pen cpen = new Pen(cardLineC, 1f)) g.DrawPath(cpen, cp);
                 }
+                DrawPosterShot(g, "share_cs_users.png", new Rectangle(60, 521, 194, 364), 10, cardLineC);
+                DrawPosterShot(g, "share_cs_chat.png", new Rectangle(266, 521, 393, 364), 10, cardLineC);
 
-                using (Pen sep = new Pen(lineC, 1f)) g.DrawLine(sep, 48, 619, 672, 619);
+                using (Pen sep = new Pen(lineC, 1f)) g.DrawLine(sep, 48, 912, 672, 912);
 
                 // 底部扫码与兼容信息
-                using (Font fQrTitle = new Font("Microsoft YaHei", 21f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("扫码查看简书文章", fQrTitle, ink, new PointF(48, 648));
+                using (Font fQrTitle = new Font("Microsoft YaHei", 19f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("扫码查看简书文章", fQrTitle, ink, new PointF(48, 921));
                 using (SolidBrush accent = new SolidBrush(orangeC))
-                using (GraphicsPath ap = HubForm.RoundedPath(new Rectangle(48, 686, 46, 4), 2))
+                using (GraphicsPath ap = HubForm.RoundedPath(new Rectangle(48, 955, 46, 4), 2))
                     g.FillPath(accent, ap);
-                using (Font fQrSub = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString("微信扫一扫，阅读格格坞更多内容", fQrSub, sub, new PointF(48, 700));
-                using (SolidBrush dot = new SolidBrush(orangeC)) g.FillEllipse(dot, 48, 758, 7, 7);
+                using (Font fQrSub = new Font("Microsoft YaHei", 12.2f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("微信扫一扫，阅读格格坞更多内容", fQrSub, sub, new PointF(48, 965));
+                using (SolidBrush dot = new SolidBrush(orangeC)) g.FillEllipse(dot, 48, 1005, 7, 7);
                 using (Font fOs = new Font("Microsoft YaHei", 15.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("支持 Win7 及以上", fOs, ink, new PointF(64, 749));
-                using (Font fSpec = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString("32/64 位 · 单 exe · 零第三方 DLL", fSpec, sub, new PointF(48, 786));
-                using (Font fSpec2 = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString("本地优先 · 无广告 · 无统计", fSpec2, sub, new PointF(48, 808));
-                using (Font fFoot = new Font("Microsoft YaHei", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString("GeGeWu 格格坞 · 桌面效率与沟通中枢", fFoot, hint, new PointF(48, 902));
+                    g.DrawString("支持 Win7 及以上", fOs, ink, new PointF(64, 993));
+                using (Font fSpec = new Font("Microsoft YaHei", 11.2f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("32/64 位 · 单 exe · 零第三方 DLL · 本地优先 · 无广告 · 无统计", fSpec, sub, new PointF(48, 1026));
+                using (Font fFoot = new Font("Microsoft YaHei", 10.8f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("更多组件：格格搜索 · 格格极磁 · 格格音乐 · 格格宝盒（详见简书文章）", fFoot, hint, new PointF(48, 1048));
             }
         }
 
         static void DrawPosterQr(Graphics g)
         {
-            Rectangle tile = new Rectangle(506, 662, 166, 166);
-            using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(tile.X + 1, tile.Y + 4, tile.Width, tile.Height), 16))
+            Rectangle tile = new Rectangle(532, 916, 140, 140);
+            using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(tile.X + 1, tile.Y + 4, tile.Width, tile.Height), 14))
             using (SolidBrush shb = new SolidBrush(Color.FromArgb(26, 80, 54, 24))) g.FillPath(shb, shp);
-            using (GraphicsPath gp = HubForm.RoundedPath(tile, 16))
+            using (GraphicsPath gp = HubForm.RoundedPath(tile, 14))
             {
                 using (SolidBrush white = new SolidBrush(Color.White)) g.FillPath(white, gp);
                 using (Pen pen = new Pen(Color.FromArgb(201, 134, 43), 2f)) g.DrawPath(pen, gp);
@@ -16640,23 +16841,27 @@ static class DesktopGuard
             Bitmap qr = QrCode.Render(SettingsForm.AboutShareArticleUrl, 4, 2);
             if (qr != null)
             {
-                int qx = tile.X + (tile.Width - qr.Width) / 2;
-                int qy = tile.Y + (tile.Height - qr.Height) / 2;
+                int maxSide = tile.Width - 8;
+                int dw = qr.Width, dh = qr.Height;
+                if (dw > maxSide) { dh = Math.Max(1, dh * maxSide / dw); dw = maxSide; }
+                if (dh > maxSide) { dw = Math.Max(1, dw * maxSide / dh); dh = maxSide; }
+                int qx = tile.X + (tile.Width - dw) / 2;
+                int qy = tile.Y + (tile.Height - dh) / 2;
                 InterpolationMode oldIm = g.InterpolationMode;
                 PixelOffsetMode oldPx = g.PixelOffsetMode;
-                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.InterpolationMode = (dw == qr.Width && dh == qr.Height) ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
-                g.DrawImageUnscaled(qr, qx, qy);
+                g.DrawImage(qr, new Rectangle(qx, qy, dw, dh), 0, 0, qr.Width, qr.Height, GraphicsUnit.Pixel);
                 g.InterpolationMode = oldIm;
                 g.PixelOffsetMode = oldPx;
                 qr.Dispose();
             }
-            using (Font f = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font f = new Font("Microsoft YaHei", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
             using (SolidBrush b = new SolidBrush(Color.FromArgb(110, 101, 86)))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
-                g.DrawString("微信扫一扫", f, b, new RectangleF(tile.X, tile.Bottom + 10, tile.Width, 20), sf);
+                g.DrawString("微信扫一扫", f, b, new RectangleF(tile.X, tile.Bottom + 2, tile.Width, 16), sf);
             }
         }
 
@@ -16733,6 +16938,8 @@ static class DesktopGuard
             hint.Location = new Point(Dpi.S(14), ClientSize.Height - Dpi.S(36));
             hint.Text = "端口 / 兼容开关 / 组播地址修改后需重启格格坞生效，其余即时生效。";
             Controls.Add(hint);
+            // 七个分页统一换成无轨道极简胶囊滑条，去掉 TabPage 原生灰轨
+            foreach (TabPage tp in tabs.TabPages) ThinAutoScroll.Convert(tp);
         }
 
         // IPMsg 状态页：兼容开关 / 绑定端口 / 已发现对端 / 收包计数 / 自检广播

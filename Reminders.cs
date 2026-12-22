@@ -1110,6 +1110,7 @@ class FestivalDetailForm : Form
         Controls.Add(close);
         AcceptButton = close;
         CancelButton = close;
+        ThinAutoScroll.Convert(this);
     }
 
     static Color Mix(Color a, Color b, float k)

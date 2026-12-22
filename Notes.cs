@@ -631,7 +631,7 @@ namespace DesktopGrids
             edit.BackColor = paper;
             edit.ForeColor = NotePaper.Ink;
             edit.Font = new Font("微软雅黑", 11f);
-            edit.ScrollBars = RichTextBoxScrollBars.Vertical;
+            edit.ScrollBars = RichTextBoxScrollBars.None;
             edit.DetectUrls = false;
             edit.AcceptsTab = true;
             edit.HideSelection = false;
@@ -656,6 +656,7 @@ namespace DesktopGrids
                 if (e.Control && e.KeyCode == Keys.S) { Commit(); e.SuppressKeyPress = true; }
             };
             Controls.Add(edit);
+            ThinTextScroll.Attach(edit);
         }
 
         // ---------------------------------------------------------- 布局

@@ -8399,9 +8399,10 @@ static class CsUi
             noticeCap = new Label(); noticeCap.Text = en ? "Notice" : "群公告"; noticeCap.ForeColor = FQ.Hint; noticeCap.AutoSize = true; noticeCap.Location = new Point(pad, Dpi.S(116)); Controls.Add(noticeCap);
             Button editNotice = Ui.ModernButton(en ? "Edit notice" : "编辑公告", false); editNotice.SetBounds(ClientSize.Width - pad - Dpi.S(96), Dpi.S(112), Dpi.S(96), Dpi.S(26));
             editNotice.Visible = IsOwner; editNotice.Click += delegate { DoNotice(); }; Controls.Add(editNotice);
-            noticeBox = new TextBox(); noticeBox.Multiline = true; noticeBox.ReadOnly = true; noticeBox.ScrollBars = ScrollBars.Vertical;
+            noticeBox = new TextBox(); noticeBox.Multiline = true; noticeBox.ReadOnly = true; noticeBox.ScrollBars = ScrollBars.None;
             noticeBox.BackColor = FQ.White; noticeBox.ForeColor = FQ.Text; noticeBox.BorderStyle = BorderStyle.FixedSingle;
             noticeBox.SetBounds(pad, Dpi.S(140), ClientSize.Width - pad * 2, Dpi.S(70)); Controls.Add(noticeBox);
+            ThinTextScroll.Attach(noticeBox);
 
             memCap = new Label(); memCap.Text = en ? "Members" : "成员"; memCap.ForeColor = FQ.Hint; memCap.AutoSize = true; memCap.Location = new Point(pad, Dpi.S(222)); Controls.Add(memCap);
             members = new ListBox(); members.BackColor = FQ.White; members.ForeColor = FQ.Text;
@@ -8570,9 +8571,10 @@ static class CsUi
                 d.Text = title; d.FormBorderStyle = FormBorderStyle.FixedDialog; d.StartPosition = FormStartPosition.CenterParent;
                 d.MinimizeBox = false; d.MaximizeBox = false; d.ShowInTaskbar = false; d.BackColor = FQ.Body; d.ForeColor = FQ.Text;
                 d.ClientSize = new Size(Dpi.S(400), Dpi.S(200));
-                TextBox tb = new TextBox(); tb.Multiline = true; tb.ScrollBars = ScrollBars.Vertical; tb.MaxLength = 500;
+                TextBox tb = new TextBox(); tb.Multiline = true; tb.ScrollBars = ScrollBars.None; tb.MaxLength = 500;
                 tb.Text = val ?? ""; tb.SetBounds(Dpi.S(16), Dpi.S(16), Dpi.S(368), Dpi.S(130));
                 tb.BackColor = FQ.White; tb.ForeColor = FQ.Text; tb.BorderStyle = BorderStyle.FixedSingle; d.Controls.Add(tb);
+                ThinTextScroll.Attach(tb);
                 string result = null;
                 Button ok = Ui.ModernButton(en ? "OK" : "确定", true); ok.SetBounds(Dpi.S(220), Dpi.S(158), Dpi.S(80), Dpi.S(30));
                 ok.Click += delegate { result = tb.Text; d.DialogResult = DialogResult.OK; d.Close(); };
@@ -12122,10 +12124,11 @@ class CsGroupFilesForm : Form
         ToolTip titleRankTip;             // 单聊昵称等级提示（复用，避免每次刷新新建）
         Panel scroll;
         Panel rowsPanel;
-        VScrollBar vScroll;                 // 消息区自定义竖向滚动条（不用 AutoScroll）
+        ThinScrollBar vScroll;              // 消息区自定义极简竖向滑条（无轨道底图，不用 AutoScroll）
         bool rowsScrollable;                // 内容是否超出视口（不能看 Visible：窗口未显示时它恒为 false）
         ChatWheelFilter wheelFilter;        // 把滚轮按光标位置路由给消息区
-        Panel topPanel, infoPanel, bottomPanel;
+        Panel topPanel, infoPanel, infoContent, bottomPanel;
+        ThinScrollBar infoVScroll;          // 右侧资料栏极简胶囊滑条（无轨道底图）
         Panel rightHost;                    // 右侧栏容器：细收放条 + 资料栏
         Panel centerPanel;                  // 标题条与输入区之间的容器（消息区 + 右侧栏）
         ToolTip infoTip;
@@ -12682,6 +12685,10 @@ class CsGroupFilesForm : Form
             infoPanel = info;
             info.Dock = DockStyle.None; info.BackColor = CardBg();
             info.Visible = infoOpen;
+            infoContent = new Panel();
+            infoContent.BackColor = CardBg();
+            infoContent.Location = Point.Empty;
+            info.Controls.Add(infoContent);
             avatarBox = new AvatarView();
             avatarBox.Size = new Size(Dpi.S(56), Dpi.S(56));
             avatarHome = avatarBox.Size; avatarLoc = avatarBox.Location;
@@ -12690,18 +12697,18 @@ class CsGroupFilesForm : Form
             new ToolTip().SetToolTip(avatarBox, I18n.T("csAvatarSwitch"));
             avatarBox.Cursor = Cursors.Hand;
             avatarBox.DoubleClick += delegate { if (conv == "self") ChuanShu.OpenProfile(); };
-            info.Controls.Add(avatarBox);
+            infoContent.Controls.Add(avatarBox);
             titleLab = new Label();
             titleLab.ForeColor = FQ.Text; titleLab.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
             titleLab.TextAlign = ContentAlignment.MiddleCenter;
             titleLab.AutoSize = false; titleLab.AutoEllipsis = true;
             titleLab.Cursor = Cursors.Hand;
             titleLab.DoubleClick += delegate { if (conv == "self") ChuanShu.OpenProfile(); };
-            info.Controls.Add(titleLab);
+            infoContent.Controls.Add(titleLab);
             infoLab = new Label();
             infoLab.ForeColor = FQ.Hint; infoLab.TextAlign = ContentAlignment.MiddleCenter;
             infoLab.Font = new Font("Microsoft YaHei", 8.5f);
-            info.Controls.Add(infoLab);
+            infoContent.Controls.Add(infoLab);
 
             // 只在自己的资料卡显示格格坞等级（徽章 + Lv.x 段位）
             levelPic2 = new PictureBox();
@@ -12709,20 +12716,20 @@ class CsGroupFilesForm : Form
             levelPic2.SizeMode = PictureBoxSizeMode.Zoom;
             levelPic2.BackColor = Color.Transparent;
             levelPic2.Visible = false;
-            info.Controls.Add(levelPic2);
+            infoContent.Controls.Add(levelPic2);
             levelLab = new Label();
             levelLab.ForeColor = FQ.Accent;
             levelLab.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
             levelLab.AutoSize = true;
             levelLab.BackColor = Color.Transparent;
             levelLab.Visible = false;
-            info.Controls.Add(levelLab);
+            infoContent.Controls.Add(levelLab);
             memberCap = new Label();
             memberCap.Text = I18n.T("csGroupMembers"); memberCap.ForeColor = FQ.Hint;
             memberCap.Font = new Font("Microsoft YaHei", 8.5f);
             memberCap.AutoSize = true;
             memberCap.Visible = false;
-            info.Controls.Add(memberCap);
+            infoContent.Controls.Add(memberCap);
             memberList = new ListBox();
             memberList.BackColor = CardBg(); memberList.ForeColor = FQ.Text;
             memberList.BorderStyle = BorderStyle.None;
@@ -12740,46 +12747,46 @@ class CsGroupFilesForm : Form
             memberList.DrawMode = DrawMode.OwnerDrawFixed;
             memberList.ItemHeight = Dpi.S(26);
             memberList.DrawItem += Member_DrawItem;
-            info.Controls.Add(memberList);
+            infoContent.Controls.Add(memberList);
             memberSearch = new TextBox();
             memberSearch.ForeColor = FQ.Text; memberSearch.BackColor = CardBg();
             memberSearch.BorderStyle = BorderStyle.FixedSingle;
             memberSearch.Font = new Font("Microsoft YaHei", 8.5f);
             memberSearch.Visible = false;
             memberSearch.TextChanged += delegate { RefreshMembers(); };
-            info.Controls.Add(memberSearch);
+            infoContent.Controls.Add(memberSearch);
             fileCap = new Label();
             fileCap.Text = I18n.T("csChatFiles"); fileCap.ForeColor = FQ.Hint;
             fileCap.Font = new Font("Microsoft YaHei", 8.5f);
             fileCap.AutoSize = true;
-            info.Controls.Add(fileCap);
+            infoContent.Controls.Add(fileCap);
             openDir = new Label();
             openDir.Text = I18n.T("csOpenDir"); openDir.ForeColor = FQ.Accent;
             openDir.Cursor = Cursors.Hand; openDir.Font = new Font("Microsoft YaHei", 8.5f);
             openDir.AutoSize = true;
             openDir.Click += delegate { OpenSaveDir(); };
-            info.Controls.Add(openDir);
+            infoContent.Controls.Add(openDir);
 
             // 对方资料：用户名 / 分组 / IP / 端口 / 状态 / 备注，对应飞秋右侧资料块
             peerCap = new Label();
             peerCap.Text = I18n.T("csPeerInfo"); peerCap.ForeColor = FQ.Hint;
             peerCap.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
             peerCap.AutoSize = true;
-            info.Controls.Add(peerCap);
+            infoContent.Controls.Add(peerCap);
             peerDetail = new PeerInfoBox();
-            info.Controls.Add(peerDetail);
+            infoContent.Controls.Add(peerDetail);
 
             // 对方形象：圆角展示区，点击放大预览
             shapeCap = new Label();
             shapeCap.Text = I18n.T("csPeerShape"); shapeCap.ForeColor = FQ.Hint;
             shapeCap.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
             shapeCap.AutoSize = true;
-            info.Controls.Add(shapeCap);
+            infoContent.Controls.Add(shapeCap);
             shapeBox = new ShapePanel();
             shapeBox.Cursor = Cursors.Hand;
             shapeBox.Paint += delegate(object s, PaintEventArgs pe) { PaintShape(pe.Graphics); };
             shapeBox.Click += delegate { ShowShapePreview(); };
-            info.Controls.Add(shapeBox);
+            infoContent.Controls.Add(shapeBox);
 
             fileList = new ListBox();
             fileList.BackColor = CardBg(); fileList.ForeColor = FQ.Text;
@@ -12790,8 +12797,15 @@ class CsGroupFilesForm : Form
                 if (fileList.SelectedItem == null) return;
                 try { System.Diagnostics.Process.Start(CsNet.FindSavedPath(fileList.SelectedItem.ToString())); } catch { }
             };
-            info.Controls.Add(fileList);
-            info.AutoScroll = true;           // 资料多时右侧栏可纵向滚动，不挤压聊天文件
+            infoContent.Controls.Add(fileList);
+            // 右侧资料栏：内容放进独立面板，用极简胶囊滑条手动滚动，不再出现系统灰轨
+            info.AutoScroll = false;
+            infoVScroll = new ThinScrollBar();
+            infoVScroll.SmallChange = Dpi.S(36);
+            infoVScroll.Visible = false;
+            infoVScroll.ValueChanged += delegate { if (infoContent != null) infoContent.Top = -infoVScroll.Value; };
+            info.Controls.Add(infoVScroll);
+            infoVScroll.BringToFront();
             info.Resize += delegate { LayoutInfo(); };
             rightHost.Controls.Add(info);
             rightHost.Controls.SetChildIndex(infoBar, 0);   // 细条先切 10 宽
@@ -12814,8 +12828,8 @@ class CsGroupFilesForm : Form
             rowsPanel.AutoSize = false;
             rowsPanel.BackColor = ChatBg();
             scroll.Controls.Add(rowsPanel);
-            vScroll = new VScrollBar();
-            vScroll.Dock = DockStyle.None;
+            vScroll = new ThinScrollBar();
+            vScroll.SetBounds(0, 0, Dpi.S(16), 10);
             vScroll.Visible = false;
             vScroll.SmallChange = Dpi.S(40);
             vScroll.ValueChanged += delegate { if (rowsPanel != null) rowsPanel.Top = -vScroll.Value; };
@@ -13240,7 +13254,9 @@ class CsGroupFilesForm : Form
         void LayoutInfo()
         {
             if (infoPanel == null || avatarBox == null) return;
-            int w = infoPanel.ClientSize.Width - Dpi.S(2);
+            int contentW = Math.Max(Dpi.S(40), infoPanel.ClientSize.Width - Dpi.S(18));
+            if (infoContent != null && infoContent.Width != contentW) infoContent.Width = contentW;
+            int w = contentW - Dpi.S(2);
             int h = infoPanel.ClientSize.Height;
             if (w <= Dpi.S(8)) return;
 
@@ -13250,7 +13266,6 @@ class CsGroupFilesForm : Form
 
             if (isGroup)
             {
-                infoPanel.AutoScrollMinSize = Size.Empty;
                 avatarBox.Visible = true;
                 titleLab.Visible = true; infoLab.Visible = true;
                 avatarBox.Location = new Point((w - avatarBox.Width) / 2, Dpi.S(10));
@@ -13267,6 +13282,7 @@ class CsGroupFilesForm : Form
                 peerCap.Visible = false; peerDetail.Visible = false;
                 shapeCap.Visible = false; shapeBox.Visible = false;
                 fileCap.Visible = false; openDir.Visible = false; fileList.Visible = false;
+                LayoutInfoScroll(0);
                 return;
             }
 
@@ -13296,7 +13312,33 @@ class CsGroupFilesForm : Form
             if (memberSearch != null) memberSearch.Visible = false;
             fileCap.Visible = true; openDir.Visible = true; fileList.Visible = true;
             // 内容超出可见高度时允许滚动，不挤掉下方聊天文件
-            infoPanel.AutoScrollMinSize = new Size(0, y + Dpi.S(84));
+            LayoutInfoScroll(y + Dpi.S(84));
+        }
+
+        void LayoutInfoScroll(int contentH)
+        {
+            if (infoPanel == null || infoContent == null || infoVScroll == null || infoPanel.IsDisposed) return;
+            int vw = Math.Max(1, infoPanel.ClientSize.Width);
+            int vh = Math.Max(1, infoPanel.ClientSize.Height);
+            int cw = Math.Max(Dpi.S(40), vw - Dpi.S(18));
+            int need = Math.Max(vh, contentH);
+            int keep = infoVScroll.Value;
+            infoContent.SetBounds(0, 0, cw, need);
+            infoVScroll.SetBounds(vw - Dpi.S(16), Dpi.S(4), Dpi.S(16), Math.Max(1, vh - Dpi.S(8)));
+            infoVScroll.LargeChange = vh;
+            infoVScroll.Maximum = Math.Max(1, need - 1);
+            infoVScroll.SetValueSilent(Math.Min(keep, infoVScroll.MaxValue));
+            infoVScroll.Visible = infoVScroll.MaxValue > 0;
+            infoContent.Top = -infoVScroll.Value;
+            infoVScroll.BringToFront();
+        }
+
+        void WheelInfo(int delta)
+        {
+            if (infoVScroll == null || infoContent == null || infoVScroll.MaxValue <= 0) return;
+            int step = Math.Max(Dpi.S(36), infoVScroll.LargeChange / 4);
+            infoVScroll.Value = infoVScroll.Value + (delta > 0 ? -step : step);
+            infoContent.Top = -infoVScroll.Value;
         }
 
         // 显示 / 隐藏右侧资料栏；细条始终保留，随时可再展开
@@ -13585,12 +13627,32 @@ class CsGroupFilesForm : Form
                 if (m.Msg != 0x020A) return false;              // WM_MOUSEWHEEL
                 CsChatForm f = form;
                 if (f == null || f.IsDisposed || !f.Visible) return false;
-                if (!f.rowsScrollable) return false;
-                Rectangle r = f.scroll.RectangleToScreen(f.scroll.ClientRectangle);
-                if (!r.Contains(Control.MousePosition)) return false;
-                int delta = (short)((long)m.WParam >> 16);
-                f.WheelRows(delta);
-                return true;
+                Point mp = Control.MousePosition;
+                if (f.rowsScrollable && f.scroll != null)
+                {
+                    Rectangle r = f.scroll.RectangleToScreen(f.scroll.ClientRectangle);
+                    if (r.Contains(mp))
+                    {
+                        int delta = (short)((long)m.WParam >> 16);
+                        f.WheelRows(delta);
+                        return true;
+                    }
+                }
+                if (f.infoOpen && f.infoPanel != null && f.infoPanel.Visible && f.infoVScroll != null
+                    && f.infoVScroll.Visible && f.infoVScroll.MaxValue > 0)
+                {
+                    Rectangle ir = f.infoPanel.RectangleToScreen(f.infoPanel.ClientRectangle);
+                    if (ir.Contains(mp))
+                    {
+                        // 文件列表 / 群成员列表自身可滚动时优先让原生列表处理
+                        if (f.fileList != null && f.fileList.Visible && f.fileList.RectangleToScreen(f.fileList.ClientRectangle).Contains(mp)) return false;
+                        if (f.memberList != null && f.memberList.Visible && f.memberList.RectangleToScreen(f.memberList.ClientRectangle).Contains(mp)) return false;
+                        int delta = (short)((long)m.WParam >> 16);
+                        f.WheelInfo(delta);
+                        return true;
+                    }
+                }
+                return false;
             }
         }
 
@@ -14698,7 +14760,7 @@ class CsGroupFilesForm : Form
                 Label l = new Label();
                 l.Text = label; l.Left = Dpi.S(16); l.Top = Dpi.S(12); l.Width = Dpi.S(368); l.ForeColor = FQ.Text;
                 TextBox t = new TextBox();
-                t.Multiline = true; t.ScrollBars = ScrollBars.Vertical;
+                t.Multiline = true; t.ScrollBars = ScrollBars.None;
                 t.Left = Dpi.S(16); t.Top = Dpi.S(38); t.Width = Dpi.S(368); t.Height = Dpi.S(130);
                 t.MaxLength = 500;
                 t.Text = def ?? "";
@@ -14712,6 +14774,7 @@ class CsGroupFilesForm : Form
                 ok.Click += delegate { result = t.Text; dlg.Close(); };
                 cancel.Click += delegate { dlg.Close(); };
                 dlg.Controls.AddRange(new Control[] { l, t, cancel, ok });
+                ThinTextScroll.Attach(t);
                 dlg.AcceptButton = ok; dlg.CancelButton = cancel;
                 dlg.ShowDialog(this);
                 return result;
@@ -15020,6 +15083,7 @@ class CsGroupFilesForm : Form
                 y += Dpi.S(6);
             }
             list.AutoScrollMinSize = new Size(0, y + Dpi.S(6));
+            ThinAutoScroll.Convert(list);
             f.ClientSize = new Size(w, headY + maxH + Dpi.S(8));
 
             f.Paint += delegate(object sp, PaintEventArgs pe)
@@ -17249,6 +17313,7 @@ class CsGroupFilesForm : Form
     {
         List<Panel> tiles = new List<Panel>();
         Panel host, grid;
+        ThinScrollBar avBar;
         Label sub;
         ToolTip tip = new ToolTip();
         int Cols = 5;
@@ -17288,12 +17353,27 @@ class CsGroupFilesForm : Form
             host = new Panel();
             host.SetBounds(Dpi.S(24), Dpi.S(70), Dpi.S(512), Dpi.S(466));
             host.BackColor = FQ.Card;
-            host.AutoScroll = true;
+            host.AutoScroll = false;
             Controls.Add(host);
 
             grid = new Panel();
             grid.BackColor = FQ.Card;
             host.Controls.Add(grid);
+
+            avBar = new ThinScrollBar();
+            avBar.SetBounds(host.Width - Dpi.S(16), Dpi.S(4), Dpi.S(16), host.Height - Dpi.S(8));
+            avBar.Visible = false;
+            avBar.ValueChanged += delegate { if (grid != null) grid.Top = -avBar.Value; };
+            host.Controls.Add(avBar);
+            avBar.BringToFront();
+            MouseEventHandler avWheel = delegate(object s0, MouseEventArgs e0)
+            {
+                if (avBar.MaxValue <= 0) return;
+                int step = Math.Max(Dpi.S(30), Dpi.S(104));
+                avBar.Value = avBar.Value + (e0.Delta > 0 ? -step : step);
+            };
+            host.MouseWheel += avWheel;
+            grid.MouseWheel += avWheel;
 
             Button upload = PickerBtn(I18n.T("csAvatarUpload"), Dpi.S(24), Dpi.S(110), Dpi.S(556));
             upload.Click += delegate { UploadCustom(); };
@@ -17345,6 +17425,12 @@ class CsGroupFilesForm : Form
             y = AddTiles("sgj", SgjArt.Names.Length, y, w, h, gap, av, sel);
 
             grid.SetBounds(0, 0, Cols * (w + gap) - gap, y);
+            grid.Top = 0;
+            avBar.SetBounds(host.Width - Dpi.S(16), Dpi.S(4), Dpi.S(16), host.Height - Dpi.S(8));
+            avBar.LargeChange = Math.Max(1, host.Height);
+            avBar.Maximum = Math.Max(1, y - 1);
+            avBar.SetValueSilent(0);
+            avBar.Visible = y > host.Height;
         }
 
         // 渲染一组头像瓦片，返回新的 y 游标。group: sys / zod / con / sgj
@@ -18390,7 +18476,7 @@ class FigurePick : Control
             CommitNameEdit();
             TextBox t = new TextBox();
             t.Multiline = true;
-            t.ScrollBars = ScrollBars.Vertical;
+            t.ScrollBars = ScrollBars.None;
             t.AcceptsReturn = true;
             t.BorderStyle = BorderStyle.FixedSingle;
             t.BackColor = FQ.White; t.ForeColor = FQ.Text;
@@ -18410,6 +18496,7 @@ class FigurePick : Control
             t.BringToFront();
             t.Focus();
             t.SelectAll();
+            ThinTextScroll.Attach(t);
         }
 
         void CancelSignEdit()

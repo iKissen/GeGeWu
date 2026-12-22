@@ -1685,14 +1685,42 @@ namespace DesktopGrids
             Panel right = new Panel();
             right.Dock = DockStyle.Fill;
             right.BackColor = Theme.FieldBg;
-            right.AutoScroll = true;
+            right.AutoScroll = false;
             Controls.Add(right);
             list = new DmList();
             list.SetBounds(0, 0, right.ClientSize.Width, right.ClientSize.Height);
             list.SelectionChanged += delegate { };
             list.DoubleClickRow += delegate { OpenFolder(); };
             right.Controls.Add(list);
-            right.Resize += delegate { list.Width = Math.Max(Dpi.S(560), right.ClientSize.Width); };
+            ThinScrollBar listBar = new ThinScrollBar();
+            listBar.Visible = false;
+            listBar.ValueChanged += delegate { list.Top = -listBar.Value; };
+            right.Controls.Add(listBar);
+            listBar.BringToFront();
+            Action syncDmScroll = delegate
+            {
+                int vh = Math.Max(1, right.ClientSize.Height);
+                int contentH = Math.Max(vh, list.Shown.Count * Dpi.S(52) + Dpi.S(4));
+                if (list.Height != contentH) list.Height = contentH;
+                listBar.SetBounds(right.ClientSize.Width - Dpi.S(16), Dpi.S(4), Dpi.S(16), Math.Max(1, vh - Dpi.S(8)));
+                int keep = listBar.Value;
+                listBar.LargeChange = vh;
+                listBar.Maximum = Math.Max(1, contentH - 1);
+                listBar.SetValueSilent(Math.Min(keep, listBar.MaxValue));
+                listBar.Visible = listBar.MaxValue > 0;
+                list.Top = -listBar.Value;
+            };
+            MouseEventHandler dmWheel = delegate(object s0, MouseEventArgs e0)
+            {
+                if (listBar.MaxValue <= 0) return;
+                int step = Math.Max(Dpi.S(30), Dpi.S(52) * 2);
+                listBar.Value = listBar.Value + (e0.Delta > 0 ? -step : step);
+                list.Top = -listBar.Value;
+            };
+            right.MouseWheel += dmWheel;
+            list.MouseWheel += dmWheel;
+            right.Resize += delegate { list.Width = Math.Max(Dpi.S(560), right.ClientSize.Width); syncDmScroll(); };
+            list.SizeChanged += delegate { syncDmScroll(); };
 
             rowMenu = new ContextMenuStrip();
             Ui.StyleMenu(rowMenu);
@@ -1722,16 +1750,17 @@ namespace DesktopGrids
             uiTimer.Interval = 800;
             uiTimer.Tick += delegate
             {
-                if (!IsDisposed) { list.RefreshView(); UpdateStatus(); }
+                if (!IsDisposed) { list.RefreshView(); syncDmScroll(); UpdateStatus(); }
             };
             uiTimer.Start();
             engineHandler = delegate
             {
                 if (IsDisposed || !IsHandleCreated) return;
-                try { BeginInvoke(new DmChangedHandler(delegate { list.RefreshView(); UpdateStatus(); })); } catch { }
+                try { BeginInvoke(new DmChangedHandler(delegate { list.RefreshView(); syncDmScroll(); UpdateStatus(); })); } catch { }
             };
             DmEngine.Changed += engineHandler;
             list.RefreshView();
+            syncDmScroll();
             UpdateStatus();
             // Dock 按 z-order 倒序分配：索引大的先贴边。显式排成
             // [right(Fill), foot(Bottom), left(Left), bar(Top), top(Top)]，标题条才会压在工具条上方。
@@ -2005,10 +2034,11 @@ namespace DesktopGrids
             l1.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
             l1.SetBounds(Dpi.S(18), Dpi.S(16), Dpi.S(420), Dpi.S(22)); Controls.Add(l1);
             urlBox = new TextBox();
-            urlBox.Multiline = true; urlBox.ScrollBars = ScrollBars.Vertical;
+            urlBox.Multiline = true; urlBox.ScrollBars = ScrollBars.None;
             urlBox.BorderStyle = BorderStyle.FixedSingle;
             urlBox.BackColor = Theme.FieldBg; urlBox.ForeColor = Theme.Text;
             urlBox.SetBounds(Dpi.S(18), Dpi.S(42), Dpi.S(424), Dpi.S(84)); Controls.Add(urlBox);
+            ThinTextScroll.Attach(urlBox);
             try { string c = Clipboard.GetText(); if (c.StartsWith("http://") || c.StartsWith("https://") || c.StartsWith("magnet:?") || c.EndsWith(".torrent")) urlBox.Text = c.Split('\n')[0].Trim(); } catch { }
 
             Label l2 = new Label(); l2.Text = I18n.T("dmAddSaveAs"); l2.ForeColor = Theme.Hint;
