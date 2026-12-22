@@ -95,7 +95,7 @@ namespace DesktopGrids
         public static string CustomFill = "tile";   // tile 平铺 | stretch 拉伸
         public static string Animal = "rat";        // 兼容旧版：12生肖键
                 public static bool ShowWallWidget = true;      // 桌面右上角壁纸挂件是否显示（默认显示）
-        public static string WallMenuHidden = "";      // 壁纸挂件右键菜单隐藏项：wall,skin,level,hide（逗号分隔）
+        public static string WallMenuHidden = "";      // 壁纸挂件右键菜单隐藏项：skin,level,hide（逗号分隔；旧配置里的 wall 已废弃）
         public static int WidgetX = -1;              // 挂件位置，-1 表示默认右上角
         public static int WidgetY = -1;
         public static string WidgetIcon = "";        // 挂件图标：空=默认佩戴等级徽章，否则为节气键
@@ -5665,8 +5665,7 @@ namespace DesktopGrids
             { "remindActivity", "活动提醒", "Activity reminder" },
             { "remindWater",    "喝水提醒", "Water reminder" },
             { "remindInterval", "间隔（分钟）", "Interval (min)" },
-            { "remindNextWall", "换下一张壁纸", "Next wallpaper" },
-            { "wallMenuSkin",   "换肤", "Change skin" },
+            { "wallMenuSkin",   "更换挂件", "Change widget" },
             { "wallMenuLevel",  "等级规则", "Level rules" },
             { "wallMenuCustom", "右键菜单定制", "Customize context menu" },
             { "hideWidget",     "隐藏挂件", "Hide widget" },
@@ -11932,36 +11931,32 @@ namespace DesktopGrids
 
         public static void SetWallMenuHidden(string key, bool hidden)
         {
+            if (key != "skin" && key != "level" && key != "hide") return;
             List<string> keys = new List<string>();
             string h = AppData.WallMenuHidden ?? "";
             foreach (string t in h.Split(','))
             {
                 string k = t.Trim();
-                if (k.Length > 0 && k != key && !keys.Contains(k)) keys.Add(k);
+                if (k.Length == 0 || k == "wall" || k == key || keys.Contains(k)) continue;
+                if (k == "skin" || k == "level" || k == "hide") keys.Add(k);
             }
             if (hidden) keys.Add(key);
             AppData.WallMenuHidden = string.Join(",", keys.ToArray());
             AppData.SaveSettings();
         }
 
-        // 壁纸挂件右键菜单：壁纸 / 换肤 / 等级规则 / 隐藏挂件，支持右键菜单定制（勾选显隐，持久化到 settings.ini）
+        // 壁纸挂件右键菜单：更换挂件 / 等级规则 / 隐藏挂件，支持右键菜单定制（勾选显隐，持久化到 settings.ini）
         void ShowMenu()
         {
             if (menu != null && !menu.IsDisposed) { try { menu.Dispose(); } catch { } }
             ContextMenuStrip cm = new ContextMenuStrip();
             Ui.StyleMenuLight(cm);
             bool any = false;
-            if (!WallMenuHidden("wall"))
-            {
-                ToolStripMenuItem next = new ToolStripMenuItem(I18n.T("remindNextWall"));
-                next.Click += delegate { SwitchNext(); };
-                cm.Items.Add(next); any = true;
-            }
             if (!WallMenuHidden("skin"))
             {
-                ToolStripMenuItem skin = new ToolStripMenuItem(I18n.T("wallMenuSkin"));
-                skin.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenWidgetSkin(); };
-                cm.Items.Add(skin); any = true;
+                ToolStripMenuItem widget = new ToolStripMenuItem(I18n.T("wallMenuSkin"));
+                widget.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenWidgetSkin(); };
+                cm.Items.Add(widget); any = true;
             }
             if (!WallMenuHidden("level"))
             {
@@ -11980,8 +11975,8 @@ namespace DesktopGrids
             ToolStripMenuItem custom = new ToolStripMenuItem(I18n.T("wallMenuCustom"));
             cm.Items.Add(custom);
             menu = cm;
-            string[] optKeys = { "wall", "skin", "level", "hide" };
-            string[] optLabels = { I18n.T("remindNextWall"), I18n.T("wallMenuSkin"), I18n.T("wallMenuLevel"), I18n.T("hideWidget") };
+            string[] optKeys = { "skin", "level", "hide" };
+            string[] optLabels = { I18n.T("wallMenuSkin"), I18n.T("wallMenuLevel"), I18n.T("hideWidget") };
             for (int i = 0; i < optKeys.Length; i++)
             {
                 string k = optKeys[i];

@@ -3445,24 +3445,11 @@ void ShowItemMenu(HitItem h)
 
     List<RailItem> BuildRailItems()
     {
-        List<RailItem> top = new List<RailItem>();
-        List<RailItem> bottom = new List<RailItem>();
-        top.Add(MakeRail("grid", "grid", I18n.T("islandRailGrid"), I18n.T("islandRailGridSub"), "", modulePage == "grid", false));
-        if (AppData.MusicEnabled)
-        {
-            string sub = I18n.T("islandRailMusicSub");
-            if (Music.Playing)
-            {
-                sub = I18n.T("islandRailPlaying");
-                if (!string.IsNullOrEmpty(Music.Track)) sub += " · " + Music.Track;
-            }
-            else if (Music.HasTrack)
-            {
-                sub = I18n.T("islandRailPaused");
-                if (!string.IsNullOrEmpty(Music.Track)) sub += " · " + Music.Track;
-            }
-            top.Add(MakeRail("music", "music", I18n.T("islandRailMusic"), sub, "", modulePage == "music", Music.Playing));
-        }
+        // 左侧竖栏固定顺序（关闭的组件自动跳过，后续入口顺位前移）：
+        // 格格桌面 → 格格提醒 → 格格天气 → 格格传书 → 格格搜索 → 格格极磁 → 格格音乐 → 格格宝盒
+        // 每页 4 项，滚轮隐式翻页；过滤后仍保持此顺序。
+        List<RailItem> l = new List<RailItem>();
+        l.Add(MakeRail("grid", "grid", I18n.T("islandRailGrid"), I18n.T("islandRailGridSub"), "", modulePage == "grid", false));
         if (AppData.EventsEnabled)
         {
             int en = (AppData.RemindActivity ? 1 : 0) + (AppData.RemindWater ? 1 : 0);
@@ -3471,7 +3458,7 @@ void ShowItemMenu(HitItem h)
             if (ReminderEngine.ActiveKind == 1) sub = I18n.T("islandRemindActivity");
             else if (ReminderEngine.ActiveKind == 2) sub = I18n.T("islandRemindWater");
             else sub = I18n.F("islandPageEnabledFmt", en);
-            top.Add(MakeRail("todo", "bell", I18n.T("islandRailTodo"), sub, badge, modulePage == "todo", false));
+            l.Add(MakeRail("todo", "bell", I18n.T("islandRailTodo"), sub, badge, modulePage == "todo", false));
         }
         if (AppData.WeatherEnabled && !AppData.IntranetMode)
         {
@@ -3487,9 +3474,17 @@ void ShowItemMenu(HitItem h)
                     else if (tx.Length > 0) sub = tx;
                 }
             }
-            top.Add(MakeRail("weather", "weather", I18n.T("islandRailWeather"), sub, "", modulePage == "weather", false));
+            l.Add(MakeRail("weather", "weather", I18n.T("islandRailWeather"), sub, "", modulePage == "weather", false));
         }
-        // 第一页固定 4 项：方格 / 音乐 / 待办 / 天气；其余工具进入第二页（滚轮翻）
+        if (AppData.CsEnabled)
+        {
+            int n = 0;
+            try { n = ChuanShu.TotalUnread(); } catch { }
+            string badge = n > 0 ? (n > 9 ? "9+" : n.ToString()) : "";
+            string sub = n > 0 ? I18n.F("islandRailChatFmt", n) : I18n.T("islandRailChatNone");
+            l.Add(MakeRail("chat", "chat", I18n.T("islandRailChat"), sub, badge, false, false));
+        }
+        l.Add(MakeRail("search", "search", I18n.T("islandRailSearch"), I18n.T("islandRailSearchSub"), "", false, false));
         if (AppData.DmEnabled)
         {
             int run = 0;
@@ -3526,24 +3521,25 @@ void ShowItemMenu(HitItem h)
                     : (speed / 1024).ToString("F0") + " KB/s";
                 sub = I18n.F("islandRailMagnetFmt", run, ps, sp);
             }
-            bottom.Add(MakeRail("magnet", "magnet", I18n.T("islandRailMagnet"), sub, badge, false, false));
+            l.Add(MakeRail("magnet", "magnet", I18n.T("islandRailMagnet"), sub, badge, false, false));
         }
-        bottom.Add(MakeRail("search", "search", I18n.T("islandRailSearch"), I18n.T("islandRailSearchSub"), "", false, false));
-        if (AppData.CsEnabled)
+        if (AppData.MusicEnabled)
         {
-            int n = 0;
-            try { n = ChuanShu.TotalUnread(); } catch { }
-            string badge = n > 0 ? (n > 9 ? "9+" : n.ToString()) : "";
-            string sub = n > 0 ? I18n.F("islandRailChatFmt", n) : I18n.T("islandRailChatNone");
-            bottom.Add(MakeRail("chat", "chat", I18n.T("islandRailChat"), sub, badge, false, false));
+            string sub = I18n.T("islandRailMusicSub");
+            if (Music.Playing)
+            {
+                sub = I18n.T("islandRailPlaying");
+                if (!string.IsNullOrEmpty(Music.Track)) sub += " · " + Music.Track;
+            }
+            else if (Music.HasTrack)
+            {
+                sub = I18n.T("islandRailPaused");
+                if (!string.IsNullOrEmpty(Music.Track)) sub += " · " + Music.Track;
+            }
+            l.Add(MakeRail("music", "music", I18n.T("islandRailMusic"), sub, "", modulePage == "music", Music.Playing));
         }
         if (AppData.BoxEnabled)
-            bottom.Add(MakeRail("box", "box", I18n.T("islandRailBox"), I18n.T("islandRailBoxSub"), "", false, false));
-
-        List<RailItem> l = new List<RailItem>();
-        l.AddRange(top);
-        if (top.Count > 0 && bottom.Count > 0) l.Add(null);
-        l.AddRange(bottom);
+            l.Add(MakeRail("box", "box", I18n.T("islandRailBox"), I18n.T("islandRailBoxSub"), "", false, false));
         return l;
     }
 
