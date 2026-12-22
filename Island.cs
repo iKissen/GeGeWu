@@ -3426,10 +3426,15 @@ void ShowItemMenu(HitItem h)
         List<IslandGrids.Tag> tags = tagsCache ?? new List<IslandGrids.Tag>();
         string activeKey = AppData.IslandActiveTag;
         bool deskActive = activeKey == IslandGrids.DeskKey;
+        int areaBottom = r.Bottom - S(15);
         // 文档页签右下角固定预留刷新按钮列（与页码列同列居中对齐）；其它页签不预留、不出现刷新
         int sideW = Math.Max(pagerW, deskActive ? S(22) : 0);
         int gridRight = right - (sideW > 0 ? sideW + S(8) : 0);
         refreshSlot = Rectangle.Empty;
+        int rb = S(22);
+        Rectangle refreshRect = deskActive
+            ? new Rectangle(right - (sideW + rb) / 2, areaBottom - rb, rb, rb)
+            : Rectangle.Empty;
         int tagLimit = availRight;
         int gap = S(TagIconGap);
         int x = left + S(4);
@@ -3483,7 +3488,6 @@ void ShowItemMenu(HitItem h)
 
         // 图标排
         int gridTop = top + tagH + S(6);
-        int areaBottom = r.Bottom - S(15);
         int rows = EffectiveRows();
         bool rowLayout = rows >= 2;
         bool hasSlider = items != null && items.Count > Cols * rows;
@@ -3546,10 +3550,20 @@ void ShowItemMenu(HitItem h)
         }
         finally { g.Restore(gs); }
 
-        // 右侧竖列页码：与上方快速收起按钮同列，在图标内容区内垂直居中，留出与上方按钮的间距
+        // 右侧竖列页码：与上方收起按钮同列；文档页签位于上方收起按钮与下方刷新按钮正中间
         if (pc > 1)
         {
-            int pagerTop = gridTop + Math.Max(S(10), (areaBottom - gridTop - PagerH()) / 2);
+            int pagerTop;
+            if (deskActive)
+            {
+                int collapseBottom = CollapseRect(r).Bottom;
+                int refreshTop = refreshRect.Y;
+                pagerTop = (collapseBottom + refreshTop) / 2 - PagerH() / 2;
+            }
+            else
+            {
+                pagerTop = gridTop + Math.Max(S(10), (areaBottom - gridTop - PagerH()) / 2);
+            }
             Rectangle pr = new Rectangle(right - (sideW + pagerW) / 2, pagerTop, pagerW, PagerH());
             DrawPager(g, pr, PageIndex(), pc, pal, mp);
         }
@@ -3576,10 +3590,8 @@ void ShowItemMenu(HitItem h)
         // 文档页签右下角刷新按钮：小号圆形按钮，只在文档页签出现，一键把桌面文件和文件夹收进灵动岛文档
         if (deskActive)
         {
-            int rb = S(22);
-            Rectangle rr = new Rectangle(right - (sideW + rb) / 2, areaBottom - rb, rb, rb);
-            refreshSlot = Rectangle.Inflate(rr, S(2), S(2));
-            DrawDeskRefreshButton(g, rr, pal, refreshSlot.Contains(mp));
+            refreshSlot = Rectangle.Inflate(refreshRect, S(2), S(2));
+            DrawDeskRefreshButton(g, refreshRect, pal, refreshSlot.Contains(mp));
             AddHit(refreshSlot, "refreshdesk", delegate { RefreshDeskTag(); });
         }
 
