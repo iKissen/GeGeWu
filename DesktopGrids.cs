@@ -94,8 +94,8 @@ namespace DesktopGrids
         public static string CustomSkin = "";       // 自定义皮肤图片路径（压缩后的内置副本）
         public static string CustomFill = "tile";   // tile 平铺 | stretch 拉伸
         public static string Animal = "rat";        // 兼容旧版：12生肖键
-                public static bool ShowWallWidget = false;     // 桌面右上角壁纸挂件是否显示（默认不开启）
-        public static bool WallWidgetDefaultOff = true; // 迁移标记：旧配置 wallWidget=1 按新默认关闭一次
+                public static bool ShowWallWidget = true;      // 桌面右上角壁纸挂件是否显示（默认显示）
+        public static string WallMenuHidden = "";      // 壁纸挂件右键菜单隐藏项：wall,skin,level,hide（逗号分隔）
         public static int WidgetX = -1;              // 挂件位置，-1 表示默认右上角
         public static int WidgetY = -1;
         public static string WidgetIcon = "";        // 挂件图标：空=默认佩戴等级徽章，否则为节气键
@@ -282,10 +282,10 @@ namespace DesktopGrids
         public static void LoadSettings()
         {
             Transparency = 95;
-            ShowWallWidget = false;
-            WallWidgetDefaultOff = true;
-            bool savedWallWidget = false;
-            bool sawWallWidgetDefaultOff = false;
+            ShowWallWidget = true;
+            WallMenuHidden = "";
+            bool savedWallWidget = true;
+            bool sawWallWidgetDefaultOn = false;
             try
             {
                 if (!File.Exists(SetFile)) return;
@@ -361,7 +361,8 @@ namespace DesktopGrids
                     }
                     else if (k == "animal") { string v = p[1].Trim().ToLowerInvariant(); if (Array.IndexOf(DesktopGrids.Skin.AnimalKeys, v) >= 0) { Animal = v; if (string.IsNullOrEmpty(SkinKey)) SkinKey = v; } }
                     else if (k == "wallWidget") savedWallWidget = p[1].Trim() != "0";
-                    else if (k == "wallWidgetDefaultOff") sawWallWidgetDefaultOff = p[1].Trim() == "1";
+                    else if (k == "wallWidgetDefaultOn") sawWallWidgetDefaultOn = p[1].Trim() == "1";
+                    else if (k == "wallMenuHidden") WallMenuHidden = p[1].Trim();
                     else if (k == "widgetX") { int v; if (int.TryParse(p[1].Trim(), out v)) WidgetX = v; }
                     else if (k == "widgetY") { int v; if (int.TryParse(p[1].Trim(), out v)) WidgetY = v; }
                     else if (k == "widgetIcon") WidgetIcon = p[1].Trim();
@@ -488,9 +489,8 @@ namespace DesktopGrids
             catch { }
             if (!global::IslandPalette.IsValid(IslandPalette)) IslandPalette = "obsidian";
             IslandEnabled = true;   // 灵动岛为常驻主入口，旧配置 islandEnabled=0 一律忽略
-            // 壁纸挂件新默认关闭：旧配置没有迁移标记时忽略旧默认写出的 wallWidget=1，之后保留用户的开启选择
-            ShowWallWidget = sawWallWidgetDefaultOff && savedWallWidget;
-            WallWidgetDefaultOff = true;
+            // 壁纸挂件恢复默认显示：旧配置没有新迁移标记时先恢复为显示一次，之后保留用户的手动开关选择
+            ShowWallWidget = sawWallWidgetDefaultOn ? savedWallWidget : true;
             // 旧配置的该键为空串时补上默认快捷短语
             if (CsAutoAway && CsStatus != "away") CsAutoAway = false;
             if (string.IsNullOrEmpty(CsCustomPhrases)) CsCustomPhrases = "我在开会;我在忙;请稍等";
@@ -544,7 +544,8 @@ namespace DesktopGrids
                 "customFill=" + CustomFill + Environment.NewLine +
                                 "animal=" + Animal + Environment.NewLine +
                 "wallWidget=" + (ShowWallWidget ? "1" : "0") + Environment.NewLine +
-                "wallWidgetDefaultOff=1" + Environment.NewLine +
+                "wallWidgetDefaultOn=1" + Environment.NewLine +
+                "wallMenuHidden=" + WallMenuHidden + Environment.NewLine +
                 "widgetX=" + WidgetX + Environment.NewLine +
                 "widgetY=" + WidgetY + Environment.NewLine +
                 "widgetIcon=" + WidgetIcon + Environment.NewLine +
@@ -5409,27 +5410,27 @@ namespace DesktopGrids
             { "islandTagDesk", "文档", "Documents" },
 { "islandRemindActivity", "活动", "Move" },
 { "islandRemindWater", "喝水", "Water" },
-            { "islandRailMusic", "音乐", "Music" },
-            { "islandRailMusicSub", "本地音乐播放器", "Local music player" },
+            { "islandRailMusic", "格格音乐", "GeGe Music" },
+            { "islandRailMusicSub", "本地播放", "Local playback" },
             { "islandRailPlaying", "正在播放", "Now playing" },
             { "islandRailPaused", "已暂停", "Paused" },
-            { "islandRailTodo", "待办", "To-do" },
+            { "islandRailTodo", "格格提醒", "GeGe Reminders" },
             { "islandRailTodoFmt", "今日 {0} 项未完成", "{0} open to-dos today" },
             { "islandRailTodoNone", "今日暂无未完成待办", "No open to-dos today" },
-            { "islandRailMagnet", "极磁", "Magnet" },
+            { "islandRailMagnet", "格格极磁", "GeGe Magnet" },
             { "islandRailMagnetFmt", "{0} 项下载中 · {1}% · {2}", "{0} downloading · {1}% · {2}" },
             { "islandRailMagnetIdle", "暂无下载任务", "No active downloads" },
-            { "islandRailSearch", "搜索", "Search" },
+            { "islandRailSearch", "格格搜索", "GeGe Search" },
             { "islandRailSearchSub", "快速搜索文件", "Search files fast" },
-            { "islandRailChat", "传书", "Messenger" },
+            { "islandRailChat", "格格传书", "GeGe Messenger" },
             { "islandRailChatFmt", "未读 {0} 条", "{0} unread" },
             { "islandRailChatNone", "暂无未读消息", "No unread messages" },
-            { "islandRailBox", "宝盒", "Box" },
+            { "islandRailBox", "格格宝盒", "GeGe Box" },
             { "islandRailBoxSub", "文件收纳与快捷工具", "File shelf & quick tools" },
-            { "islandRailWeather", "天气", "Weather" },
+            { "islandRailWeather", "格格天气", "GeGe Weather" },
             { "islandRailWeatherOffline", "暂无天气数据", "No weather data" },
             { "islandTagAdd", "＋ 标签", "+ Tag" },
-            { "islandRailGrid", "方格", "Files" },
+            { "islandRailGrid", "格格桌面", "GeGe Desktop" },
             { "islandRailGridSub", "桌面文件与文件夹", "Desktop files & folders" },
             { "islandTagIconTitle", "更换图标…", "Change icon…" },
             { "islandTagIconPick", "选择标签图标", "Pick tag icon" },
@@ -5445,8 +5446,15 @@ namespace DesktopGrids
             { "islandPageAdd", "＋ 添加", "+ Add" },
             { "islandPageFolder", "文件夹", "Folder" },
             { "islandPageEmptyQueue", "还没有歌曲，点「＋ 添加」或「文件夹」", "No songs yet — tap Add or Folder" },
-            { "islandPageLocalNote", "本地音乐", "Local music" },
-            { "islandPageTodoTitle", "待办提醒", "Reminders" },
+            { "islandPageLocalNote", "未知歌手", "Unknown artist" },
+            { "islandPageNoLyrics", "暂无歌词", "No lyrics" },
+            { "islandMusicTipPrev", "上一首", "Previous" },
+            { "islandMusicTipPlay", "播放", "Play" },
+            { "islandMusicTipPause", "暂停", "Pause" },
+            { "islandMusicTipNext", "下一首", "Next" },
+            { "islandMusicTipAdd", "添加歌曲", "Add songs" },
+            { "islandMusicTipFolder", "添加文件夹", "Add folder" },
+            { "islandPageTodoTitle", "格格提醒", "GeGe Reminders" },
             { "islandPageTodoSub", "仅限喝水 · 活动提醒", "Water · Activity only" },
             { "islandPageEnabledFmt", "{0} 项已开启", "{0} enabled" },
             { "islandPageWater", "喝水提醒", "Water reminder" },
@@ -5472,6 +5480,7 @@ namespace DesktopGrids
             { "islandPageWeatherUpdatedFmt", "数据：Open-Meteo · {0} 更新", "Open-Meteo · updated {0}" },
             { "islandPageWeatherSwipe", "滚轮查看夜间时段", "Scroll for later hours" },
             { "islandPageWeatherBar", "温度区间条：左冷右暖", "Temp range: cool → warm" },
+            { "islandPageWeatherDayTip", "点选日期查看着装建议", "Tap a day for outfit advice" },
             { "islandPageWeatherNo", "暂无天气预报数据", "No forecast data" },
             { "islandPageWeatherToday", "今天", "Today" },
             { "islandOutfitTitle", "着装建议", "Outfit" },
@@ -5479,7 +5488,7 @@ namespace DesktopGrids
             { "islandAdviceUmbrellaRain", "带雨伞", "Rain umbrella" },
             { "islandAdviceUmbrellaSun", "带太阳伞", "Sun umbrella" },
             { "islandAdviceUmbrellaNone", "不用带伞", "No umbrella" },
-            { "islandAdviceUmbrellaRainSub", "今日有雨", "Rain today" },
+            { "islandAdviceUmbrellaRainSub", "有雨", "Rain likely" },
             { "islandAdviceUmbrellaSunSub", "紫外线较强", "Strong UV" },
             { "islandAdviceUmbrellaNoneSub", "天气适宜", "No need" },
             { "islandAdviceUvTitle", "紫外线", "UV index" },
@@ -5587,6 +5596,9 @@ namespace DesktopGrids
             { "remindWater",    "喝水提醒", "Water reminder" },
             { "remindInterval", "间隔（分钟）", "Interval (min)" },
             { "remindNextWall", "换下一张壁纸", "Next wallpaper" },
+            { "wallMenuSkin",   "换肤", "Change skin" },
+            { "wallMenuLevel",  "等级规则", "Level rules" },
+            { "wallMenuCustom", "右键菜单定制", "Customize context menu" },
             { "hideWidget",     "隐藏挂件", "Hide widget" },
             { "widgetIcon",     "挂件图标", "Widget icon" },
             { "widgetDefault",   "默认徽章", "Default badge" },
@@ -5693,6 +5705,8 @@ namespace DesktopGrids
             { "aboutFeature",    "开源免费 · 安全可控 · 轻量节能", "Open source & free · Safe & controllable · Lightweight & energy-efficient" },
             { "aboutEditionPersonal", "个人版", "Personal" },
             { "aboutContact",    "联系作者", "Contact author" },
+            { "aboutAdvanced",   "高级", "Advanced" },
+            { "aboutAdvHint",    "检查更新 · 联系作者 · 卸载", "Update · Contact author · Uninstall" },
             { "aboutAuthorRole", "原创作者", "Author" },
             { "aboutAuthorName", "张庆彬", "Zhang Qingbin" },
             { "aboutAuthorEmailLabel", "邮箱", "Email" },
@@ -10876,6 +10890,15 @@ namespace DesktopGrids
         }
 
         public void OpenSettings() { OpenSettings(null); }
+        public void OpenWidgetSkin()
+        {
+            OpenSettings("general");
+            if (settingsForm != null && !settingsForm.IsDisposed) settingsForm.ScrollToWidgetSkin();
+        }
+        public void ShowLevelRules()
+        {
+            using (LevelRulesForm f = new LevelRulesForm()) f.ShowDialog();
+        }
         public void OpenSettings(string page)
         {
             if (settingsForm != null && !settingsForm.IsDisposed)
@@ -11829,20 +11852,79 @@ namespace DesktopGrids
             Invalidate();
         }
 
-        // 挂件右键只保留壁纸操作与隐藏出口；提醒设置与便签入口已收敛到偏好设置页 / 灵动岛
+        public static bool WallMenuHidden(string key)
+        {
+            string h = AppData.WallMenuHidden ?? "";
+            foreach (string t in h.Split(','))
+                if (t.Trim() == key) return true;
+            return false;
+        }
+
+        public static void SetWallMenuHidden(string key, bool hidden)
+        {
+            List<string> keys = new List<string>();
+            string h = AppData.WallMenuHidden ?? "";
+            foreach (string t in h.Split(','))
+            {
+                string k = t.Trim();
+                if (k.Length > 0 && k != key && !keys.Contains(k)) keys.Add(k);
+            }
+            if (hidden) keys.Add(key);
+            AppData.WallMenuHidden = string.Join(",", keys.ToArray());
+            AppData.SaveSettings();
+        }
+
+        // 壁纸挂件右键菜单：壁纸 / 换肤 / 等级规则 / 隐藏挂件，支持右键菜单定制（勾选显隐，持久化到 settings.ini）
         void ShowMenu()
         {
             if (menu != null && !menu.IsDisposed) { try { menu.Dispose(); } catch { } }
             ContextMenuStrip cm = new ContextMenuStrip();
-            Ui.StyleMenu(cm);
-            ToolStripMenuItem next = new ToolStripMenuItem(I18n.T("remindNextWall"));
-            next.Click += delegate { SwitchNext(); };
-            cm.Items.Add(next);
-            cm.Items.Add(new ToolStripSeparator());
-            ToolStripMenuItem hide = new ToolStripMenuItem(I18n.T("hideWidget"));
-            hide.Click += delegate { TrayApp.Current.SetWallWidget(false); };
-            cm.Items.Add(hide);
+            Ui.StyleMenuLight(cm);
+            bool any = false;
+            if (!WallMenuHidden("wall"))
+            {
+                ToolStripMenuItem next = new ToolStripMenuItem(I18n.T("remindNextWall"));
+                next.Click += delegate { SwitchNext(); };
+                cm.Items.Add(next); any = true;
+            }
+            if (!WallMenuHidden("skin"))
+            {
+                ToolStripMenuItem skin = new ToolStripMenuItem(I18n.T("wallMenuSkin"));
+                skin.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenWidgetSkin(); };
+                cm.Items.Add(skin); any = true;
+            }
+            if (!WallMenuHidden("level"))
+            {
+                ToolStripMenuItem level = new ToolStripMenuItem(I18n.T("wallMenuLevel"));
+                level.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.ShowLevelRules(); };
+                cm.Items.Add(level); any = true;
+            }
+            if (!WallMenuHidden("hide"))
+            {
+                if (any) cm.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem hide = new ToolStripMenuItem(I18n.T("hideWidget"));
+                hide.Click += delegate { TrayApp.Current.SetWallWidget(false); };
+                cm.Items.Add(hide); any = true;
+            }
+            if (any) cm.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem custom = new ToolStripMenuItem(I18n.T("wallMenuCustom"));
+            cm.Items.Add(custom);
             menu = cm;
+            string[] optKeys = { "wall", "skin", "level", "hide" };
+            string[] optLabels = { I18n.T("remindNextWall"), I18n.T("wallMenuSkin"), I18n.T("wallMenuLevel"), I18n.T("hideWidget") };
+            for (int i = 0; i < optKeys.Length; i++)
+            {
+                string k = optKeys[i];
+                ToolStripMenuItem sub = new ToolStripMenuItem(optLabels[i]);
+                sub.Checked = !WallMenuHidden(k);
+                sub.Click += delegate
+                {
+                    bool wasVisible = !WallMenuHidden(k);
+                    SetWallMenuHidden(k, wasVisible);
+                    sub.Checked = !wasVisible;
+                };
+                custom.DropDownItems.Add(sub);
+            }
             cm.Show(this, new Point(Width / 2, Height / 2));
             BringToFront();
         }
@@ -13362,6 +13444,7 @@ static class DesktopGuard
         System.Windows.Forms.Timer aboutAuthorTimer;
         bool aboutAuthorPinned;
         int aboutAuthorHotLink;
+        int widgetSkinTop = -1;   // 挂件图标/皮肤卡片位置，供壁纸挂件右键「换肤」定位滚动
         int scrollY = 0, maxScroll = 0, contentH = 0;
         Rectangle scrollThumbRect = Rectangle.Empty;
         bool scrollDrag = false, scrollHover = false;
@@ -13730,6 +13813,20 @@ static class DesktopGuard
             if (aboutContactChip != null && !aboutContactChip.IsDisposed) aboutContactChip.Invalidate();
         }
         public void ToggleAboutAuthorForProbe() { AboutToggleAuthorPop(); }
+        public bool AdvOnForProbe(string key) { return AdvOn(key); }
+        public void ToggleAdvForProbe(string key)
+        {
+            bool v;
+            if (!adv.TryGetValue(key, out v)) v = false;
+            adv[key] = !v;
+            Switch(page);
+        }
+        public void ScrollToWidgetSkin()
+        {
+            if (widgetSkinTop < 0) return;
+            LayoutPage();
+            SetScroll(Math.Max(0, widgetSkinTop - Dpi.S(12)));
+        }
 
         void Save() { AppData.SaveSettings(); if (TrayApp.Current != null) TrayApp.Current.RefreshAll(); }
 
@@ -13851,8 +13948,9 @@ static class DesktopGuard
                 h.ForeColor = Theme.Hint; h.BackColor = Color.Transparent;
                 h.AutoSize = false; h.Cursor = Cursors.Hand;
                 h.TextAlign = ContentAlignment.MiddleRight;
-                h.Location = new Point(Dpi.S(20), Dpi.S(14));
-                h.Size = new Size(bar.Width - Dpi.S(40), Dpi.S(20));
+                // 只占右半条带，避免透明 Label 盖住左侧的「▸ 高级」标题
+                h.Location = new Point(bar.Width / 2, Dpi.S(13));
+                h.Size = new Size(bar.Width - bar.Width / 2 - Dpi.S(18), Dpi.S(20));
                 bar.Controls.Add(h);
                 h.Click += delegate { adv[key] = !open; Switch(page); };
             }
@@ -13959,6 +14057,7 @@ static class DesktopGuard
         // ---------------- 通用 ----------------
         void BuildGeneral()
         {
+            widgetSkinTop = -1;
             int y = Dpi.S(22);
             Title(I18n.T("pageGeneral"), y);
 
@@ -14267,6 +14366,7 @@ static class DesktopGuard
             if (wallOn)
             {
                 Panel c4 = Card(advTop, Dpi.S(660));
+                widgetSkinTop = c4.Top;
                 CardLabel(c4, I18n.T("widgetIcon"), 22, 20);
                 // 图标风格切换：国风 / 卡通 / 国漫 / 影视 / 游戏（植物水果位图，不再单列“植物”）
                 string[] styleKeys = { "guofeng", "cartoon", "guoman", "film", "game" };
@@ -15653,7 +15753,7 @@ static class DesktopGuard
             aboutAuthorPinned = false; aboutAuthorHotLink = 0;
             aboutAuthorPop = null; aboutContactChip = null;
 
-            Panel card = Card(Dpi.S(22), Dpi.S(300));
+            Panel card = Card(Dpi.S(22), Dpi.S(176));
 
             // 版本奖章（个人版白鸽）作为关于页 logo；名称 + 个人版胶囊 + 版本号同一行
             int logoSize = Dpi.S(76), gap = Dpi.S(16), textW = Dpi.S(218);
@@ -15725,11 +15825,18 @@ static class DesktopGuard
             feat.Size = new Size(card.Width, Dpi.S(24));
             card.Controls.Add(feat);
 
-            // 入口行：检查更新 + 联系作者（纯文字按钮，不加 logo）；作者署名默认隐藏，悬停/点击联系作者才显示
-            int chkW = Dpi.S(150), ctcW = Dpi.S(168), btnH = Dpi.S(36), btnGap = Dpi.S(12);
-            int rowW = chkW + btnGap + ctcW;
-            int rowX = (card.Width - rowW) / 2;
-            int rowY = Dpi.S(192);
+            // 更新 / 联系作者 / 卸载收进「高级」折叠区，默认隐藏
+            int advTop = card.Top + card.Height + Dpi.S(18);
+            int actTop = AdvSection(advTop, "about.adv", I18n.T("aboutAdvanced"), I18n.T("aboutAdvHint"));
+            if (AdvOn("about.adv"))
+            {
+            Panel actCard = Card(actTop, Dpi.S(160));
+
+            // 入口行：检查更新 + 联系作者（纯文字按钮，不加 logo）+ 卸载；作者署名默认隐藏，悬停/点击联系作者才显示
+            int chkW = Dpi.S(150), ctcW = Dpi.S(168), unW = Dpi.S(120), btnH = Dpi.S(36), btnGap = Dpi.S(12);
+            int rowW = chkW + btnGap + ctcW + btnGap + unW;
+            int rowX = (actCard.Width - rowW) / 2;
+            int rowY = Dpi.S(24);
 
             Button chk = Ui.ModernButton(I18n.T("checkUpdate"), true);
             chk.Size = new Size(chkW, btnH);
@@ -15748,7 +15855,7 @@ static class DesktopGuard
                     catch { }
                 });
             };
-            card.Controls.Add(chk);
+            actCard.Controls.Add(chk);
 
             Panel contact = new Panel();
             aboutContactChip = contact;
@@ -15784,24 +15891,24 @@ static class DesktopGuard
             contact.MouseEnter += delegate { contactHover = true; contact.Invalidate(); AboutHoverAuthor(true); };
             contact.MouseLeave += delegate { contactHover = false; contact.Invalidate(); AboutHoverAuthor(false); };
             contact.Click += delegate { AboutToggleAuthorPop(); };
-            card.Controls.Add(contact);
+            actCard.Controls.Add(contact);
 
-            // 卸载按钮居中
+            // 卸载按钮与更新 / 联系作者同一行
             Button uninstall = Ui.ModernButton(I18n.T("uninstall"), false);
-            uninstall.Size = new Size(chkW, btnH);
-            uninstall.Location = new Point((card.Width - uninstall.Width) / 2, Dpi.S(246));
+            uninstall.Size = new Size(unW, btnH);
+            uninstall.Location = new Point(rowX + chkW + btnGap + ctcW + btnGap, rowY);
             uninstall.Click += delegate { TrayApp.Current.UninstallNow(); };
-            card.Controls.Add(uninstall);
+            actCard.Controls.Add(uninstall);
 
-            // 作者署名浮层：默认隐藏；只有悬停/点击联系作者按钮才出现，鼠标移入浮层可点击邮箱/简书
+            // 作者署名浮层：默认隐藏，出现在联系作者按钮下方（向上小箭头）；悬停/点击联系作者才出现
             int popW = Dpi.S(320), popH = Dpi.S(92), arrowH = Dpi.S(8);
             Panel pop = new Panel();
             pop.Name = "aboutAuthorPop";
             pop.BackColor = Theme.RowBg;
             pop.Size = new Size(popW, popH);
             int px = contact.Left + (contact.Width - popW) / 2;
-            px = Math.Max(Dpi.S(8), Math.Min(card.Width - popW - Dpi.S(8), px));
-            int py = Math.Max(Dpi.S(4), contact.Top - popH - Dpi.S(2));
+            px = Math.Max(Dpi.S(8), Math.Min(actCard.Width - popW - Dpi.S(8), px));
+            int py = contact.Bottom + Dpi.S(4);
             pop.Location = new Point(px, py);
             pop.Visible = false;
             aboutAuthorPop = pop;
@@ -15810,14 +15917,14 @@ static class DesktopGuard
             {
                 if (pop.IsDisposed) return;
                 int w = pop.Width, h = pop.Height, bodyH = h - arrowH;
-                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(0, 0, w, bodyH), Dpi.S(12)))
+                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(0, arrowH, w, bodyH), Dpi.S(12)))
                 using (GraphicsPath all = new GraphicsPath())
                 {
                     all.AddPath(bp, false);
                     all.AddPolygon(new Point[] {
-                        new Point(w / 2 - Dpi.S(9), bodyH - Dpi.S(2)),
-                        new Point(w / 2 + Dpi.S(9), bodyH - Dpi.S(2)),
-                        new Point(w / 2, h - Dpi.S(1)) });
+                        new Point(w / 2 - Dpi.S(9), arrowH + Dpi.S(2)),
+                        new Point(w / 2 + Dpi.S(9), arrowH + Dpi.S(2)),
+                        new Point(w / 2, Dpi.S(1)) });
                     pop.Region = new Region(all);
                 }
             };
@@ -15829,15 +15936,15 @@ static class DesktopGuard
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 int w = pop.Width, h = pop.Height, bodyH = h - arrowH;
-                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(0, 0, w - 1, bodyH - 1), Dpi.S(12)))
+                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(0, arrowH, w - 1, bodyH - 1), Dpi.S(12)))
                 {
                     using (SolidBrush bg = new SolidBrush(Theme.RowBg)) g.FillPath(bg, bp);
                     using (Pen pen = new Pen(Theme.Border, Math.Max(1f, Dpi.F))) g.DrawPath(pen, bp);
                 }
                 PointF[] tri = new PointF[] {
-                    new PointF(w / 2f - Dpi.S(9), bodyH - Dpi.S(2)),
-                    new PointF(w / 2f + Dpi.S(9), bodyH - Dpi.S(2)),
-                    new PointF(w / 2f, h - Dpi.S(1)) };
+                    new PointF(w / 2f - Dpi.S(9), arrowH + Dpi.S(2)),
+                    new PointF(w / 2f + Dpi.S(9), arrowH + Dpi.S(2)),
+                    new PointF(w / 2f, Dpi.S(1)) };
                 using (SolidBrush ab = new SolidBrush(Theme.RowBg)) g.FillPolygon(ab, tri);
                 using (Pen ap = new Pen(Theme.Border, Math.Max(1f, Dpi.F)))
                 {
@@ -15846,7 +15953,7 @@ static class DesktopGuard
                 }
 
                 int xL = Dpi.S(16), valX = Dpi.S(82);
-                int[] popRowY = { Dpi.S(9), Dpi.S(32), Dpi.S(55) };
+                int[] popRowY = { arrowH + Dpi.S(9), arrowH + Dpi.S(32), arrowH + Dpi.S(55) };
                 string[] labs = { I18n.T("aboutAuthorRole"), I18n.T("aboutAuthorEmailLabel"), I18n.T("aboutAuthorBlogLabel") };
                 string[] vals = { I18n.T("aboutAuthorName"), AboutAuthorEmail, I18n.T("aboutAuthorBlogText") };
                 using (Font fl = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
@@ -15883,8 +15990,8 @@ static class DesktopGuard
             pop.MouseMove += delegate(object s, MouseEventArgs me)
             {
                 int hot = 0;
-                if (me.Y >= Dpi.S(30) && me.Y < Dpi.S(52)) hot = 1;
-                else if (me.Y >= Dpi.S(53) && me.Y < Dpi.S(76)) hot = 2;
+                if (me.Y >= arrowH + Dpi.S(30) && me.Y < arrowH + Dpi.S(52)) hot = 1;
+                else if (me.Y >= arrowH + Dpi.S(53) && me.Y < arrowH + Dpi.S(76)) hot = 2;
                 if (hot != aboutAuthorHotLink)
                 {
                     aboutAuthorHotLink = hot;
@@ -15901,7 +16008,7 @@ static class DesktopGuard
                 }
                 catch { }
             };
-            card.Controls.Add(pop);
+            actCard.Controls.Add(pop);
             pop.BringToFront();
 
             aboutAuthorTimer = new System.Windows.Forms.Timer();
@@ -15920,6 +16027,7 @@ static class DesktopGuard
                     if (aboutContactChip != null && !aboutContactChip.IsDisposed) aboutContactChip.Invalidate();
                 }
             };
+            }   // if (AdvOn("about.adv"))
         }
 
         // 显示检查结果（在 UI 线程调用）

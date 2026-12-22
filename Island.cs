@@ -1111,7 +1111,7 @@ class IslandForm : HubForm
 
     // 设计尺寸（逻辑 px，按缩放系数 Sc 换算为物理像素）
     const int PillW = 168, PillH = 38;
-    const int ExpW = 720, ExpH = 210, ExpHCompact = 136, ExpHWeather = 244;
+    const int ExpW = 720, ExpH = 210, ExpHCompact = 136, ExpHWeather = 210;
     const int RailW = 64, RailBarW = 11, RailBarX = 0, RailDockX = 19, RailSlotW = 38;
     const int RailTileSz = 22, RailGlyphSz = 18, RailInsetY = 12;
     const int RailViewSlots = 4;
@@ -1141,10 +1141,13 @@ class IslandForm : HubForm
     bool msgCenterOpen;               // 方格页上叠加统一消息中心（点击消息入口进入）
     string weatherTab = "hour";       // hour / day
     int weatherHourOffset = 0;
+    int weatherDaySel = 0;            // 未来 7 天当前选中的日期索引（0=今天）
     string hoverTagKey = "";
     DateTime hoverTagAt = DateTime.MinValue;
     Rectangle refreshSlot;
     Rectangle musicSeekRect;
+    string musicTipText = "";
+    Rectangle musicTipAnchor = Rectangle.Empty;
     string tipText = "";
     ToolTip tip;
     ContextMenuStrip ctxMenu;
@@ -1210,7 +1213,7 @@ class IslandForm : HubForm
     public void NetworkModeChanged()
     {
         RefreshMsgs();
-        if (modulePage == "weather" && AppData.IntranetMode) { modulePage = "grid"; weatherTab = "hour"; weatherHourOffset = 0; UpdateTargets(); if (!animTimer.Enabled) animTimer.Start(); }
+        if (modulePage == "weather" && AppData.IntranetMode) { modulePage = "grid"; weatherTab = "hour"; weatherHourOffset = 0; weatherDaySel = 0; UpdateTargets(); if (!animTimer.Enabled) animTimer.Start(); }
         Invalidate();
     }
 
@@ -1227,6 +1230,12 @@ class IslandForm : HubForm
         return sb.ToString();
     }
 
+    public string RailNameForProbe(string key)
+    {
+        foreach (RailItem it in BuildRailItems())
+            if (it != null && it.Key == key) return it.Name + "|" + it.Icon;
+        return "";
+    }
     public string RailVisibleKeysForProbe()
     {
         List<List<RailItem>> pages = BuildRailPages();
@@ -1246,6 +1255,7 @@ class IslandForm : HubForm
     public string ModulePageForProbe { get { return modulePage; } }
     public string WeatherTabForProbe { get { return weatherTab; } }
     public int WeatherHourOffsetForProbe { get { return weatherHourOffset; } }
+    public int WeatherDaySelForProbe { get { return weatherDaySel; } }
     public int GridPagesForProbe() { return PageCount(); }
     public int GridPageForProbe() { return PageIndex() + 1; }
 
@@ -1260,7 +1270,7 @@ class IslandForm : HubForm
     {
         modulePage = (key == "music" || key == "todo" || key == "weather") ? key : "grid";
         if (modulePage == "music") { try { Music.EnsureEngine(); } catch { } }
-        if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; }
+        if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; weatherDaySel = 0; }
         UpdateTargets();
         if (expanded) { curW = targetW; curH = targetH; ApplySize(); }
         Invalidate();
@@ -1270,6 +1280,7 @@ class IslandForm : HubForm
     {
         weatherTab = tab == "day" ? "day" : "hour";
         weatherHourOffset = 0;
+        weatherDaySel = 0;
         Invalidate();
     }
 
@@ -1770,7 +1781,7 @@ class IslandForm : HubForm
         if (on) { thin = false; RefreshTags(true); LoadItems(true); try { CsWeather.Start(null); } catch { } }
         else
         {
-            modulePage = "grid"; msgCenterOpen = false; weatherTab = "hour"; weatherHourOffset = 0; hoverTagKey = "";
+            modulePage = "grid"; msgCenterOpen = false; weatherTab = "hour"; weatherHourOffset = 0; weatherDaySel = 0; hoverTagKey = "";
             try { if (headerClickTimer != null) headerClickTimer.Stop(); } catch { }
             headerClickPending = false; suppressMouseUp = false;
         }
@@ -1806,7 +1817,7 @@ class IslandForm : HubForm
         msgCenterOpen = false;
         modulePage = (key == "music" || key == "todo" || key == "weather") ? key : "grid";
         if (modulePage == "music") { try { Music.EnsureEngine(); } catch { } }
-        if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; try { CsWeather.Start(null); } catch { } }
+        if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; weatherDaySel = 0; try { CsWeather.Start(null); } catch { } }
         if (modulePage == "todo") { try { ReminderEngine.Start(); } catch { } }
         UpdateTargets();
         if (!animTimer.Enabled) animTimer.Start();
@@ -3050,7 +3061,7 @@ void ShowItemMenu(HitItem h)
                 if (cond.Length > 0) Txt(g, cond, fc, pal.Sub, x + iw + S(4) + tw + S(4), cy - fc.GetHeight() / 2f + S(1f));
                 AddHit(new Rectangle(x - S(6), top, (int)total + S(12), S(28)), "openweather", delegate
                 {
-                    modulePage = "weather"; weatherTab = "hour"; weatherHourOffset = 0; Invalidate();
+                    modulePage = "weather"; weatherTab = "hour"; weatherHourOffset = 0; weatherDaySel = 0; Invalidate();
                 });
             }
         }
@@ -3457,7 +3468,7 @@ void ShowItemMenu(HitItem h)
             if (ReminderEngine.ActiveKind == 1) sub = I18n.T("islandRemindActivity");
             else if (ReminderEngine.ActiveKind == 2) sub = I18n.T("islandRemindWater");
             else sub = I18n.F("islandPageEnabledFmt", en);
-            top.Add(MakeRail("todo", "todo", I18n.T("islandRailTodo"), sub, badge, modulePage == "todo", false));
+            top.Add(MakeRail("todo", "bell", I18n.T("islandRailTodo"), sub, badge, modulePage == "todo", false));
         }
         if (AppData.WeatherEnabled && !AppData.IntranetMode)
         {
@@ -3512,7 +3523,7 @@ void ShowItemMenu(HitItem h)
                     : (speed / 1024).ToString("F0") + " KB/s";
                 sub = I18n.F("islandRailMagnetFmt", run, ps, sp);
             }
-            bottom.Add(MakeRail("magnet", "download", I18n.T("islandRailMagnet"), sub, badge, false, false));
+            bottom.Add(MakeRail("magnet", "magnet", I18n.T("islandRailMagnet"), sub, badge, false, false));
         }
         bottom.Add(MakeRail("search", "search", I18n.T("islandRailSearch"), I18n.T("islandRailSearchSub"), "", false, false));
         if (AppData.CsEnabled)
@@ -3838,24 +3849,33 @@ void ShowItemMenu(HitItem h)
         finally { g.SmoothingMode = old; }
     }
 
-    void DrawRoundButton(Graphics g, Rectangle r, bool primary, bool big, Action act, string kind, string iconKind, string label, IslandPalette.Spec pal)
+    void DrawRoundButton(Graphics g, Rectangle r, bool primary, bool big, Action act, string kind, string iconKind, string label, IslandPalette.Spec pal, Point mp, string tip)
     {
         bool light = IsLightColor(pal.Bg1);
+        bool hov = r.Contains(mp);
         using (GraphicsPath gp = HubForm.RoundedPath(r, r.Height / 2))
         {
             if (primary)
             {
-                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width, r.Height + 1), MixColor(pal.Accent, Color.White, 0.18f), pal.Accent, 90f))
+                Color gTop = hov ? MixColor(pal.Accent, Color.White, 0.32f) : MixColor(pal.Accent, Color.White, 0.18f);
+                Color gBot = hov ? MixColor(pal.Accent, Color.White, 0.12f) : pal.Accent;
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(r.X, r.Y, r.Width, r.Height + 1), gTop, gBot, 90f))
                     g.FillPath(bg, gp);
-                using (Pen bp = new Pen(MixColor(pal.Accent, Color.White, 0.42f), Math.Max(1f, Sf(1f)))) g.DrawPath(bp, gp);
+                using (Pen bp = new Pen(MixColor(pal.Accent, Color.White, hov ? 0.66f : 0.42f), Math.Max(1f, Sf(hov ? 1.4f : 1f)))) g.DrawPath(bp, gp);
             }
             else
             {
-                using (SolidBrush b = new SolidBrush(light ? Color.FromArgb(22, pal.Text) : Color.FromArgb(18, 255, 255, 255))) g.FillPath(b, gp);
-                using (Pen bp = new Pen(light ? Color.FromArgb(30, pal.Text) : Color.FromArgb(22, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(bp, gp);
+                Color fill = hov
+                    ? (light ? MixColor(pal.Bg1, pal.Accent, 0.20f) : Color.FromArgb(38, pal.Accent))
+                    : (light ? Color.FromArgb(22, pal.Text) : Color.FromArgb(18, 255, 255, 255));
+                Color border = hov
+                    ? Color.FromArgb(120, pal.Accent)
+                    : (light ? Color.FromArgb(30, pal.Text) : Color.FromArgb(22, 255, 255, 255));
+                using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, gp);
+                using (Pen bp = new Pen(border, Math.Max(1f, Sf(hov ? 1.4f : 1f)))) g.DrawPath(bp, gp);
             }
         }
-        Color fg = primary ? pal.OnAccent : pal.Text;
+        Color fg = primary ? pal.OnAccent : (hov ? MixColor(pal.Accent, pal.Text, light ? 0.12f : 0.4f) : pal.Text);
         if (!string.IsNullOrEmpty(label))
         {
             using (Font f = F(10f, FontStyle.Bold))
@@ -3869,11 +3889,49 @@ void ShowItemMenu(HitItem h)
             float isz = big ? S(15) : S(11);
             DrawTransportIcon(g, iconKind, new RectangleF(r.X + (r.Width - isz) / 2f, r.Y + (r.Height - isz) / 2f, isz, isz), fg);
         }
+        if (hov && !string.IsNullOrEmpty(tip)) { musicTipText = tip; musicTipAnchor = r; }
         AddHit(r, kind, act);
     }
 
-    void PaintMusicPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
+    // 音乐页按钮悬停小字提示：按钮上方轻量胶囊，带向下小尖角
+    void DrawMusicTip(Graphics g, Rectangle r, IslandPalette.Spec pal, bool light, int left, int right)
     {
+        if (string.IsNullOrEmpty(musicTipText) || musicTipAnchor.IsEmpty) return;
+        using (Font ft = F(8.2f, FontStyle.Bold))
+        {
+            float tw = MW(g, musicTipText, ft);
+            int tipW = (int)Math.Ceiling(tw) + S(16);
+            int tipH = S(18);
+            int tipX = musicTipAnchor.X + (musicTipAnchor.Width - tipW) / 2;
+            if (tipX < left - S(4)) tipX = left - S(4);
+            if (tipX + tipW > right + S(4)) tipX = right + S(4) - tipW;
+            int tipY = musicTipAnchor.Y - tipH - S(9);
+            if (tipY < r.Y + S(4)) tipY = r.Y + S(4);
+            SmoothingMode old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            try
+            {
+                Rectangle pill = new Rectangle(tipX, tipY, tipW, tipH);
+                Color bg = light ? Color.FromArgb(238, 36, 40, 48) : Color.FromArgb(244, 246, 248, 252);
+                Color fg = light ? Color.FromArgb(250, 250, 252) : Color.FromArgb(28, 32, 40);
+                using (GraphicsPath gp = HubForm.RoundedPath(pill, S(9)))
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+                int arrowX = musicTipAnchor.X + musicTipAnchor.Width / 2;
+                arrowX = Math.Max(tipX + S(8), Math.Min(tipX + tipW - S(8), arrowX));
+                PointF[] tri = new PointF[] {
+                    new PointF(arrowX - Sf(4f), tipY + tipH - Sf(0.5f)),
+                    new PointF(arrowX + Sf(4f), tipY + tipH - Sf(0.5f)),
+                    new PointF(arrowX, tipY + tipH + Sf(4f)) };
+                using (SolidBrush ab = new SolidBrush(bg)) g.FillPolygon(ab, tri);
+                Txt(g, musicTipText, ft, fg, tipX + (tipW - tw) / 2f, tipY + (tipH - ft.GetHeight()) / 2f + S(0.3f));
+            }
+            finally { g.SmoothingMode = old; }
+        }
+    }
+
+    void PaintMusicPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top, Point mp)
+    {
+        musicTipText = ""; musicTipAnchor = Rectangle.Empty;
         int cw = right - left;
         bool playing = Music.Playing;
         bool hasTrack = Music.HasTrack;
@@ -4033,22 +4091,62 @@ void ShowItemMenu(HitItem h)
         int by = Math.Min(bodyY + S(80), r.Bottom - S(32));
         int prevS = S(27), playS = S(34), gap = S(9);
         Rectangle pr = new Rectangle(tx0, by + (playS - prevS) / 2, prevS, prevS);
-        DrawRoundButton(g, pr, false, false, delegate { if (Music.Prev != null) Music.Prev(); Invalidate(); }, "music_prev", "prev", "", pal);
+        DrawRoundButton(g, pr, false, false, delegate { if (Music.Prev != null) Music.Prev(); Invalidate(); }, "music_prev", "prev", "", pal, mp, I18n.T("islandMusicTipPrev"));
         Rectangle plr = new Rectangle(pr.Right + gap, by, playS, playS);
-        DrawRoundButton(g, plr, true, true, delegate { if (Music.Toggle != null) Music.Toggle(); Invalidate(); }, "music_play", playing ? "pause" : "play", "", pal);
+        DrawRoundButton(g, plr, true, true, delegate { if (Music.Toggle != null) Music.Toggle(); Invalidate(); }, "music_play", playing ? "pause" : "play", "", pal, mp, I18n.T(playing ? "islandMusicTipPause" : "islandMusicTipPlay"));
         Rectangle nr = new Rectangle(plr.Right + gap, pr.Y, prevS, prevS);
-        DrawRoundButton(g, nr, false, false, delegate { if (Music.Next != null) Music.Next(); Invalidate(); }, "music_next", "next", "", pal);
+        DrawRoundButton(g, nr, false, false, delegate { if (Music.Next != null) Music.Next(); Invalidate(); }, "music_next", "next", "", pal, mp, I18n.T("islandMusicTipNext"));
 
         int bx = nr.Right + S(14);
         int bw = S(54), bh = S(24);
         if (bx + bw <= tx0 + tw0)
         {
-            DrawRoundButton(g, new Rectangle(bx, by + (playS - bh) / 2, bw, bh), false, false, delegate { Music.AddFiles(); Invalidate(); }, "music_add", "", I18n.T("islandPageAdd"), pal);
+            DrawRoundButton(g, new Rectangle(bx, by + (playS - bh) / 2, bw, bh), false, false, delegate { Music.AddFiles(); Invalidate(); }, "music_add", "", I18n.T("islandPageAdd"), pal, mp, I18n.T("islandMusicTipAdd"));
             bx += bw + S(6);
             int fw = S(44);
             if (bx + fw <= tx0 + tw0)
-                DrawRoundButton(g, new Rectangle(bx, by + (playS - bh) / 2, fw, bh), false, false, delegate { Music.AddFolder(); Invalidate(); }, "music_folder", "", I18n.T("islandPageFolder"), pal);
+                DrawRoundButton(g, new Rectangle(bx, by + (playS - bh) / 2, fw, bh), false, false, delegate { Music.AddFolder(); Invalidate(); }, "music_folder", "", I18n.T("islandPageFolder"), pal, mp, I18n.T("islandMusicTipFolder"));
         }
+
+        // 歌词区：控制按钮下方显示当前/下一句歌词；没有 .lrc 时显示「暂无歌词」
+        int lyY = by + playS + S(6);
+        if (lyY + S(16) <= r.Bottom - S(6))
+        {
+            int lyMaxW = Math.Max(S(80), tw0 - S(10));
+            if (!Music.HasLyrics)
+            {
+                string noLrc = I18n.T("islandPageNoLyrics");
+                using (Font fl = F(9.2f, FontStyle.Regular))
+                {
+                    float lw = MW(g, noLrc, fl);
+                    Txt(g, noLrc, fl, pal.Sub, tx0 + (tw0 - lw) / 2f, lyY + S(5));
+                }
+            }
+            else
+            {
+                string nowL = (Music.LrcNow ?? "").Trim();
+                string nextL = (Music.LrcNext ?? "").Trim();
+                using (Font f1 = F(10.2f, FontStyle.Bold))
+                using (Font f2 = F(8.6f, FontStyle.Regular))
+                {
+                    float lineY = lyY;
+                    if (nowL.Length > 0)
+                    {
+                        string show1 = ClipToWidth(g, nowL, f1, lyMaxW);
+                        float w1 = MW(g, show1, f1);
+                        Txt(g, show1, f1, MixColor(pal.Accent, pal.Text, light ? 0.05f : 0.42f), tx0 + (tw0 - w1) / 2f, lineY);
+                        lineY += f1.GetHeight() + S(1);
+                    }
+                    if (nextL.Length > 0 && lineY + f2.GetHeight() <= r.Bottom - S(6))
+                    {
+                        string show2 = ClipToWidth(g, nextL, f2, lyMaxW);
+                        float w2 = MW(g, show2, f2);
+                        Txt(g, show2, f2, pal.Sub, tx0 + (tw0 - w2) / 2f, lineY);
+                    }
+                }
+            }
+        }
+        DrawMusicTip(g, r, pal, light, left, right);
     }
 
     // ---- 岛内页：待办（仅喝水 + 活动提醒）----
@@ -4296,7 +4394,7 @@ void ShowItemMenu(HitItem h)
                 Txt(g, txt, f, on ? pal.Text : pal.Sub, sr.X + (sr.Width - tw) / 2f, sr.Y + (sr.Height - f.GetHeight()) / 2f + S(0.5f));
             }
             string tab = i == 0 ? "hour" : "day";
-            AddHit(sr, i == 0 ? "wx_hour" : "wx_day", delegate { weatherTab = tab; weatherHourOffset = 0; Invalidate(); });
+            AddHit(sr, i == 0 ? "wx_hour" : "wx_day", delegate { weatherTab = tab; weatherHourOffset = 0; weatherDaySel = 0; Invalidate(); });
         }
     }
 
@@ -4332,9 +4430,28 @@ void ShowItemMenu(HitItem h)
     {
         get
         {
+            CsDay d; bool isToday;
+            if (SelectedWeatherDay(out d, out isToday) && !isToday)
+            {
+                double dt = (d.Hi + d.Lo) / 2.0;
+                return OutfitBandKeys[OutfitBandIndex(dt)];
+            }
             double t;
             return TryWeatherTemp(CsWeather.Current, out t) ? OutfitBandKeys[OutfitBandIndex(t)] : "";
         }
+    }
+
+    // 当前天气建议对应的日期：时段页/今天用实时数据，7 日页选中未来某天则用当日高低温
+    bool SelectedWeatherDay(out CsDay day, out bool isToday)
+    {
+        day = null; isToday = true;
+        CsWeatherInfo w = CsWeather.Current;
+        if (w == null || w.Daily == null || w.Daily.Count == 0) return false;
+        int idx = weatherTab == "day" ? weatherDaySel : 0;
+        if (idx < 0 || idx >= w.Daily.Count) idx = 0;
+        day = w.Daily[idx];
+        isToday = weatherTab != "day" || idx == 0;
+        return true;
     }
 
     static int OutfitBandIndex(double t)
@@ -4440,6 +4557,27 @@ void ShowItemMenu(HitItem h)
 
     static bool OutfitRainy(CsWeatherInfo w) { return WeatherRainLikely(w); }
 
+    // 指定日期的出行建议：今天沿用实时/逐小时判断；未来某天按当日天气码与当日最高紫外线
+    static bool WeatherRainLikelyDay(CsWeatherInfo w, CsDay d, bool today)
+    {
+        if (today)
+        {
+            if (WeatherRainLikely(w)) return true;
+            if (d != null && (IsRainCode(d.Code) || d.Glyph == "☂" || d.Glyph == "⚡")) return true;
+            return false;
+        }
+        if (d == null) return false;
+        return IsRainCode(d.Code) || d.Glyph == "☂" || d.Glyph == "⚡";
+    }
+
+    static bool SunUmbrellaRecommendedDay(CsWeatherInfo w, CsDay d, bool today)
+    {
+        if (today) return SunUmbrellaRecommended(w);
+        if (d == null || d.UvMax < 0) return false;
+        if (d.UvMax >= 6) return true;
+        return d.UvMax >= 5 && (d.Code == 0 || d.Code == 1);
+    }
+
     public static bool WeatherRainLikelyForProbe(CsWeatherInfo w) { return WeatherRainLikely(w); }
     public static bool SunUmbrellaRecommendedForProbe(CsWeatherInfo w) { return SunUmbrellaRecommended(w); }
 
@@ -4449,8 +4587,10 @@ void ShowItemMenu(HitItem h)
         {
             CsWeatherInfo w = CsWeather.Current;
             if (w == null) return "";
-            if (WeatherRainLikely(w)) return "rain";
-            return SunUmbrellaRecommended(w) ? "sun" : "none";
+            CsDay d; bool isToday;
+            CsDay sel = SelectedWeatherDay(out d, out isToday) ? d : null;
+            if (WeatherRainLikelyDay(w, sel, isToday)) return "rain";
+            return SunUmbrellaRecommendedDay(w, sel, isToday) ? "sun" : "none";
         }
     }
 
@@ -4797,7 +4937,7 @@ void ShowItemMenu(HitItem h)
         finally { g.SmoothingMode = old; }
     }
 
-    void DrawOutfitSummary(Graphics g, Rectangle seg, CsWeatherInfo w, double temp, int band, IslandPalette.Spec pal, bool light, Color tint)
+    void DrawOutfitSummary(Graphics g, Rectangle seg, CsWeatherInfo w, double temp, int band, bool rainy, IslandPalette.Spec pal, bool light, Color tint)
     {
         int badgeD = S(26);
         int badgeX = seg.X + S(9), badgeY = seg.Y + (seg.Height - badgeD) / 2;
@@ -4824,7 +4964,6 @@ void ShowItemMenu(HitItem h)
             int textW = (int)Math.Ceiling(Math.Max(titleW, labelW)) + S(3);
 
             List<string> items = new List<string>(OutfitItems[band]);
-            bool rainy = OutfitRainy(w);
             if (rainy)
             {
                 if (items.Count < 4) items.Add("umbrella");
@@ -4876,7 +5015,7 @@ void ShowItemMenu(HitItem h)
     }
 
     // 合并成一行：着装建议 + 带伞建议 + 紫外线 + 空气质量
-    void DrawWeatherSummary(Graphics g, Rectangle card, CsWeatherInfo w, double temp, int band, IslandPalette.Spec pal, bool light)
+    void DrawWeatherSummary(Graphics g, Rectangle card, CsWeatherInfo w, CsDay day, bool isToday, double temp, int band, IslandPalette.Spec pal, bool light)
     {
         Color tint = OutfitAccent(band);
         SmoothingMode old = g.SmoothingMode;
@@ -4894,8 +5033,9 @@ void ShowItemMenu(HitItem h)
             int outfitW = (int)Math.Round(card.Width * 0.385f);
             Rectangle outfitSeg = new Rectangle(card.X, card.Y, outfitW, card.Height);
             Rectangle adviceSeg = new Rectangle(card.X + outfitW, card.Y, card.Right - card.X - outfitW, card.Height);
-            DrawOutfitSummary(g, outfitSeg, w, temp, band, pal, light, tint);
-            DrawWeatherAdviceInto(g, adviceSeg, w, pal, light);
+            bool rainy = WeatherRainLikelyDay(w, day, isToday);
+            DrawOutfitSummary(g, outfitSeg, w, temp, band, rainy, pal, light, tint);
+            DrawWeatherAdviceInto(g, adviceSeg, w, day, isToday, pal, light);
             using (Pen dv = new Pen(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(26, 255, 255, 255), Math.Max(1f, Sf(1f))))
                 g.DrawLine(dv, adviceSeg.X, card.Y + S(11), adviceSeg.X, card.Bottom - S(11));
         }
@@ -4974,26 +5114,33 @@ void ShowItemMenu(HitItem h)
         int maxW = seg.Right - tx - S(4);
         if (maxW < S(24)) return;
         Color valCol = light ? MixColor(tint, Color.Black, 0.25f) : MixColor(tint, Color.White, 0.42f);
-        DrawAdviceText(g, title, FontStyle.Regular, pal.Sub, tx, seg.Y + S(9), maxW, 8.0f, 6.8f);
-        DrawAdviceText(g, val, FontStyle.Bold, valCol, tx, seg.Y + S(21), maxW, 11.4f, 8.2f);
-        DrawAdviceText(g, sub, FontStyle.Regular, pal.Sub, tx, seg.Y + S(38), maxW, 7.8f, 6.6f);
+        DrawAdviceText(g, title, FontStyle.Regular, pal.Sub, tx, seg.Y + S(6), maxW, 8.0f, 6.8f);
+        DrawAdviceText(g, val, FontStyle.Bold, valCol, tx, seg.Y + S(18), maxW, 11.4f, 8.2f);
+        DrawAdviceText(g, sub, FontStyle.Regular, pal.Sub, tx, seg.Y + S(34), maxW, 7.8f, 6.6f);
     }
 
-    void DrawWeatherAdviceInto(Graphics g, Rectangle area, CsWeatherInfo w, IslandPalette.Spec pal, bool light)
+    void DrawWeatherAdviceInto(Graphics g, Rectangle area, CsWeatherInfo w, CsDay day, bool isToday, IslandPalette.Spec pal, bool light)
     {
-        bool rainy = WeatherRainLikely(w);
-        bool sunUmb = !rainy && SunUmbrellaRecommended(w);
+        bool rainy = WeatherRainLikelyDay(w, day, isToday);
+        bool sunUmb = !rainy && SunUmbrellaRecommendedDay(w, day, isToday);
         Color uTint = rainy ? Color.FromArgb(58, 130, 220) : (sunUmb ? Color.FromArgb(238, 142, 48) : Color.FromArgb(64, 168, 136));
         string uVal = I18n.T(rainy ? "islandAdviceUmbrellaRain" : (sunUmb ? "islandAdviceUmbrellaSun" : "islandAdviceUmbrellaNone"));
         string uSub = I18n.T(rainy ? "islandAdviceUmbrellaRainSub" : (sunUmb ? "islandAdviceUmbrellaSunSub" : "islandAdviceUmbrellaNoneSub"));
 
-        bool hasUv = w != null && w.Uv >= 0;
-        string uvKey = hasUv ? UvLevelKey(w.Uv) : "";
+        bool useToday = isToday || day == null || w == null;
+        double uvShow = -1, uvMaxShow = -1;
+        if (useToday)
+        {
+            if (w != null) { uvShow = w.Uv; uvMaxShow = w.UvMax; }
+        }
+        else uvShow = day.UvMax;
+        bool hasUv = uvShow >= 0;
+        string uvKey = hasUv ? UvLevelKey(uvShow) : "";
         Color uvTint = hasUv ? UvAccent(uvKey) : Color.FromArgb(120, 132, 152);
-        string uvVal = hasUv ? I18n.F("islandAdviceUvValueFmt", Math.Round(w.Uv).ToString("0"), I18n.T("islandAdviceUv_" + uvKey)) : I18n.T("islandAdviceNoData");
-        string uvSub = (hasUv && w.UvMax >= 0) ? I18n.F("islandAdviceUvMaxFmt", Math.Round(w.UvMax).ToString("0")) : "";
+        string uvVal = hasUv ? I18n.F("islandAdviceUvValueFmt", Math.Round(uvShow).ToString("0"), I18n.T("islandAdviceUv_" + uvKey)) : I18n.T("islandAdviceNoData");
+        string uvSub = (useToday && hasUv && uvMaxShow >= 0) ? I18n.F("islandAdviceUvMaxFmt", Math.Round(uvMaxShow).ToString("0")) : "";
 
-        bool hasAqi = w != null && w.Aqi >= 0;
+        bool hasAqi = useToday && w != null && w.Aqi >= 0;
         string aKey = hasAqi ? AqiLevelKey(w.Aqi) : "";
         Color aTint = hasAqi ? AqiAccent(aKey) : Color.FromArgb(120, 132, 152);
         string aVal = hasAqi ? I18n.F("islandAdviceAqiValueFmt", I18n.T("islandAdviceAqi_" + aKey), w.Aqi.ToString()) : I18n.T("islandAdviceNoData");
@@ -5074,8 +5221,11 @@ void ShowItemMenu(HitItem h)
 
         string updatedH = (AppData.WeatherStamp > 0) ? new DateTime(AppData.WeatherStamp).ToString("HH:mm") : "--:--";
         string footL = I18n.F("islandPageWeatherUpdatedFmt", updatedH);
-        int footY = r.Bottom - S(22);
-        int cyTop = top + S(31);
+        int footY = r.Bottom - S(19);
+        int cyTop = top + S(29);
+        int summaryH = S(52);
+        int summaryY = footY - S(6) - summaryH;
+        int cardsMaxH = Math.Max(S(64), summaryY - S(6) - cyTop);
 
         if (weatherTab == "hour")
         {
@@ -5103,7 +5253,7 @@ void ShowItemMenu(HitItem h)
             {
                 int gap = S(7);
                 int cellW = (right - left - gap * 5) / 6;
-                int cellH = Math.Min(S(106), footY - S(8) - cyTop);
+                int cellH = Math.Min(S(84), cardsMaxH);
                 int start = baseIdx + weatherHourOffset;
                 DateTime nowH = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day, DateTime.Now.Hour, 0, 0);
                 for (int i = 0; i < 6; i++)
@@ -5123,24 +5273,24 @@ void ShowItemMenu(HitItem h)
                             g.DrawPath(pen, cp);
                     }
                     int ccx = cr.X + cr.Width / 2;
-                    using (Font ft = F(9.8f, isNow ? FontStyle.Bold : FontStyle.Regular))
+                    using (Font ft = F(9.4f, isNow ? FontStyle.Bold : FontStyle.Regular))
                     {
                         string tl = isNow ? I18n.T("islandPageWeatherNow") : h.Time.ToString("HH:mm");
                         float tw = MW(g, tl, ft);
-                        Txt(g, tl, ft, isNow ? MixColor(pal.Accent, Color.White, light ? 0f : 0.45f) : pal.Sub, ccx - tw / 2f, cr.Y + S(7));
+                        Txt(g, tl, ft, isNow ? MixColor(pal.Accent, Color.White, light ? 0f : 0.45f) : pal.Sub, ccx - tw / 2f, cr.Y + S(5));
                     }
-                    float wisz = S(25);
-                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(24), wisz, wisz), h.Glyph, true, pal);
-                    using (Font ftt = F(15.5f, FontStyle.Bold))
+                    float wisz = S(23);
+                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(19), wisz, wisz), h.Glyph, true, pal);
+                    using (Font ftt = F(14.6f, FontStyle.Bold))
                     {
                         float tw = MW(g, h.Temp, ftt);
-                        Txt(g, h.Temp, ftt, pal.Text, ccx - tw / 2f, cr.Y + S(51));
+                        Txt(g, h.Temp, ftt, pal.Text, ccx - tw / 2f, cr.Y + S(44));
                     }
-                    using (Font fr = F(8.8f, FontStyle.Regular))
+                    using (Font fr = F(8.4f, FontStyle.Regular))
                     {
                         string rainTxt = I18n.F("islandPagePrecipFmt", h.Precip);
                         float tw = MW(g, rainTxt, fr);
-                        Txt(g, rainTxt, fr, pal.Sub, ccx - tw / 2f, cr.Y + cr.Height - S(20));
+                        Txt(g, rainTxt, fr, pal.Sub, ccx - tw / 2f, cr.Y + cr.Height - S(18));
                     }
                 }
             }
@@ -5161,7 +5311,8 @@ void ShowItemMenu(HitItem h)
             {
                 int gap = S(7);
                 int cellW = (right - left - gap * 6) / 7;
-                int cellH = Math.Min(S(105), footY - S(8) - cyTop);
+                int cellH = Math.Min(S(84), cardsMaxH);
+                if (weatherDaySel < 0 || weatherDaySel >= ds.Count) weatherDaySel = 0;
                 double mn = ds[0].Lo, mx = ds[0].Hi;
                 for (int i = 1; i < ds.Count; i++) { if (ds[i].Lo < mn) mn = ds[i].Lo; if (ds[i].Hi > mx) mx = ds[i].Hi; }
                 if (mx - mn < 1) mx = mn + 1;
@@ -5170,43 +5321,44 @@ void ShowItemMenu(HitItem h)
                     CsDay d = ds[i];
                     Rectangle cr = new Rectangle(left + i * (cellW + gap), cyTop, cellW, cellH);
                     bool isToday = d.Date.Date == DateTime.Today;
+                    bool isSel = i == weatherDaySel;
                     using (GraphicsPath cp = HubForm.RoundedPath(cr, S(14)))
                     {
-                        Color bg = isToday
+                        Color bg = isSel
                             ? (light ? MixColor(pal.Bg1, pal.Accent, 0.14f) : MixColor(pal.Bg2, pal.Accent, 0.17f))
                             : (light ? Color.FromArgb(14, pal.Text) : Color.FromArgb(12, 255, 255, 255));
                         using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, cp);
-                        using (Pen pen = new Pen(isToday ? Color.FromArgb(86, pal.Accent) : (light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(16, 255, 255, 255)), Math.Max(1f, Sf(1f))))
+                        using (Pen pen = new Pen(isSel ? Color.FromArgb(isSel ? 150 : 86, pal.Accent) : (light ? Color.FromArgb(18, pal.Text) : Color.FromArgb(16, 255, 255, 255)), isSel ? Math.Max(1.4f, Sf(1.4f)) : Math.Max(1f, Sf(1f))))
                             g.DrawPath(pen, cp);
                     }
                     int ccx = cr.X + cr.Width / 2;
-                    using (Font fd = F(10.6f, FontStyle.Bold))
+                    using (Font fd = F(9.8f, FontStyle.Bold))
                     {
                         string dn = WeekName(d.Date, true);
                         float tw = MW(g, dn, fd);
-                        Txt(g, dn, fd, isToday ? MixColor(pal.Accent, Color.White, light ? 0f : 0.5f) : pal.Text, ccx - tw / 2f, cr.Y + S(6));
+                        Txt(g, dn, fd, isSel ? MixColor(pal.Accent, Color.White, light ? 0f : 0.5f) : pal.Text, ccx - tw / 2f, cr.Y + S(4));
                     }
-                    using (Font fdt = F(8.2f, FontStyle.Regular))
+                    using (Font fdt = F(7.8f, FontStyle.Regular))
                     {
                         string dt = d.Date.ToString("MM/dd");
                         float tw = MW(g, dt, fdt);
-                        Txt(g, dt, fdt, pal.Sub, ccx - tw / 2f, cr.Y + S(20));
+                        Txt(g, dt, fdt, pal.Sub, ccx - tw / 2f, cr.Y + S(16));
                     }
-                    float wisz = S(23);
-                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(32), wisz, wisz), d.Glyph, true, pal);
-                    using (Font fh = F(13f, FontStyle.Bold))
-                    using (Font fl = F(9.6f, FontStyle.Regular))
+                    float wisz = S(20);
+                    DrawWxIcon(g, new RectangleF(ccx - wisz / 2f, cr.Y + S(26), wisz, wisz), d.Glyph, true, pal);
+                    using (Font fh = F(11.8f, FontStyle.Bold))
+                    using (Font fl = F(8.8f, FontStyle.Regular))
                     {
                         string hi = Math.Round(d.Hi).ToString("0") + "°";
                         string lo = Math.Round(d.Lo).ToString("0") + "°";
                         float hw = MW(g, hi, fh), lw = MW(g, lo, fl);
-                        float sx = ccx - (hw + S(5) + lw) / 2f;
-                        Txt(g, hi, fh, pal.Text, sx, cr.Y + S(57));
-                        Txt(g, lo, fl, pal.Sub, sx + hw + S(5), cr.Y + S(60));
+                        float sx = ccx - (hw + S(4) + lw) / 2f;
+                        Txt(g, hi, fh, pal.Text, sx, cr.Y + S(48));
+                        Txt(g, lo, fl, pal.Sub, sx + hw + S(4), cr.Y + S(51));
                     }
                     // 温度区间条
                     int barW = Math.Min(S(44), Math.Max(S(20), cellW - S(24)));
-                    int barX = ccx - barW / 2, barY = cr.Y + S(84);
+                    int barX = ccx - barW / 2, barY = cr.Y + S(70);
                     Rectangle track = new Rectangle(barX, barY, barW, S(3));
                     using (GraphicsPath tp = HubForm.RoundedPath(track, S(2)))
                     using (SolidBrush tb = new SolidBrush(light ? Color.FromArgb(26, pal.Text) : Color.FromArgb(28, 255, 255, 255))) g.FillPath(tb, tp);
@@ -5226,25 +5378,33 @@ void ShowItemMenu(HitItem h)
                         }
                     }
                     finally { g.Restore(gs); }
+                    int dayIdx = i;
+                    AddHit(cr, "wx_day_" + i, delegate { weatherDaySel = dayIdx; weatherHourOffset = 0; Invalidate(); });
                 }
             }
         }
 
-        // 着装建议 + 带伞建议 + 紫外线 + 空气质量合并为一行；天气页高度相应收紧到 ExpHWeather
-        double outfitTemp;
-        bool hasOutfit = TryWeatherTemp(w, out outfitTemp);
+        // 着装建议 + 带伞建议 + 紫外线 + 空气质量合并为一行；支持选中 7 日中的某天查看着装建议
+        CsDay selDay; bool selToday = true;
+        SelectedWeatherDay(out selDay, out selToday);
+        double outfitTemp = 0;
+        bool hasOutfit;
+        if (selDay != null && !selToday)
+        {
+            outfitTemp = (selDay.Hi + selDay.Lo) / 2.0;
+            hasOutfit = true;
+        }
+        else hasOutfit = TryWeatherTemp(w, out outfitTemp);
         if (hasOutfit)
         {
-            int summaryH = S(60);
-            int summaryY = footY - S(8) - summaryH;
-            DrawWeatherSummary(g, new Rectangle(left, summaryY, right - left, summaryH), w, outfitTemp, OutfitBandIndex(outfitTemp), pal, light);
+            DrawWeatherSummary(g, new Rectangle(left, summaryY, right - left, summaryH), w, selDay, selToday, outfitTemp, OutfitBandIndex(outfitTemp), pal, light);
         }
 
         // 页脚
         using (Font ff = F(8.5f, FontStyle.Regular))
         {
             Txt(g, footL, ff, MixColor(pal.Sub, pal.Bg2, 0.25f), left, footY);
-            string rightTxt = weatherTab == "hour" ? I18n.T("islandPageWeatherSwipe") : I18n.T("islandPageWeatherBar");
+            string rightTxt = weatherTab == "hour" ? I18n.T("islandPageWeatherSwipe") : I18n.T("islandPageWeatherDayTip");
             float rw = MW(g, rightTxt, ff);
             Txt(g, rightTxt, ff, MixColor(pal.Sub, pal.Bg2, 0.25f), right - rw, footY);
             if (weatherTab == "hour")
@@ -5335,7 +5495,7 @@ void ShowItemMenu(HitItem h)
         DrawRail(g, r, pal, mp, out hoverRail);
         tagSlots.Clear();
 
-        if (modulePage == "music") PaintMusicPage(g, r, pal, left, right, top);
+        if (modulePage == "music") PaintMusicPage(g, r, pal, left, right, top, mp);
         else if (modulePage == "todo") PaintTodoPage(g, r, pal, left, right, top);
         else if (modulePage == "weather") PaintWeatherPage(g, r, pal, left, right, top);
         else if (msgCenterOpen) PaintMsgCenterPage(g, r, pal, left, right, top);
@@ -5587,6 +5747,22 @@ static class IslandIcons
                     case "todo":
                         g.DrawRectangle(p, r.X + r.Width * 4 / 24f, r.Y + r.Height * 4 / 24f, r.Width * 16 / 24f, r.Height * 16 / 24f);
                         g.DrawLines(p, new PointF[] { Pt(r, 8, 12.5f), Pt(r, 11, 15.5f), Pt(r, 16.5f, 9) });
+                        break;
+                    case "bell":
+                        using (GraphicsPath bp = new GraphicsPath())
+                        {
+                            bp.AddLine(Pt(r, 5.5f, 16.5f), Pt(r, 6.8f, 15.2f));
+                            bp.AddLine(Pt(r, 6.8f, 15.2f), Pt(r, 6.8f, 11));
+                            bp.AddBezier(Pt(r, 6.8f, 11), Pt(r, 6.8f, 6.8f), Pt(r, 8.8f, 4.5f), Pt(r, 12, 4.5f));
+                            bp.AddBezier(Pt(r, 12, 4.5f), Pt(r, 15.2f, 4.5f), Pt(r, 17.2f, 6.8f), Pt(r, 17.2f, 11));
+                            bp.AddLine(Pt(r, 17.2f, 11), Pt(r, 17.2f, 15.2f));
+                            bp.AddLine(Pt(r, 17.2f, 15.2f), Pt(r, 18.5f, 16.5f));
+                            bp.AddLine(Pt(r, 18.5f, 16.5f), Pt(r, 5.5f, 16.5f));
+                            bp.CloseFigure();
+                            g.DrawPath(p, bp);
+                        }
+                        g.DrawLine(p, Pt(r, 12, 2.8f), Pt(r, 12, 4.5f));
+                        g.DrawArc(p, r.X + r.Width * 9.4f / 24f, r.Y + r.Height * 17.5f / 24f, r.Width * 5.2f / 24f, r.Height * 4f / 24f, 0, 180);
                         break;
                     case "search":
                         g.DrawEllipse(p, r.X + r.Width * 3.5f / 24f, r.Y + r.Height * 3.5f / 24f, r.Width * 12 / 24f, r.Height * 12 / 24f);

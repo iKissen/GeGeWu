@@ -8759,6 +8759,7 @@ static class CsUi
         public int Code;
         public double Lo, Hi;
         public string Glyph = "☀";
+        public double UvMax = -1;   // 当日最高紫外线指数（-1=暂无）
     }
 
     class CsWeatherInfo
@@ -8818,7 +8819,8 @@ static class CsUi
             if (!force && Current != null && AppData.WeatherStamp > 0 &&
                 (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6 &&
                 Current.Daily.Count > 0 && Current.Hourly.Count > 0 &&
-                Current.Uv >= 0 && Current.UvMax >= 0 && Current.Aqi >= 0) return;
+                Current.Uv >= 0 && Current.UvMax >= 0 && Current.Aqi >= 0 &&
+                Current.Daily[0].UvMax >= 0) return;
             _busy = true;
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -8968,12 +8970,16 @@ static class CsUi
                         d.Hi = hi;
                         d.Lo = lo;
                         d.Glyph = GlyphOf(cv);
-                        info.Daily.Add(d);
-                        if (i == 0 && i < duvs.Length)
+                        if (i < duvs.Length)
                         {
                             double uvm;
-                            if (double.TryParse(duvs[i], System.Globalization.NumberStyles.Float, inv, out uvm)) info.UvMax = uvm;
+                            if (double.TryParse(duvs[i], System.Globalization.NumberStyles.Float, inv, out uvm))
+                            {
+                                d.UvMax = uvm;
+                                if (i == 0) info.UvMax = uvm;
+                            }
                         }
+                        info.Daily.Add(d);
                     }
                 }
             }
@@ -9007,6 +9013,7 @@ static class CsUi
                   .Append(d.Code).Append(',')
                   .Append(d.Lo.ToString("0.#", inv)).Append(',')
                   .Append(d.Hi.ToString("0.#", inv));
+                if (d.UvMax >= 0) sb.Append(',').Append(d.UvMax.ToString("0.#", inv));
             }
             return sb.ToString();
         }
@@ -9047,6 +9054,10 @@ static class CsUi
                         if (!double.TryParse(p[3], System.Globalization.NumberStyles.Float, inv, out hi)) continue;
                         CsDay d = new CsDay();
                         d.Date = dt; d.Code = cv; d.Lo = lo; d.Hi = hi; d.Glyph = GlyphOf(cv);
+                        if (p.Length > 4)
+                        {
+                            double uv; if (double.TryParse(p[4], System.Globalization.NumberStyles.Float, inv, out uv)) d.UvMax = uv;
+                        }
                         info.Daily.Add(d);
                     }
                 }

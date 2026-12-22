@@ -20,6 +20,8 @@ static class Music
     public static bool HasTrack, Playing;
     public static int PosSec, LenSec;
     public static int Index = -1;
+    public static bool HasLyrics;
+    public static string LrcPrev = "", LrcNow = "", LrcNext = "";
     public static string[] PlaylistNames = new string[0];
     public static Action Toggle, Next, Prev;
 
@@ -267,6 +269,7 @@ class MusicForm : Form
         waveTimer.Tick += delegate { wavePhase += 0.16; if (lyricsRect.Width > 4) Invalidate(new Rectangle(lyricsRect.X, lyricsRect.Y, lyricsRect.Width, lyricsRect.Height)); };
         FormClosed += delegate { try { tick.Stop(); tick.Dispose(); } catch { } try { waveTimer.Stop(); waveTimer.Dispose(); } catch { } StopInternal();
             Music.HasTrack = false; Music.Playing = false; Music.Track = ""; Music.Artist = ""; Music.PosSec = 0; Music.LenSec = 0;
+            Music.HasLyrics = false; Music.LrcPrev = ""; Music.LrcNow = ""; Music.LrcNext = "";
             Music.Toggle = null; Music.Next = null; Music.Prev = null; };
         LayoutInner();
         SetVolume();
@@ -550,6 +553,13 @@ class MusicForm : Form
         now.Text = title;
         artist.Text = singer;
         lrc = LoadLrc(path);
+        Music.HasLyrics = lrc != null && lrc.Count > 0;
+        Music.LrcPrev = ""; Music.LrcNow = ""; Music.LrcNext = "";
+        if (Music.HasLyrics)
+        {
+            Music.LrcNow = lrc[0].Text;
+            Music.LrcNext = lrc.Count > 1 ? lrc[1].Text : "";
+        }
         try { if (cover != null) { cover.Dispose(); } } catch { }
         cover = LoadCover(path);
         lrcPrev.Text = ""; lrcNext.Text = ""; lrcNow.Text = "";
@@ -560,6 +570,8 @@ class MusicForm : Form
     void ApplyDisplayMode()
     {
         bool hasLrc = lrc != null && lrc.Count > 0;
+        Music.HasLyrics = hasLrc;
+        if (!hasLrc) { Music.LrcPrev = ""; Music.LrcNow = ""; Music.LrcNext = ""; }
         mode = hasLrc ? 0 : (cover != null ? 1 : 2);
         bool showLrcLabels = mode == 0;
         lrcPrev.Visible = showLrcLabels;
@@ -828,13 +840,22 @@ class MusicForm : Form
 
     void UpdateLrc(long pos)
     {
-        if (mode != 0) return;
-        if (lrc.Count == 0) return;
+        Music.HasLyrics = lrc != null && lrc.Count > 0;
+        if (mode != 0 || lrc == null || lrc.Count == 0)
+        {
+            Music.LrcPrev = ""; Music.LrcNow = ""; Music.LrcNext = "";
+            return;
+        }
         int idx = -1;
         for (int i = 0; i < lrc.Count; i++) { if (lrc[i].Ms <= pos) idx = i; else break; }
         lrcPrev.Text = idx > 0 ? lrc[idx - 1].Text : "";
         lrcNow.Text = idx >= 0 ? lrc[idx].Text : "";
         lrcNext.Text = idx >= 0 && idx + 1 < lrc.Count ? lrc[idx + 1].Text : "";
+        // 同步给灵动岛：歌词开始前先展示首句，避免空白
+        int cur = idx >= 0 ? idx : 0;
+        Music.LrcPrev = cur > 0 ? lrc[cur - 1].Text : "";
+        Music.LrcNow = lrc[cur].Text;
+        Music.LrcNext = cur + 1 < lrc.Count ? lrc[cur + 1].Text : "";
     }
 
     void SyncIsland()
