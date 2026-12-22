@@ -86,9 +86,74 @@ namespace DesktopGrids
         public string UserAgent = "";        // 浏览器接管时透传的 User-Agent
         public string SelectedFiles = "";    // BT 种子内只下载这些文件（相对路径，| 分隔；空=全部）
 
+        // 计时字段：ElapsedMs 为累计有效下载时长（暂停/退出期间不计），TimedBase 为启用计时前已完成的字节数；
+        // 老版本数据库没有 elapsedMs 字段，载入时把已有 Done 记为 TimedBase，避免把历史字节算进本次平均速率。
+        public long ElapsedMs = 0;
+        public long TimedBase = 0;
+        public bool HasElapsedField = false;
         // 运行时字段，不持久化
         public double Speed = 0;            // 字节 / 秒
         public long SpeedBase = 0;
+        bool timingOn = false;
+        long timingSince = 0;
+
+        public void BeginTiming()
+        {
+            lock (this)
+            {
+                if (timingOn) return;
+                timingOn = true;
+                timingSince = DateTime.UtcNow.Ticks;
+            }
+        }
+
+        // 把已运行片段结算进 ElapsedMs，同时保持计时继续；定期持久化前调用，异常退出最多丢 1 秒
+        public void SyncTiming()
+        {
+            lock (this)
+            {
+                if (!timingOn) return;
+                long now = DateTime.UtcNow.Ticks;
+                long ms = (now - timingSince) / TimeSpan.TicksPerMillisecond;
+                if (ms > 0)
+                {
+                    ElapsedMs += ms;
+                    timingSince += ms * TimeSpan.TicksPerMillisecond;
+                }
+            }
+        }
+
+        public void EndTiming()
+        {
+            lock (this)
+            {
+                if (!timingOn) return;
+                long now = DateTime.UtcNow.Ticks;
+                long ms = (now - timingSince) / TimeSpan.TicksPerMillisecond;
+                if (ms > 0) ElapsedMs += ms;
+                timingOn = false;
+                timingSince = 0;
+            }
+        }
+
+        public long TotalElapsedMs()
+        {
+            lock (this)
+            {
+                long ms = ElapsedMs;
+                if (timingOn)
+                {
+                    long now = DateTime.UtcNow.Ticks;
+                    ms += Math.Max(0, (now - timingSince) / TimeSpan.TicksPerMillisecond);
+                }
+                return Math.Max(0, ms);
+            }
+        }
+
+        public long TimedBytes()
+        {
+            return Math.Max(0, Done - TimedBase);
+        }
 
         public bool Running { get { return Status == "running"; } }
         public bool FinishedOk { get { return Status == "done"; } }
@@ -176,6 +241,8 @@ namespace DesktopGrids
             sb.Append("parts=").Append(t.Parts).Append("\n");
             sb.Append("kind=").Append(t.Kind).Append("\n");
             sb.Append("btPieces=").Append(t.BtPieces).Append("\n");
+            sb.Append("elapsedMs=").Append(t.ElapsedMs).Append("\n");
+            sb.Append("timedBase=").Append(t.TimedBase).Append("\n");
             if (!string.IsNullOrEmpty(t.Referer)) sb.Append("referer=").Append(t.Referer).Append("\n");
             if (!string.IsNullOrEmpty(t.UserAgent)) sb.Append("ua=").Append(t.UserAgent).Append("\n");
             if (!string.IsNullOrEmpty(t.SelectedFiles)) sb.Append("selFiles=").Append(t.SelectedFiles).Append("\n");
@@ -270,6 +337,35 @@ namespace DesktopGrids
                     Save();   // 写库，同时把 dm.ini 里的 [task] 段清掉
                 }
 
+                // 老版本记录没有计时字段：对已开始过的任务用「添加时间 → 当前/完成时间」粗补总用时，
+// 避免升级时把已有字节当作 0 耗时；从未开始的任务保持 0。已完成但同分钟无差值的保留 —。
+                foreach (DmTask t in Tasks)
+                {
+                    if (!t.HasElapsedField)
+                    {
+                        t.ElapsedMs = 0;
+                        t.TimedBase = 0;
+                        t.HasElapsedField = true;
+                        bool started = t.Done > 0 || t.Status == "done" || t.Status == "paused" || t.Status == "error";
+                        if (started)
+                        {
+                            DateTime added, end = DateTime.Now, fin;
+                            if (DateTime.TryParse(t.Added, out added))
+                            {
+                                if (t.Status == "done" && DateTime.TryParse(t.Finished, out fin)) end = fin;
+                                if (end > added)
+                                {
+                                    double ms = (end - added).TotalMilliseconds;
+                                    long cap = 30L * 24 * 3600 * 1000;
+                                    if (ms > cap) ms = cap;
+                                    t.ElapsedMs = (long)ms;
+                                }
+                            }
+                            if (t.ElapsedMs <= 0 && t.Done > 0) t.TimedBase = t.Done;
+                        }
+                    }
+                }
+
                 // 上次异常退出时残留的 running 视为暂停，可由用户续传
                 foreach (DmTask t2 in Tasks) if (t2.Status == "running") { t2.Status = "paused"; t2.AutoPaused = true; }
             }
@@ -296,6 +392,8 @@ namespace DesktopGrids
             else if (k == "ua") t.UserAgent = v;
             else if (k == "selFiles") t.SelectedFiles = v;
             else if (k == "btPieces") t.BtPieces = v;
+            else if (k == "elapsedMs") { long x; if (long.TryParse(v, out x) && x >= 0) t.ElapsedMs = x; t.HasElapsedField = true; }
+            else if (k == "timedBase") { long x; if (long.TryParse(v, out x) && x >= 0) t.TimedBase = x; }
         }
 
         static int ClampInt(string v, int lo, int hi, int def)
@@ -408,6 +506,9 @@ namespace DesktopGrids
             t.Added = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
             t.Status = "queued";
             t.Connections = Connections;
+            t.ElapsedMs = 0;
+            t.TimedBase = 0;
+            t.HasElapsedField = true;
             Tasks.Insert(0, t);
             Save();
             return t;
@@ -417,6 +518,116 @@ namespace DesktopGrids
         {
             Tasks.Remove(t);
             Save();
+        }
+
+        // ---------- 已下载文件 / 文件夹清理 ----------
+        public static string SafeOutputName(string n)
+        {
+            if (string.IsNullOrEmpty(n)) return "";
+            foreach (char c in Path.GetInvalidFileNameChars()) n = n.Replace(c, '_');
+            n = n.Trim();
+            if (n == "" || n == "." || n == "..") return "";
+            return n;
+        }
+
+        // 返回任务可能落盘的所有路径（仅限保存目录内，避免误删外部文件）；BT 多文件为文件夹、单文件为文件
+        public static List<string> OutputPaths(DmTask t)
+        {
+            List<string> list = new List<string>();
+            if (t == null) return list;
+            string root = "";
+            try { root = Path.GetFullPath(SaveDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); } catch { return list; }
+            if (root.Length == 0) return list;
+            string[] raw;
+            if (t.Kind == "bt")
+            {
+                string sn = SafeOutputName(t.FileName);
+                if (sn == "")
+                    raw = new string[] { t.FullPath };
+                else
+                    raw = new string[] { Path.Combine(SaveDir, sn), t.FullPath };
+            }
+            else
+            {
+                raw = new string[] { t.FullPath, t.TempPath, t.FullPath + ".sha256" };
+            }
+            foreach (string p in raw)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                try
+                {
+                    string full = Path.GetFullPath(p);
+                    if (full.Length <= root.Length + 1) continue;
+                    if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!list.Contains(full)) list.Add(full);
+                }
+                catch { }
+            }
+            return list;
+        }
+
+        public static bool HasOutput(DmTask t)
+        {
+            foreach (string p in OutputPaths(t))
+            {
+                try { if (File.Exists(p) || Directory.Exists(p)) return true; } catch { }
+            }
+            return false;
+        }
+
+        public static bool OutputIsFolder(DmTask t)
+        {
+            foreach (string p in OutputPaths(t))
+            {
+                try { if (Directory.Exists(p)) return true; } catch { }
+            }
+            return false;
+        }
+
+        static void ClearReadOnly(string p)
+        {
+            try
+            {
+                FileAttributes a = File.GetAttributes(p);
+                if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(p, a & ~FileAttributes.ReadOnly);
+            }
+            catch { }
+        }
+
+        static void DeleteDirTree(string dir)
+        {
+            foreach (string f in Directory.GetFiles(dir))
+            {
+                ClearReadOnly(f);
+                File.Delete(f);
+            }
+            foreach (string d in Directory.GetDirectories(dir))
+            {
+                FileAttributes a = File.GetAttributes(d);
+                if ((a & FileAttributes.ReparsePoint) != 0) Directory.Delete(d, false);
+                else DeleteDirTree(d);
+            }
+            ClearReadOnly(dir);
+            Directory.Delete(dir, false);
+        }
+
+        public static bool DeleteOutputs(DmTask t, out string error)
+        {
+            error = "";
+            foreach (string p in OutputPaths(t))
+            {
+                try
+                {
+                    if (Directory.Exists(p)) DeleteDirTree(p);
+                    else if (File.Exists(p)) { ClearReadOnly(p); File.Delete(p); }
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                    return false;
+                }
+            }
+            return true;
         }
 
         public static int Count(string filter)
@@ -540,6 +751,7 @@ namespace DesktopGrids
             if (!on)
             {
                 timer.Stop();
+                foreach (DmTask t in DmData.Tasks) if (t.Running) t.EndTiming();
                 List<DmWorker> all;
                 List<BtClient> bts;
                 lock (sync) { all = new List<DmWorker>(active.Values); bts = new List<BtClient>(btActive.Values); }
@@ -682,6 +894,7 @@ namespace DesktopGrids
         {
             if (!enabled) return;
             if (t == null || t.Status == "running" || t.Status == "done") return;
+            t.BeginTiming();
             lock (sync)
             {
                 if (t.Kind == "bt") { StartBt(t); return; }
@@ -728,6 +941,7 @@ namespace DesktopGrids
             Thread th = new Thread(delegate()
             {
                 bool ok = bt.Run();
+                t.EndTiming();
                 lock (sync) btActive.Remove(t.Id);
                 if (t.Status != "paused" && t.Status != "error")
                 {
@@ -759,6 +973,7 @@ namespace DesktopGrids
             Thread th = new Thread(delegate()
             {
                 bool ok = h.Run();
+                t.EndTiming();
                 lock (sync) hlsActive.Remove(t.Id);
                 if (t.Status != "paused" && t.Status != "error")
                 {
@@ -822,6 +1037,7 @@ namespace DesktopGrids
         public static void Pause(DmTask t, bool auto)
         {
             if (t == null) return;
+            t.EndTiming();
             DmWorker w;
             BtClient bt;
             HlsDownloader hls;
@@ -879,7 +1095,15 @@ namespace DesktopGrids
 
         public static void RemoveTask(DmTask t)
         {
-            if (t == null) return;
+            string err;
+            RemoveTask(t, false, out err);
+        }
+
+        // deleteFiles=true 时同时删除已下载的文件 / BT 文件夹；任务仍在下载时先停止，后台等线程退出后再清理
+        public static bool RemoveTask(DmTask t, bool deleteFiles, out string error)
+        {
+            error = "";
+            if (t == null) return true;
             DmWorker w;
             BtClient bt;
             HlsDownloader hls;
@@ -887,8 +1111,47 @@ namespace DesktopGrids
             if (bt != null) bt.Paused = true;
             if (hls != null) hls.Paused = true;
             if (w != null) w.Stop(false);
+            t.EndTiming();
+            bool activeNow = w != null || bt != null || hls != null;
+            if (deleteFiles)
+            {
+                if (activeNow)
+                {
+                    DmData.Remove(t);
+                    Thread th = new Thread(delegate()
+                    {
+                        try
+                        {
+                            for (int i = 0; i < 600; i++)
+                            {
+                                bool still;
+                                lock (sync) still = active.ContainsKey(t.Id) || btActive.ContainsKey(t.Id) || hlsActive.ContainsKey(t.Id);
+                                if (!still) break;
+                                Thread.Sleep(100);
+                            }
+                            string err;
+                            if (!DmData.DeleteOutputs(t, out err)) { try { AppData.Log("删除下载文件失败：" + err); } catch { } }
+                        }
+                        catch { }
+                        Notify();
+                    });
+                    th.IsBackground = true;
+                    th.Name = "GeGeWu-Del-" + t.Id;
+                    th.Start();
+                    Notify();
+                    return true;
+                }
+                string de;
+                if (!DmData.DeleteOutputs(t, out de))
+                {
+                    error = de;
+                    Notify();
+                    return false;
+                }
+            }
             DmData.Remove(t);
             Notify();
+            return true;
         }
 
         static void Pump()
@@ -911,6 +1174,7 @@ namespace DesktopGrids
                     {
                         t.Speed = Math.Max(0, (t.Done - t.SpeedBase) * 1000.0 / span);
                         t.SpeedBase = t.Done;
+                        t.SyncTiming();
                     }
                     else t.Speed = 0;
                 }
@@ -1043,6 +1307,7 @@ namespace DesktopGrids
                 try { DoRun(); }
                 catch (Exception ex)
                 {
+                    t.EndTiming();
                     if (saveParts)
                     {
                         t.Status = "error";
@@ -1141,13 +1406,14 @@ namespace DesktopGrids
                 // 探测失败（HEAD 与 Range 都拿不到长度）且一个字节都没收到时，不能把 0 字节文件当成下载完成
                 if (got <= 0)
                 {
+                    t.EndTiming();
                     t.Status = "error";
                     t.Message = string.IsNullOrEmpty(t.Message)
                         ? I18n.T("dmNetFail") : t.Message;
                     DmData.Save();
                     return;
                 }
-                if (total > 0 && got < total) { t.Status = "error"; t.Message = "数据不完整，可继续下载补齐"; DmData.Save(); return; }
+                if (total > 0 && got < total) { t.EndTiming(); t.Status = "error"; t.Message = "数据不完整，可继续下载补齐"; DmData.Save(); return; }
 
                 try
                 {
@@ -1156,6 +1422,7 @@ namespace DesktopGrids
                     File.Move(temp, target);
                     t.Size = total > 0 ? total : got;
                     t.Done = t.Size;
+                    t.EndTiming();
                     t.Status = "done";
                     t.Message = "";
                     t.Finished = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
@@ -1236,6 +1503,7 @@ namespace DesktopGrids
                 t.SpeedBase = t.Done;
                 if (stop && saveParts)
                 {
+                    t.EndTiming();
                     t.Status = "paused";
                     t.Message = "";
                 }
@@ -1422,24 +1690,22 @@ namespace DesktopGrids
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             int W = Width, rh = Dpi.S(RowH);
-            int[] cx = { Dpi.S(14), (int)(W * 0.34), (int)(W * 0.45), (int)(W * 0.70), (int)(W * 0.84) };
+            int[] cx = { Dpi.S(14), (int)(W * 0.31), (int)(W * 0.41), (int)(W * 0.665), (int)(W * 0.765), (int)(W * 0.86) };
 
             using (Font hf = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
             using (SolidBrush hb = new SolidBrush(Theme.Hint))
             using (Pen line = new Pen(Theme.Border, 1))
             {
-                string[] heads = { I18n.T("dmHeadName"), I18n.T("dmHeadSize"), I18n.T("dmHeadProgress"), I18n.T("dmHeadStatus"), I18n.T("dmHeadEta"), I18n.T("dmHeadAdded") };
-                g.DrawString(heads[0], hf, hb, cx[0], Dpi.S(8));
-                g.DrawString(heads[1], hf, hb, cx[1], Dpi.S(8));
-                g.DrawString(heads[2], hf, hb, cx[2], Dpi.S(8));
-                g.DrawString(heads[3], hf, hb, cx[3], Dpi.S(8));
-                g.DrawString(heads[4], hf, hb, cx[4] + Dpi.S(2), Dpi.S(8));
+                string[] heads = { I18n.T("dmHeadName"), I18n.T("dmHeadSize"), I18n.T("dmHeadProgress"), I18n.T("dmHeadStatus"), I18n.T("dmHeadAvgTime"), I18n.T("dmHeadEta") };
+                for (int hi = 0; hi < heads.Length; hi++)
+                    g.DrawString(heads[hi], hf, hb, cx[hi] + (hi >= 4 ? Dpi.S(2) : 0), Dpi.S(8));
                 g.DrawLine(line, 0, Dpi.S(28), W, Dpi.S(28));
             }
 
             using (Font nf = new Font("Microsoft YaHei", 9.5f))
             using (Font bf = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold))
             using (Font sf = new Font("Microsoft YaHei", 8.5f))
+            using (Font af = new Font("Microsoft YaHei", 8f))
             {
                 for (int i = 0; i < shown.Count; i++)
                 {
@@ -1456,13 +1722,19 @@ namespace DesktopGrids
                     Color cc = DmCat.ColorOf(t.Category);
                     using (SolidBrush b = new SolidBrush(cc)) g.FillEllipse(b, cx[0] + Dpi.S(2), y + Dpi.S(14), Dpi.S(9), Dpi.S(9));
                     using (SolidBrush b = new SolidBrush(i == Selected ? Theme.Accent : Theme.Text))
+                    using (StringFormat ell = new StringFormat(StringFormatFlags.NoWrap))
                     {
-                        string nm = t.FileName;
-                        if (nm.Length > 30) nm = nm.Substring(0, 28) + "…";
-                        g.DrawString(nm, bf, b, cx[0] + Dpi.S(18), y + Dpi.S(6));
+                        ell.Trimming = StringTrimming.EllipsisCharacter;
+                        int nameW = Math.Max(Dpi.S(40), cx[1] - cx[0] - Dpi.S(26));
+                        g.DrawString(t.FileName, bf, b, new RectangleF(cx[0] + Dpi.S(18), y + Dpi.S(6), nameW, Dpi.S(20)), ell);
                     }
                     using (SolidBrush b = new SolidBrush(Theme.Hint))
-                        g.DrawString(Host(t.Url) + (t.Desc == "" ? "" : " · " + t.Desc), sf, b, cx[0] + Dpi.S(18), y + Dpi.S(27));
+                    using (StringFormat ell = new StringFormat(StringFormatFlags.NoWrap))
+                    {
+                        ell.Trimming = StringTrimming.EllipsisCharacter;
+                        int nameW = Math.Max(Dpi.S(40), cx[1] - cx[0] - Dpi.S(26));
+                        g.DrawString(Host(t.Url) + (t.Desc == "" ? "" : " · " + t.Desc), sf, b, new RectangleF(cx[0] + Dpi.S(18), y + Dpi.S(27), nameW, Dpi.S(18)), ell);
+                    }
 
                     using (SolidBrush b = new SolidBrush(Theme.Text))
                         g.DrawString(SizeText(t.Size), nf, b, cx[1], y + Dpi.S(14));
@@ -1487,13 +1759,40 @@ namespace DesktopGrids
                     using (SolidBrush b = new SolidBrush(t.Status == "error" ? Color.FromArgb(232, 96, 96) : (i == Selected ? Theme.Accent : Theme.Text)))
                     {
                         string st = t.StatusText();
-                        if (t.Running && t.Speed > 0) st += " · " + SizeText((long)t.Speed) + "/s";
-                        g.DrawString(st, nf, b, cx[3], y + Dpi.S(14));
+                        if (t.Running && t.Speed > 0)
+                        {
+                            g.DrawString(st, nf, b, cx[3], y + Dpi.S(7));
+                            using (SolidBrush sb = new SolidBrush(Theme.Hint))
+                                g.DrawString(SizeText((long)t.Speed) + "/s", sf, sb, cx[3], y + Dpi.S(28));
+                        }
+                        else g.DrawString(st, nf, b, cx[3], y + Dpi.S(14));
+                    }
+                    // 已完成任务：均速 = 计时区间内完成字节 / 有效下载时长；老版本无计时数据的记录显示 —
+                    if (t.Status == "done" && t.TotalElapsedMs() > 0 && t.TimedBytes() > 0)
+                    {
+                        using (SolidBrush b = new SolidBrush(Theme.Text))
+                            g.DrawString(AvgSpeedText(t), sf, b, cx[4] + Dpi.S(2), y + Dpi.S(7));
+                        using (SolidBrush b = new SolidBrush(Theme.Hint))
+                            g.DrawString(DurationText(t.TotalElapsedMs()), sf, b, cx[4] + Dpi.S(2), y + Dpi.S(28));
+                    }
+                    else
+                    {
+                        using (SolidBrush b = new SolidBrush(Theme.Hint))
+                            g.DrawString("—", sf, b, cx[4] + Dpi.S(2), y + Dpi.S(15));
                     }
                     using (SolidBrush b = new SolidBrush(Theme.Hint))
-                        g.DrawString(Eta(t), sf, b, cx[4] + Dpi.S(2), y + Dpi.S(15));
+                        g.DrawString(Eta(t), sf, b, cx[5] + Dpi.S(2), y + Dpi.S(15));
                     using (SolidBrush b = new SolidBrush(Theme.Hint))
-                        g.DrawString(t.Added.Length > 10 ? t.Added.Substring(5) : t.Added, sf, b, (int)(W * 0.93), y + Dpi.S(15));
+                    using (StringFormat ra = new StringFormat())
+                    {
+                        ra.Alignment = StringAlignment.Far;
+                        ra.Trimming = StringTrimming.EllipsisCharacter;
+                        ra.FormatFlags = StringFormatFlags.NoWrap;
+                        string dt = t.Added.Length > 10 ? t.Added.Substring(5) : t.Added;
+                        if (W < Dpi.S(860) && dt.Length > 5) dt = dt.Substring(0, 5);
+                        float dx = (float)(W * 0.89);
+                        g.DrawString(dt, af, b, new RectangleF(dx, y + Dpi.S(16), Math.Max(Dpi.S(30), W - dx - Dpi.S(6)), Dpi.S(18)), ra);
+                    }
                 }
             }
             if (shown.Count == 0)
@@ -1514,9 +1813,34 @@ namespace DesktopGrids
             if (t.Status == "done") return "—";
             if (!t.Running || t.Speed < 1024 || t.Size <= t.Done) return "—";
             long s = (long)((t.Size - t.Done) / t.Speed);
-            if (s < 60) return s + I18n.T("dmSec");
-            if (s < 3600) return (s / 60) + I18n.T("dmMin");
-            return (s / 3600) + I18n.T("dmHour") + ((s % 3600) / 60) + I18n.T("dmMin");
+            string us = I18n.T("dmShortSec"), um = I18n.T("dmShortMin"), uh = I18n.T("dmShortHour");
+            if (s < 60) return s + us;
+            if (s < 3600) return (s / 60) + um;
+            return (s / 3600) + uh + ((s % 3600) / 60) + um;
+        }
+
+        static string DurationText(long ms)
+        {
+            if (ms <= 0) return "—";
+            string us = I18n.T("dmShortSec"), um = I18n.T("dmShortMin"), uh = I18n.T("dmShortHour");
+            long sec = (long)Math.Round(ms / 1000.0);
+            if (sec < 1) sec = 1;
+            if (sec < 60) return sec + us;
+            if (sec < 3600) return (sec / 60) + um + (sec % 60) + us;
+            return (sec / 3600) + uh + ((sec % 3600) / 60) + um;
+        }
+
+        static string AvgSpeedText(DmTask t)
+        {
+            long ms = t.TotalElapsedMs();
+            if (ms <= 0) return "—";
+            double sec = ms / 1000.0;
+            if (sec <= 0) return "—";
+            double bps = t.TimedBytes() / sec;
+            if (bps >= 1024.0 * 1024 * 1024) return (bps / (1024.0 * 1024 * 1024)).ToString("F2") + " GB/s";
+            if (bps >= 1024.0 * 1024) return (bps / (1024.0 * 1024)).ToString("F1") + " MB/s";
+            if (bps >= 1024.0) return (bps / 1024.0).ToString("F0") + " KB/s";
+            return bps.ToString("F0") + " B/s";
         }
 
         public static string SizeText(long n)
@@ -1826,9 +2150,27 @@ namespace DesktopGrids
             else if (what == "pause") DmEngine.Pause(t, false);
             else if (what == "remove")
             {
-                if (MsgBox.Show(this, I18n.F("dmRemoveConfirm", t.FileName), I18n.T("pageDownload"),
-                    MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-                DmEngine.RemoveTask(t);
+                if (DmData.HasOutput(t))
+                {
+                    string kind = I18n.T(DmData.OutputIsFolder(t) ? "dmKindFolder" : "dmKindFile");
+                    DialogResult dr = MsgBox.Show(this, I18n.F("dmRemoveChoice", t.FileName, kind), I18n.T("pageDownload"),
+                        MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                    if (dr == DialogResult.Cancel) return;
+                    string err = "";
+                    if (dr == DialogResult.Yes)
+                    {
+                        if (!DmEngine.RemoveTask(t, true, out err))
+                            MsgBox.Show(this, I18n.F("dmDeleteFailed", err), I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    else DmEngine.RemoveTask(t, false, out err);
+                }
+                else
+                {
+                    if (MsgBox.Show(this, I18n.F("dmRemoveConfirm", t.FileName), I18n.T("pageDownload"),
+                        MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                    string err = "";
+                    DmEngine.RemoveTask(t, false, out err);
+                }
             }
             list.RefreshView();
         }
