@@ -7266,6 +7266,11 @@ namespace DesktopGrids
         Button prevBtn, nextBtn;
         Label pageLabel;
         TextBox pageBox;
+        Panel pageWrap;
+        ThinScrollBar listScroll;
+        System.Windows.Forms.Timer listScrollTimer;
+        bool syncingListScroll;
+        bool boxFocused;
         int totalPages = 1;
         bool jumpingPage = false;
         const int PageSize = 200;
@@ -7285,6 +7290,7 @@ namespace DesktopGrids
         Control viewToggle;
         Label closeLabel;
         Label minLabel, maxLabel;
+        Label titleLabel;
         bool maximized;
         Rectangle restoreBounds;
         Panel bar;
@@ -7349,7 +7355,13 @@ namespace DesktopGrids
                     if (!string.IsNullOrEmpty(sp)) { PreviewForm.Show(sp); e.Handled = true; }
                 }
             };
-            FormClosed += delegate { if (caretTimer != null) caretTimer.Stop(); };
+            FormClosed += delegate
+            {
+                if (caretTimer != null) caretTimer.Stop();
+                if (animTimer != null) animTimer.Stop();
+                if (deb != null) deb.Stop();
+                if (listScrollTimer != null) listScrollTimer.Stop();
+            };
 
             // 标题栏：logo + 标题
             bar = new Panel();
@@ -7384,16 +7396,16 @@ namespace DesktopGrids
             logo.MouseDown += dragDown; logo.MouseMove += dragMove; logo.MouseUp += dragUp;
             bar.Controls.Add(logo);
 
-            Label title = new Label();
-            title.Text = I18n.T("searchTitle");
-            title.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
-            title.ForeColor = Theme.Text;
-            title.BackColor = Color.Transparent;
-            title.TextAlign = ContentAlignment.MiddleLeft;
-            title.Location = new Point(Dpi.S(44), 0);
-            title.Size = new Size(Dpi.S(220), bar.Height);
-            title.MouseDown += dragDown; title.MouseMove += dragMove; title.MouseUp += dragUp;
-            bar.Controls.Add(title);
+            titleLabel = new Label();
+            titleLabel.Text = I18n.T("searchTitle");
+            titleLabel.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
+            titleLabel.ForeColor = Theme.Text;
+            titleLabel.BackColor = Color.Transparent;
+            titleLabel.TextAlign = ContentAlignment.MiddleLeft;
+            titleLabel.Location = new Point(Dpi.S(44), 0);
+            titleLabel.Size = new Size(Dpi.S(220), bar.Height);
+            titleLabel.MouseDown += dragDown; titleLabel.MouseMove += dragMove; titleLabel.MouseUp += dragUp;
+            bar.Controls.Add(titleLabel);
 
             closeLabel = new Label();
             closeLabel.Text = "";
@@ -7492,7 +7504,8 @@ namespace DesktopGrids
             scopeButton = new Button();
             scopeButton.FlatStyle = FlatStyle.Flat;
             scopeButton.FlatAppearance.BorderSize = 1;
-            scopeButton.FlatAppearance.BorderColor = Theme.Hint;
+            scopeButton.FlatAppearance.BorderColor = Theme.Border;
+            scopeButton.FlatAppearance.MouseOverBackColor = Theme.RowBg;
             scopeButton.BackColor = Theme.FieldBg;
             scopeButton.ForeColor = Theme.Text;
             scopeButton.Cursor = Cursors.Hand;
@@ -7520,22 +7533,23 @@ namespace DesktopGrids
                 }
             };
 
-            // 搜索容器：橙色系边框，聚焦时高亮
+            // 搜索容器：主题底 + 细边框，聚焦时用琥珀色描边
             boxWrap = new Panel();
-            boxWrap.BackColor = SearchFieldBg;
+            boxWrap.BackColor = Theme.FieldBg;
             boxWrap.SetBounds(Dpi.S(184), Dpi.S(84), ClientSize.Width - Dpi.S(200), Dpi.S(34));
             boxWrap.Paint += delegate(object s, PaintEventArgs e)
             {
                 Graphics g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (Pen p = new Pen(Theme.Hint, 1f))
+                Color bc = boxFocused ? Theme.Accent : Theme.Border;
+                using (Pen p = new Pen(bc, 1f))
                 {
                     g.DrawRectangle(p, new Rectangle(0, 0, boxWrap.Width - 1, boxWrap.Height - 1));
                 }
             };
             Controls.Add(boxWrap);
 
-            // 左侧图标：黄色加粗放大镜，搜索中手柄旋转动画
+            // 左侧图标：主题琥珀色放大镜，搜索中手柄旋转动画
             mag = new Panel();
             mag.BackColor = Color.Transparent;
             mag.SetBounds(Dpi.S(4), 0, Dpi.S(26), boxWrap.Height);
@@ -7550,15 +7564,15 @@ namespace DesktopGrids
 
             box = new TextBox();
             box.Font = new Font("Microsoft YaHei", 10.5f);
-            box.BackColor = SearchFieldBg;
-            box.ForeColor = CaretFx.Orange;
+            box.BackColor = Theme.FieldBg;
+            box.ForeColor = Theme.Text;
             box.BorderStyle = BorderStyle.None;
             box.SetBounds(Dpi.S(32), Dpi.S(8), boxWrap.Width - Dpi.S(38), boxWrap.Height - Dpi.S(16));
             CaretFx.Set(box);
-            // .NET 2.0 运行时原生不支持 CaretColor，隐藏系统光标后自绘橙色光标线
+            // .NET 2.0 运行时原生不支持 CaretColor，隐藏系统光标后自绘主题色光标线
             try { Native.HideCaret(box.Handle); } catch { }
             caretLine = new Panel();
-            caretLine.BackColor = CaretFx.Orange;
+            caretLine.BackColor = Theme.Accent;
             caretLine.Width = Dpi.S(2);
             caretLine.Visible = false;
             box.Controls.Add(caretLine);
@@ -7573,12 +7587,11 @@ namespace DesktopGrids
                 if (e.Control && e.KeyCode == Keys.Enter) { ShowInExplorer(); e.SuppressKeyPress = true; return; }
                 if (e.Control && e.Shift && (e.KeyCode == Keys.NumPad6 || e.KeyCode == Keys.D6)) { ApplyView(AppData.SearchView == "icon" ? "list" : "icon"); e.SuppressKeyPress = true; return; }
                 if (e.KeyCode == Keys.Enter) { PushHistory(box.Text); OpenSelected(); }
-                if (e.KeyCode == Keys.Down && list.Items.Count > 0) { list.Focus(); list.SelectedIndices.Add(0); }
             };
             box.KeyUp += delegate { UpdateCaretPos(); };
             box.MouseClick += delegate { UpdateCaretPos(); };
-            box.GotFocus += delegate { HideScopeMenu(); boxWrap.Invalidate(); caretOn = true; try { Native.HideCaret(box.Handle); } catch { } caretTimer.Start(); UpdateCaretPos(); RefreshPlaceholder(); };
-            box.LostFocus += delegate { boxWrap.Invalidate(); caretTimer.Stop(); if (caretLine != null) caretLine.Visible = false; RefreshPlaceholder(); };
+            box.GotFocus += delegate { HideScopeMenu(); boxFocused = true; boxWrap.Invalidate(); caretOn = true; try { Native.HideCaret(box.Handle); } catch { } caretTimer.Start(); UpdateCaretPos(); RefreshPlaceholder(); };
+            box.LostFocus += delegate { boxFocused = false; boxWrap.Invalidate(); caretTimer.Stop(); if (caretLine != null) caretLine.Visible = false; RefreshPlaceholder(); };
             boxWrap.Controls.Add(box);
 
             phLabel = new Label();
@@ -7594,7 +7607,7 @@ namespace DesktopGrids
             RefreshPlaceholder();
 
             list = new ListView();
-            list.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(32), ClientSize.Height - Dpi.S(154));
+            list.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(48), ClientSize.Height - Dpi.S(154));
             EnableDoubleBuffer(list);
             Native.EnableListViewDoubleBuffer(list);
             list.BackColor = Theme.RowBg;
@@ -7614,6 +7627,38 @@ namespace DesktopGrids
             list.Columns.Add(I18n.T("colModified"), Dpi.S(140));
             list.Columns.Add(I18n.T("colSize"), Dpi.S(90));
             foreach (ColumnHeader ch in list.Columns) ch.ImageIndex = -1;
+            // 表头跟随主题自绘（去掉深色模式下的系统白表头）；列表行仍走系统默认绘制
+            list.OwnerDraw = true;
+            list.DrawItem += delegate(object s, DrawListViewItemEventArgs e) { e.DrawDefault = true; };
+            list.DrawSubItem += delegate(object s, DrawListViewSubItemEventArgs e) { e.DrawDefault = true; };
+            list.DrawColumnHeader += delegate(object s, DrawListViewColumnHeaderEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (SolidBrush bg = new SolidBrush(Theme.BarBg)) g.FillRectangle(bg, e.Bounds);
+                using (Pen sep = new Pen(Theme.Border, 1f))
+                {
+                    g.DrawLine(sep, e.Bounds.Right - 1, e.Bounds.Y + Dpi.S(7), e.Bounds.Right - 1, e.Bounds.Bottom - Dpi.S(7));
+                    g.DrawLine(sep, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+                }
+                using (Font hf = new Font("Microsoft YaHei", 9f, FontStyle.Bold))
+                {
+                    Rectangle tr = new Rectangle(e.Bounds.X + Dpi.S(10), e.Bounds.Y, e.Bounds.Width - Dpi.S(22), e.Bounds.Height - 1);
+                    TextRenderer.DrawText(g, e.Header.Text, hf, tr, Theme.Text,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                    if (e.ColumnIndex == sortCol)
+                    {
+                        int tw = TextRenderer.MeasureText(g, e.Header.Text, hf, new Size(1000, 100), TextFormatFlags.NoPadding).Width;
+                        int ax = Math.Min(e.Bounds.Right - Dpi.S(12), e.Bounds.X + Dpi.S(10) + tw + Dpi.S(5));
+                        float cy = e.Bounds.Y + (e.Bounds.Height - 1) / 2f;
+                        float r = Dpi.S(4);
+                        PointF[] tri = sortAsc
+                            ? new PointF[] { new PointF(ax, cy + r * 0.6f), new PointF(ax + r * 2, cy + r * 0.6f), new PointF(ax + r, cy - r * 0.8f) }
+                            : new PointF[] { new PointF(ax, cy - r * 0.6f), new PointF(ax + r * 2, cy - r * 0.6f), new PointF(ax + r, cy + r * 0.8f) };
+                        using (SolidBrush ab = new SolidBrush(Theme.Accent)) g.FillPolygon(ab, tri);
+                    }
+                }
+            };
             list.ColumnClick += delegate(object s, ColumnClickEventArgs e)
             {
                 if (sortCol == e.Column) sortAsc = !sortAsc;
@@ -7668,6 +7713,24 @@ namespace DesktopGrids
             };
             Controls.Add(list);
 
+            // 主题细滑条：隐藏原生白色滚动条，轨道背景与列表同色（视觉上无默认底色），仅显示细滑块
+            listScroll = new ThinScrollBar();
+            listScroll.BackColor = Theme.RowBg;
+            listScroll.Visible = false;
+            listScroll.ValueChanged += delegate
+            {
+                if (syncingListScroll) return;
+                ScrollListToTop(listScroll.Value);
+            };
+            Controls.Add(listScroll);
+            listScroll.BringToFront();
+            list.MouseWheel += delegate { if (listScrollTimer != null) { listScrollTimer.Stop(); listScrollTimer.Start(); } };
+            listScrollTimer = new System.Windows.Forms.Timer();
+            listScrollTimer.Interval = 120;
+            listScrollTimer.Tick += delegate { SyncListScroll(); };
+            listScrollTimer.Start();
+            LayoutListScroll();
+
             // 底部状态栏
             statusBar = new Panel();
             statusBar.BackColor = Theme.BarBg;
@@ -7686,11 +7749,15 @@ namespace DesktopGrids
             prevBtn.Text = "<";
             prevBtn.FlatStyle = FlatStyle.Flat;
             prevBtn.FlatAppearance.BorderSize = 0;
+            prevBtn.FlatAppearance.MouseOverBackColor = Theme.AccentLight;
             prevBtn.ForeColor = Theme.Hint;
             prevBtn.BackColor = Color.Transparent;
+            prevBtn.Cursor = Cursors.Hand;
             prevBtn.Font = new Font("Microsoft YaHei", 10f);
             prevBtn.SetBounds(ClientSize.Width - Dpi.S(126), 0, Dpi.S(28), Dpi.S(28));
-            prevBtn.Click += delegate { if (page > 0) { page--; ApplyFilter(); } };
+            prevBtn.Click += delegate { FlipPage(-1); };
+            prevBtn.MouseEnter += delegate { if (prevBtn.Enabled) prevBtn.ForeColor = Theme.Accent; };
+            prevBtn.MouseLeave += delegate { prevBtn.ForeColor = prevBtn.Enabled ? Theme.Text : Theme.Hint; };
             statusBar.Controls.Add(prevBtn);
 
             pageLabel = new Label();
@@ -7705,27 +7772,45 @@ namespace DesktopGrids
             nextBtn.Text = ">";
             nextBtn.FlatStyle = FlatStyle.Flat;
             nextBtn.FlatAppearance.BorderSize = 0;
+            nextBtn.FlatAppearance.MouseOverBackColor = Theme.AccentLight;
             nextBtn.ForeColor = Theme.Hint;
             nextBtn.BackColor = Color.Transparent;
+            nextBtn.Cursor = Cursors.Hand;
             nextBtn.Font = new Font("Microsoft YaHei", 10f);
             nextBtn.SetBounds(ClientSize.Width - Dpi.S(42), 0, Dpi.S(28), Dpi.S(28));
-            nextBtn.Click += delegate { page++; ApplyFilter(); };
+            nextBtn.Click += delegate { FlipPage(1); };
+            nextBtn.MouseEnter += delegate { if (nextBtn.Enabled) nextBtn.ForeColor = Theme.Accent; };
+            nextBtn.MouseLeave += delegate { nextBtn.ForeColor = nextBtn.Enabled ? Theme.Text : Theme.Hint; };
             statusBar.Controls.Add(nextBtn);
 
+            pageWrap = new Panel();
+            pageWrap.BackColor = Theme.FieldBg;
+            pageWrap.SetBounds(ClientSize.Width - Dpi.S(180), Dpi.S(5), Dpi.S(44), Dpi.S(18));
+            pageWrap.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(pageBox != null && pageBox.Focused ? Theme.Accent : Theme.Border, 1f))
+                    e.Graphics.DrawRectangle(p, 0, 0, pageWrap.Width - 1, pageWrap.Height - 1);
+            };
+            statusBar.Controls.Add(pageWrap);
+
             pageBox = new TextBox();
-            pageBox.Font = new Font("Microsoft YaHei", 9f);
+            pageBox.Font = new Font("Microsoft YaHei", 8.5f);
             pageBox.TextAlign = HorizontalAlignment.Center;
-            pageBox.BorderStyle = BorderStyle.FixedSingle;
+            pageBox.BorderStyle = BorderStyle.None;
+            pageBox.BackColor = Theme.FieldBg;
+            pageBox.ForeColor = Theme.Text;
             pageBox.MaxLength = 6;
-            pageBox.SetBounds(ClientSize.Width - Dpi.S(180), Dpi.S(5), Dpi.S(44), Dpi.S(18));
-            statusBar.Controls.Add(pageBox);
+            pageBox.SetBounds(2, 2, pageWrap.Width - 5, pageWrap.Height - 5);
+            pageWrap.Controls.Add(pageBox);
             pageBox.KeyDown += delegate(object s, KeyEventArgs k)
             {
                 if (k.KeyCode == Keys.Enter) { JumpToPage(); k.SuppressKeyPress = true; }
             };
+            pageBox.GotFocus += delegate { pageWrap.Invalidate(); };
+            pageBox.LostFocus += delegate { pageWrap.Invalidate(); };
             pageBox.Leave += delegate { JumpToPage(); };
             prevBtn.Visible = nextBtn.Visible = pageLabel.Visible = false;
-            pageBox.Visible = false;
+            pageWrap.Visible = false;
             // 按钮置顶，避免页码标签在其上层遮挡点击区域
             prevBtn.BringToFront();
             nextBtn.BringToFront();
@@ -7789,7 +7874,9 @@ namespace DesktopGrids
             AppData.SearchView = view;
             AppData.SaveSettings();
             RefreshViewButton();
+            ApplyColumnWidths();
             ApplyIconSpacing();
+            SyncListScroll();
         }
 
         // 图标视图按 12 列 × 6 行自适应排布：列宽/行高按客户区均摊，保证 12 列不超出宽度、底部不出现横向滑条
@@ -7886,12 +7973,13 @@ namespace DesktopGrids
             ip.Size = new Size(iw, row.Height);
             ip.BackColor = Color.Transparent;
             ip.Tag = glyph;
-            ip.Paint += delegate(object s, PaintEventArgs e) { DrawBarIcon(e.Graphics, (string)ip.Tag, ip.ClientRectangle, CaretFx.Orange); };
+            ip.ForeColor = Theme.Text;
+            ip.Paint += delegate(object s, PaintEventArgs e) { DrawBarIcon(e.Graphics, (string)ip.Tag, ip.ClientRectangle, ip.ForeColor); };
 
             Label tl = new Label();
             tl.Text = text;
             tl.Font = new Font("Microsoft YaHei", 9f);
-            tl.ForeColor = CaretFx.Orange;
+            tl.ForeColor = Theme.Text;
             tl.BackColor = Color.Transparent;
             tl.AutoSize = false;
             tl.TextAlign = ContentAlignment.MiddleLeft;
@@ -7906,8 +7994,18 @@ namespace DesktopGrids
             tl.Location = new Point(ip.Right + gap - Dpi.S(2), 0);
             row.Tag = tl;
 
-            EventHandler enter = delegate { row.BackColor = Theme.RowBg; ip.BackColor = Theme.RowBg; tl.BackColor = Theme.RowBg; };
-            EventHandler leave = delegate { row.BackColor = Theme.Panel; ip.BackColor = Theme.Panel; tl.BackColor = Theme.Panel; };
+            EventHandler enter = delegate
+            {
+                row.BackColor = Theme.AccentLight; ip.BackColor = Theme.AccentLight; tl.BackColor = Theme.AccentLight;
+                ip.ForeColor = Theme.Accent; tl.ForeColor = Theme.Accent;
+                ip.Invalidate();
+            };
+            EventHandler leave = delegate
+            {
+                row.BackColor = Theme.Panel; ip.BackColor = Theme.Panel; tl.BackColor = Theme.Panel;
+                ip.ForeColor = Theme.Text; tl.ForeColor = Theme.Text;
+                ip.Invalidate();
+            };
             row.MouseEnter += enter; ip.MouseEnter += enter; tl.MouseEnter += enter;
             row.MouseLeave += leave; ip.MouseLeave += leave; tl.MouseLeave += leave;
 
@@ -7948,7 +8046,7 @@ namespace DesktopGrids
             {
                 g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
                 g.Clear(Color.Transparent);
-                Color c = active ? CaretFx.Orange : Theme.Hint;
+                Color c = active ? Theme.Accent : Theme.Hint;
                 using (SolidBrush br = new SolidBrush(c))
                 {
                     float cx = sz / 2f;
@@ -8813,9 +8911,6 @@ namespace DesktopGrids
             if (mag != null) mag.Invalidate();
         }
 
-        static readonly Color SearchYellow = Color.FromArgb(245, 188, 42);
-        static readonly Color SearchFieldBg = Color.FromArgb(242, 243, 247);
-
         // 占位提示词：空文本且未聚焦时显示，聚焦即清空
         void RefreshPlaceholder()
         {
@@ -8839,12 +8934,12 @@ namespace DesktopGrids
             caretLine.Visible = caretOn;
         }
 
-        // 空闲：黄色加粗放大镜，按图标面板尺寸水平垂直居中
+        // 空闲：主题强调色（柔和琥珀金）放大镜，按图标面板尺寸水平垂直居中
         void DrawMagnifier(Graphics g)
         {
             float cx = mag.Width / 2f, cy = mag.Height / 2f;
             float r = Math.Min(mag.Width, mag.Height) / 4.5f;
-            using (Pen p = new Pen(SearchYellow, 2.6f))
+            using (Pen p = new Pen(Theme.Accent, 2.4f))
             {
                 g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
                 g.DrawLine(p, cx + r * 0.7f, cy + r * 0.7f, cx + r + 5f, cy + r + 5f);
@@ -8863,9 +8958,9 @@ namespace DesktopGrids
             float y = cy + bob;
             // 外层淡环脉动扩散
             float ringR = r + 3f + (float)((Math.Sin(ph) + 1.0) / 2.0 * 4.0);
-            using (Pen op = new Pen(Color.FromArgb(70, SearchYellow), 1.5f))
+            using (Pen op = new Pen(Color.FromArgb(70, Theme.Accent.R, Theme.Accent.G, Theme.Accent.B), 1.5f))
                 g.DrawEllipse(op, cx - ringR, y - ringR, ringR * 2, ringR * 2);
-            using (Pen p = new Pen(SearchYellow, 2.6f))
+            using (Pen p = new Pen(Theme.Accent, 2.4f))
             {
                 g.DrawEllipse(p, cx - r, y - r, r * 2, r * 2);
                 g.DrawLine(p, cx + r * 0.7f, y + r * 0.7f, cx + r + 5f, y + r + 5f);
@@ -8983,8 +9078,7 @@ namespace DesktopGrids
             list.LargeImageList = largeIcons;
             list.EndUpdate();
             bool multi = pages > 1;
-            prevBtn.Enabled = page > 0;
-            nextBtn.Enabled = page < pages - 1;
+            prevBtn.Enabled = nextBtn.Enabled = multi && !(pages == 1);
             prevBtn.ForeColor = prevBtn.Enabled ? Theme.Text : Theme.Hint;
             nextBtn.ForeColor = nextBtn.Enabled ? Theme.Text : Theme.Hint;
             totalPages = pages;
@@ -8992,10 +9086,14 @@ namespace DesktopGrids
             pageLabel.Text = multi ? (page + 1) + "/" + pages : "";
             if (pageBox != null)
             {
-                pageBox.Visible = pages > 2;
+                bool showBox = pages > 2;
+                if (pageWrap != null) pageWrap.Visible = showBox;
+                pageBox.Visible = showBox;
                 pageBox.Text = multi ? (page + 1).ToString() : "";
             }
-            status.Text = I18n.F("itemsCount", total);
+            string countText = I18n.F("itemsCount", total);
+            if (multi) countText += AppData.Lang == "en" ? "  ·  Tab / ← → ↑ ↓ flip pages" : "  ·  Tab / ← → ↑ ↓ 翻页";
+            status.Text = countText;
             // 输入关键字且结果超过一页时，弹窗提示使用右下角分页（同一关键字只提示一次）
             if (q.Length > 0 && total > PageSize)
             {
@@ -9017,8 +9115,141 @@ namespace DesktopGrids
                 emptyLab.BringToFront();
             }
             if (list.Items.Count > 0) list.SelectedIndices.Add(0);
+            ApplyColumnWidths();
             RefreshHeaderArrows();
             ApplyIconSpacing();
+            SyncListScroll();
+        }
+
+        void ApplyColumnWidths()
+        {
+            if (list == null || list.Columns.Count < 5) return;
+            int w = list.ClientSize.Width;
+            if (w <= 0) w = list.Width;
+            if (w <= 0) return;
+            int avail = w - 1;
+            int[] ratios = { 23, 34, 16, 17, 10 };
+            int minW = Dpi.S(46);
+            int used = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                int cw = Math.Max(minW, avail * ratios[i] / 100);
+                list.Columns[i].Width = cw;
+                used += cw;
+            }
+            list.Columns[4].Width = Math.Max(Dpi.S(52), avail - used);
+        }
+
+        void FlipPage(int delta)
+        {
+            if (totalPages <= 1 || delta == 0) return;
+            int np = page + delta;
+            if (np < 0) np = totalPages - 1;
+            else if (np >= totalPages) np = 0;
+            if (np == page) return;
+            page = np;
+            ApplyFilter();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            Keys code = keyData & Keys.KeyCode;
+            Keys mods = keyData & Keys.Modifiers;
+            bool shiftOnly = mods == Keys.Shift;
+            bool noMod = mods == Keys.None;
+            if (totalPages > 1)
+            {
+                if ((noMod || shiftOnly) && code == Keys.Tab)
+                {
+                    FlipPage(shiftOnly ? -1 : 1);
+                    return true;
+                }
+                if (noMod && (code == Keys.Down || code == Keys.Right))
+                {
+                    FlipPage(1);
+                    return true;
+                }
+                if (noMod && (code == Keys.Up || code == Keys.Left))
+                {
+                    FlipPage(-1);
+                    return true;
+                }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        void LayoutListScroll()
+        {
+            if (list == null || listScroll == null) return;
+            listScroll.SetBounds(
+                ClientSize.Width - Dpi.S(32),
+                Dpi.S(126),
+                Dpi.S(12),
+                Math.Max(0, ClientSize.Height - Dpi.S(154)));
+            listScroll.BackColor = Theme.RowBg;
+        }
+
+        void HideNativeListScrollBars()
+        {
+            if (list == null || !list.IsHandleCreated) return;
+            Native.ShowScrollBar(list.Handle, 0, false);
+            Native.ShowScrollBar(list.Handle, 1, false);
+        }
+
+        void ScrollListToTop(int idx)
+        {
+            if (list == null || list.Items.Count == 0) return;
+            if (idx < 0) idx = 0;
+            if (idx >= list.Items.Count) idx = list.Items.Count - 1;
+            try { list.TopItem = list.Items[idx]; } catch { }
+            HideNativeListScrollBars();
+        }
+
+        void SyncListScroll()
+        {
+            if (list == null || listScroll == null || disposed || IsDisposed) return;
+            if (!list.IsHandleCreated) return;
+            HideNativeListScrollBars();
+            int total = list.Items.Count;
+            if (total == 0)
+            {
+                if (listScroll.Visible) listScroll.Visible = false;
+                return;
+            }
+            int perPage;
+            if (list.View == View.Details)
+            {
+                perPage = (int)Native.SendMessage(list.Handle, 0x1028, IntPtr.Zero, IntPtr.Zero);
+                if (perPage <= 0) perPage = Math.Max(1, (list.ClientSize.Height - Dpi.S(24)) / Math.Max(1, Dpi.S(24)));
+            }
+            else
+            {
+                int rows = Math.Max(1, list.ClientSize.Height / Math.Max(1, Dpi.S(76)));
+                perPage = Math.Max(1, rows * IconCols);
+            }
+            if (total <= perPage)
+            {
+                if (listScroll.Visible) listScroll.Visible = false;
+                return;
+            }
+            LayoutListScroll();
+            if (!listScroll.Visible)
+            {
+                listScroll.Visible = true;
+                listScroll.BringToFront();
+            }
+            int top = 0;
+            try { if (list.TopItem != null) top = list.TopItem.Index; } catch { top = 0; }
+            int maxTop = Math.Max(0, total - perPage);
+            if (top < 0) top = 0;
+            else if (top > maxTop) top = maxTop;
+            syncingListScroll = true;
+            listScroll.Minimum = 0;
+            listScroll.LargeChange = perPage;
+            listScroll.Maximum = total - 1;
+            listScroll.SetValueSilent(top);
+            syncingListScroll = false;
+            listScroll.Invalidate();
         }
 
         void JumpToPage()
@@ -9044,7 +9275,9 @@ namespace DesktopGrids
             if (old != null) { old.Dispose(); old = null; }
             if (list != null)
             {
-                list.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(32), ClientSize.Height - Dpi.S(154));
+                list.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(48), ClientSize.Height - Dpi.S(154));
+                LayoutListScroll();
+                ApplyColumnWidths();
                 ApplyIconSpacing();
             }
             if (emptyLab != null) emptyLab.Bounds = list.Bounds;
@@ -9063,8 +9296,10 @@ namespace DesktopGrids
                 prevBtn.SetBounds(ClientSize.Width - Dpi.S(126), 0, Dpi.S(28), Dpi.S(28));
                 pageLabel.SetBounds(ClientSize.Width - Dpi.S(94), 0, Dpi.S(48), Dpi.S(28));
                 nextBtn.SetBounds(ClientSize.Width - Dpi.S(42), 0, Dpi.S(28), Dpi.S(28));
-                if (pageBox != null)
-                    pageBox.SetBounds(ClientSize.Width - Dpi.S(180), Dpi.S(5), Dpi.S(44), Dpi.S(18));
+                if (pageWrap != null)
+                    pageWrap.SetBounds(ClientSize.Width - Dpi.S(180), Dpi.S(5), Dpi.S(44), Dpi.S(18));
+                if (pageBox != null && pageWrap != null)
+                    pageBox.SetBounds(2, 2, pageWrap.Width - 5, pageWrap.Height - 5);
             }
             if (grip != null)
             {
@@ -9174,15 +9409,20 @@ namespace DesktopGrids
         {
             Theme.Apply();
             BackColor = Theme.WindowBg;
+            ForeColor = Theme.Text;
             list.BackColor = Theme.RowBg;
             list.ForeColor = Theme.Text;
-            box.BackColor = SearchFieldBg;
-            box.ForeColor = CaretFx.Orange;
-            if (boxWrap != null) { boxWrap.BackColor = SearchFieldBg; boxWrap.Invalidate(); }
+            box.BackColor = Theme.FieldBg;
+            box.ForeColor = Theme.Text;
+            if (caretLine != null) caretLine.BackColor = Theme.Accent;
+            if (boxWrap != null) { boxWrap.BackColor = Theme.FieldBg; boxWrap.Invalidate(); }
             if (phLabel != null) { phLabel.ForeColor = Theme.Placeholder; RefreshPlaceholder(); }
             status.ForeColor = Theme.Hint;
             if (bar != null) bar.BackColor = Theme.TopBar;
+            if (titleLabel != null) titleLabel.ForeColor = Theme.Text;
             if (toolBar != null) toolBar.BackColor = Theme.BarBg;
+            if (statusBar != null) statusBar.BackColor = Theme.BarBg;
+            if (status != null) status.BackColor = Color.Transparent;
             if (closeLabel != null) closeLabel.BackColor = Theme.TopBar;
             if (maxLabel != null) maxLabel.BackColor = Theme.TopBar;
             if (minLabel != null) minLabel.BackColor = Theme.TopBar;
@@ -9190,7 +9430,8 @@ namespace DesktopGrids
             {
                 scopeButton.BackColor = Theme.FieldBg;
                 scopeButton.ForeColor = Theme.Text;
-                scopeButton.FlatAppearance.BorderColor = Theme.Hint;
+                scopeButton.FlatAppearance.BorderColor = Theme.Border;
+                scopeButton.FlatAppearance.MouseOverBackColor = Theme.RowBg;
                 scopeButton.Text = ScopeLabel(selectedScope) + "   ▼";
             }
             if (scopeMenu != null)
@@ -9204,16 +9445,35 @@ namespace DesktopGrids
                     mi++;
                 }
             }
-            foreach (Control c in Controls)
+            if (toolBar != null)
             {
-                if (c is Panel)
+                foreach (Control row in toolBar.Controls)
                 {
-                    c.BackColor = Theme.BarBg;
-                    foreach (Control child in c.Controls)
-                        if (child is Label) child.ForeColor = Theme.Text;
+                    if (row.Controls.Count < 2) continue;
+                    Control ipc = row.Controls[0];
+                    Control tlc = row.Controls[1];
+                    row.BackColor = Theme.Panel;
+                    ipc.BackColor = Theme.Panel;
+                    ipc.ForeColor = Theme.Text;
+                    tlc.BackColor = Theme.Panel;
+                    tlc.ForeColor = Theme.Text;
+                    ipc.Invalidate();
                 }
             }
+            if (prevBtn != null)
+            {
+                prevBtn.FlatAppearance.MouseOverBackColor = Theme.AccentLight;
+                nextBtn.FlatAppearance.MouseOverBackColor = Theme.AccentLight;
+                prevBtn.ForeColor = prevBtn.Enabled ? Theme.Text : Theme.Hint;
+                nextBtn.ForeColor = nextBtn.Enabled ? Theme.Text : Theme.Hint;
+            }
+            if (pageLabel != null) pageLabel.ForeColor = Theme.Hint;
+            if (pageWrap != null) { pageWrap.BackColor = Theme.FieldBg; pageWrap.Invalidate(); }
+            if (pageBox != null) { pageBox.BackColor = Theme.FieldBg; pageBox.ForeColor = Theme.Text; }
+            if (listScroll != null) listScroll.BackColor = Theme.RowBg;
+            if (emptyLab != null) emptyLab.ForeColor = Theme.Hint;
             RefreshViewButton();
+            RefreshHeaderArrows();
             if (list.Columns.Count >= 5)
             {
                 list.Columns[0].Text = I18n.T("colName");

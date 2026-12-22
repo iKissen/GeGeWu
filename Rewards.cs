@@ -1316,47 +1316,38 @@ namespace DesktopGrids
         }
     }
 
-    // 内置离线用户手册：5 章 + 全文搜索
+
+// 内置离线用户手册：左章节 + 右侧图文步骤卡片（自绘细滑条，无系统默认滚动条底色）
+    public class ManualItem
+    {
+        public string Title, Body, Art, Keywords, Chapter;
+        public ManualItem(string title, string body, string art, string keywords)
+        { Title = title; Body = body; Art = art; Keywords = keywords; Chapter = ""; }
+    }
+
+    public class ManualChapter
+    {
+        public string Title, Subtitle;
+        public List<ManualItem> Items = new List<ManualItem>();
+        public ManualChapter(string title, string subtitle) { Title = title; Subtitle = subtitle; }
+        public ManualChapter Add(string title, string body, string art, string keywords)
+        {
+            ManualItem it = new ManualItem(title, body, art, keywords);
+            it.Chapter = Title;
+            Items.Add(it);
+            return this;
+        }
+    }
+
     public class UserManualForm : Form
     {
-        ListBox nav;
-        TextBox view;
+        ManualNav nav;
+        ManualCanvas canvas;
+        Panel searchWrap;
         TextBox search;
         Label hint;
-
-        static readonly string[][] Chapters = new string[][] {
-            new string[] { "1 · 3 分钟上手", 
-"【首次启动】安装后桌面图标会自动收纳进顶部「灵动岛」，桌面保持整洁。灵动岛常驻置顶，单击展开，鼠标移开自动收起（可在偏好设置中切换图钉保持展开）。\n\n" +
-"【文件与程序】展开灵动岛后，顶部页签默认只有一个「文档」标签：这里收纳桌面文件、文件夹、图片、视频、音频、压缩包等。程序不在文档里，程序页签单独存在，安装包只内置「文档」一个标签；其他标签都是你自己创建的，可以重命名、删除、调整顺序，但默认「文档」标签不允许删除。\n\n" +
-"【搜索与筛选】文档页上方有类型小图标筛选：全部 / 文件夹 / 文档 / 图片 / 视频 / 音频 / 压缩包（程序已有独立页签，因此筛选栏不再重复放程序图标）。右侧搜索框直接输入关键字；Ctrl+Alt+S 可呼出格格搜索。\n\n" +
-"【添加与退回】在程序页签右侧有竖向「+」「-」按钮：「+」可一次选择多个 exe 加入，批量添加；「-」进入批量勾选模式，可一次删除多个已添加的程序。注意：程序、文件夹、文件从灵动岛移除只是「退回桌面显示」，不会物理删除磁盘文件。\n\n" +
-"【删除与编辑】右键灵动岛可隐藏/显示组件、打开偏好设置。文档标签支持右键重命名、删除（文档标签除外）、新建与一键刷新；刷新后会把桌面上新出现的图标重新收进来。" },
-            new string[] { "2 · 灵动岛技巧",
-"【双色胶囊与消息区】灵动岛由左右两段组成：左段显示时间/日期/状态，右段是消息聚合区，支持格格提醒、微信、钉钉、飞书、QQ、格格传书等来源。可在偏好设置 → 通用中调整消息来源的显示与顺序，角标可切换数字（1–9，超过 9 显示 9+）或圆点。\n\n" +
-"【天气与着装】天气组件显示当前天气、温度、空气质量与紫外线，并给出图形化着装建议；左右滑动或点击分页可切换天气、待办、音乐歌词等页面。天气数据来自外网，内网模式下自动停用外网天气与检查更新。\n\n" +
-"【分页与滑条】灵动岛内部页面切换采用右侧竖列分页，不额外显示 Tab 文字提示。天气、待办、音乐等页面底部/侧边的滑条只用于页面切换，去掉了自带的「地图」入口，避免误触打开浏览器地图。\n\n" +
-"【格格提醒】提醒页支持日历视图与待办列表，可新建一次性/重复提醒；到点后通过桌面通知、灵动岛角标提醒。待办与日历联动，点日期可查看当天日程。\n\n" +
-"【个人形象】格格传书的个人形象只允许从内置四季男女立绘中选择（春/夏/秋/冬），不允许自定义上传图片，保证不同机器上显示一致。头像仍可独立选择内置头像或照片，两者互不影响。\n\n" +
-"【QQ 未读】消息来源新增 QQ：通过扫描 QQ 窗口标题中的未读数聚合到灵动岛右上角标，与微信/钉钉等统一显示。" },
-            new string[] { "3 · 格格传书技巧",
-"【是什么】格格传书是格格坞内置的局域网即时通信与文件传输模块：不经过外网服务器，在同一局域网内自动发现好友，支持文字、表情、截图、文件、文件夹、群聊、群文件、抖一抖等。\n\n" +
-"【大文件传输】文件直接在两台电脑之间点对点传输，支持大文件、断点续传、发送限速、发送缓冲区设置；默认开启「自动接收」，也可在偏好设置 → 传书中改为「需确认」或「拒收」。接收文件默认保存在程序目录的「接收文件」下，可设置保存目录与按发送人/日期归档。\n\n" +
-"【隐私与保密】聊天记录仅保存在本机 data\\chuanshu 与 gege.db 中，不经过云端；「允许好友查看已读状态」默认关闭，保护隐私；支持屏蔽名单、不向好友共享个人资料；广播包可选择加密本机 MAC，避免暴露真实硬件地址。\n\n" +
-"【兼容飞秋 / 内网通】默认启用 IPMsg 兼容层（UDP 2425），可与飞秋、内网通等软件互通消息与文件；格格传书自身使用 UDP 2426 发现、TCP 2425 聊天与传输。两台电脑需在同一网段，并在 Windows 防火墙放行 UDP 2426、TCP 2425 与兼容端口 2425。若电脑有多网卡/VPN，可在高级设置中指定网段或手动绑定本机 IP。\n\n" +
-"【多人联调提示】同机多开可用于自测（不同 PID 视为不同身份）；真实内网多机使用时，请确认各机处于同一子网、防火墙已放行端口、未被安全软件拦截。\n\n" +
-"【新手引导】首次打开传书会弹出一次新手引导：设置昵称、了解灵动岛与传书基本操作；完成或跳过后记为已完成，并在梅花积分中领取「新手引导」+20 分。" },
-            new string[] { "4 · 其他组件与个性设置",
-"【皮肤】偏好设置 → 格格桌面可切换桌面方格皮肤：生肖、星座、四君子、水彩花卉与自定义背景等；可叠加液态玻璃材质并调节圆角。格格传书有独立换肤：经典 5 套（云白/青柠/雾蓝/樱粉/暖沙）、五行 5 套（金木水火土）、纯色 5 套 + 自选取色；通过 .ggwr 导入的定制皮肤会出现在换肤面板的「定制皮肤」区域。\n\n" +
-"【挂件】壁纸挂件可显示在桌面壁纸上，右键可切换皮肤、打开等级规则、隐藏挂件；右上角菜单可恢复已隐藏的项目。\n\n" +
-"【格格宝盒 / 格格极磁 / 格格音乐】宝盒提供常用小工具页面；格格极磁是 BT/磁力下载管理，支持添加磁力链接或种子、查看进度、限速与断点续传；下载完成后列表会显示全程平均速率与有效下载总用时（暂停期间不计时），老版本已有记录因缺少计时数据会显示「—」；选中任务点「删除」时，对已落盘的任务会询问：是＝同时删除已下载的文件或 BT 文件夹，否＝仅移除任务记录并保留文件，取消＝不操作；格格音乐支持本地与在线歌词展示，灵动岛音乐页可显示滚动歌词。\n\n" +
-"【偏好配置滑条】偏好设置中的滑条（透明度、圆角、音量等）仅调整数值，不自带地图或外部跳转入口；拖动即时预览，松开保存。" },
-            new string[] { "5 · 梅花积分、奖励与常见问题",
-"【积分怎么来】梅花积分采用一次性里程碑，不做每日签到、不挂机刷分：新手引导 +20；等级里程碑（Lv.2 蔷薇 +20、Lv.4 梨花 +40、Lv.6 杏花 +80、Lv.10 海棠 +160、Lv.14 桂花 +260、Lv.18 荷花 +400、Lv.21 牡丹 +600、Lv.22 梅花 +1000 等，共 11 档）；好友 3/8/15/30 人分别 +30/+80/+150/+300（双向握手 UID 去重）；传书首次发文字 +10、首次发文件/截图 +20、首次建群/加群 +20、累计互发 100 条 +40。全部拿满 3440 分。双旦活动 2026-12-24 ~ 2027-01-03 新达成里程碑 ×1.2。\n\n" +
-"【兑换与余额】奖励分 4 类 12 档：A 定制表情包（180/360/600）、B 传书皮肤（120/260/420）、C 身份铭牌（120/240/420）、D 等级加速（60/150/300）。每次任选 1 档，不能组合；扣分后余额保留、不过期。A/B/C 每类每自然年建议限兑 1 批次，每批含 3 次修改；D 可多次兑换、待激活、顺延使用，倍率取最高且封顶 2×。\n\n" +
-"【加密定制包 .ggwr】兑换定制类后由作者按排期确认需求并签发 .ggwr；在「关于 > 高级 > 导入加密奖励包…」选择文件导入。奖励包绑定本机安装指纹（uidHash），采用 AES-256-CBC + HMAC-SHA256 校验，拒绝普通 ZIP/JSON/改后缀文件、过期包、非本机包与重复核销。导入后：表情包立即出现在聊天表情面板；皮肤出现在换肤「定制皮肤」；铭牌可在奖励中心佩戴（资料卡与关于页展示）；加速包进入待激活列表，激活后写入独立 bonus.ggdat 账本。\n\n" +
-"【默认表情包】十二生肖「十二瑞兽 · 国风雅集」48 枚（12 生肖 × 拜年/比心/加油/晚安）与双旦「雪梅迎春 · 双旦呈祥」8 枚已内置为系统默认表情包，聊天表情面板可直接切换，不占积分、不需要导入。\n\n" +
-"【常见问题】1) 等级会因改 settings.ini 变化吗？不会，等级以带签名的 level.ggdat 账本为准；加速包另记 bonus.ggdat，显示为「实际使用 X 天 + 加速 Y 天」。2) 检索不到好友？检查是否同一网段、防火墙放行 UDP 2426/TCP 2425 与兼容 2425、是否开启兼容模式。3) 导入奖励包提示不是本机？每台电脑安装指纹不同，需用本机 uidHash 重新签发。4) 删除灵动岛里的文件会丢吗？不会，只是退回桌面。" }
-        };
+        bool searchFocused;
+        List<ManualChapter> chapters = new List<ManualChapter>();
 
         string L(string zh, string en) { return AppData.Lang == "en" ? en : zh; }
 
@@ -1370,98 +1361,1742 @@ namespace DesktopGrids
             Font = new Font("Microsoft YaHei", 9f);
             BackColor = Theme.WindowBg; ForeColor = Theme.Text;
             Ui.ApplyDialogStyle(this);
-            ClientSize = new Size(Dpi.S(880), Dpi.S(620));
+            ClientSize = new Size(Dpi.S(1040), Dpi.S(700));
+            BuildChapters();
 
             Label title = new Label();
             title.Text = L("格格坞用户手册", "GeGeWu User Manual");
-            title.Font = new Font("Microsoft YaHei", 14f, FontStyle.Bold);
+            title.Font = new Font("Microsoft YaHei", 15f, FontStyle.Bold);
             title.ForeColor = Theme.Text;
-            title.SetBounds(Dpi.S(18), Dpi.S(14), Dpi.S(300), Dpi.S(28));
+            title.BackColor = Color.Transparent;
+            title.SetBounds(Dpi.S(24), Dpi.S(12), Dpi.S(420), Dpi.S(34));
             Controls.Add(title);
+
+            Label subtitle = new Label();
+            subtitle.Text = L("图文步骤 · 少读字，跟着做就行", "Visual steps · learn by doing");
+            subtitle.Font = new Font("Microsoft YaHei", 9f);
+            subtitle.ForeColor = Theme.Hint;
+            subtitle.BackColor = Color.Transparent;
+            subtitle.SetBounds(Dpi.S(26), Dpi.S(44), Dpi.S(420), Dpi.S(20));
+            Controls.Add(subtitle);
+
+            // 搜索框：主题底 + 细描边，聚焦时琥珀色高亮
+            searchWrap = new Panel();
+            searchWrap.BackColor = Theme.FieldBg;
+            searchWrap.Cursor = Cursors.IBeam;
+            searchWrap.SetBounds(ClientSize.Width - Dpi.S(354), Dpi.S(20), Dpi.S(330), Dpi.S(34));
+            searchWrap.Paint += delegate(object s, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (Pen p = new Pen(searchFocused ? Theme.Accent : Theme.Border, 1f))
+                    g.DrawRectangle(p, 0, 0, searchWrap.Width - 1, searchWrap.Height - 1);
+                float cx = Dpi.S(15), cy = searchWrap.Height / 2f, rr = Dpi.S(5);
+                using (Pen p = new Pen(searchFocused ? Theme.Accent : Theme.Hint, 1.6f))
+                {
+                    g.DrawEllipse(p, cx - rr, cy - rr, rr * 2, rr * 2);
+                    g.DrawLine(p, cx + rr * 0.7f, cy + rr * 0.7f, cx + rr + Dpi.S(3), cy + rr + Dpi.S(3));
+                }
+            };
+            searchWrap.Click += delegate { search.Visible = true; search.Focus(); UpdateSearchHint(); };
+            Controls.Add(searchWrap);
 
             search = new TextBox();
             search.Font = new Font("Microsoft YaHei", 9.5f);
-            search.BackColor = Theme.FieldBg; search.ForeColor = Theme.Text; search.BorderStyle = BorderStyle.FixedSingle;
-            search.SetBounds(Dpi.S(360), Dpi.S(14), Dpi.S(340), Dpi.S(28));
-            Controls.Add(search);
+            search.BackColor = Theme.FieldBg; search.ForeColor = Theme.Text; search.BorderStyle = BorderStyle.None;
+            search.SetBounds(Dpi.S(30), Dpi.S(7), searchWrap.Width - Dpi.S(40), Dpi.S(20));
+            searchWrap.Controls.Add(search);
+
             hint = new Label();
-            hint.Text = L("搜索关键词（如：滑条 / 皮肤 / ggwr / 防火墙）", "Search (e.g. skin / ggwr / firewall)");
-            hint.ForeColor = Theme.Hint;
-            hint.BackColor = Theme.WindowBg;
-            hint.Font = new Font("Microsoft YaHei", 8.5f);
-            hint.SetBounds(Dpi.S(366), Dpi.S(18), Dpi.S(320), Dpi.S(20));
-            hint.Click += delegate { search.Focus(); };
-            Controls.Add(hint);
+            hint.Text = L("搜索关键词（如：皮肤 / ggwr / 防火墙）", "Search (e.g. skin / ggwr / firewall)");
+            hint.ForeColor = Theme.Placeholder;
+            hint.BackColor = Theme.FieldBg;
+            hint.Font = new Font("Microsoft YaHei", 9.5f);
+            hint.SetBounds(Dpi.S(30), Dpi.S(7), searchWrap.Width - Dpi.S(40), Dpi.S(20));
+            hint.Cursor = Cursors.IBeam;
+            hint.Click += delegate { search.Visible = true; search.Focus(); UpdateSearchHint(); };
+            searchWrap.Controls.Add(hint);
             hint.BringToFront();
+            search.Visible = false;
+            search.GotFocus += delegate { searchFocused = true; searchWrap.Invalidate(); UpdateSearchHint(); };
+            search.LostFocus += delegate { searchFocused = false; searchWrap.Invalidate(); UpdateSearchHint(); };
             search.TextChanged += delegate
             {
-                hint.Visible = search.Text.Length == 0;
+                UpdateSearchHint();
                 Render();
             };
-            search.GotFocus += delegate { hint.Visible = search.Text.Length == 0; };
 
-            nav = new ListBox();
-            nav.BorderStyle = System.Windows.Forms.BorderStyle.None;
-            nav.BackColor = Theme.FieldBg; nav.ForeColor = Theme.Text;
-            nav.Font = new Font("Microsoft YaHei", 9.5f);
-            nav.SetBounds(Dpi.S(18), Dpi.S(56), Dpi.S(190), ClientSize.Height - Dpi.S(112));
-            nav.Items.Add(L("全部章节", "All chapters"));
-            foreach (string[] c in Chapters) nav.Items.Add(AppData.Lang == "en" ? "Chapter " + c[0].Substring(0, 1) : c[0]);
-            nav.SelectedIndex = 1;
-            nav.SelectedIndexChanged += delegate { Render(); };
+            int bodyTop = Dpi.S(74);
+            int bodyH = ClientSize.Height - Dpi.S(128);
+            nav = new ManualNav();
+            nav.SetBounds(Dpi.S(22), bodyTop, Dpi.S(224), bodyH);
+            List<string> navItems = new List<string>();
+            navItems.Add(L("全部章节", "All chapters"));
+            foreach (ManualChapter c in chapters) navItems.Add(c.Title);
+            nav.SetItems(navItems);
+            nav.SetBounds(Dpi.S(22), bodyTop, Dpi.S(224), bodyH);
             Controls.Add(nav);
 
-            view = new TextBox();
-            view.Multiline = true;
-            view.ReadOnly = true;
-            view.ScrollBars = ScrollBars.Vertical;
-            view.BorderStyle = System.Windows.Forms.BorderStyle.None;
-            view.BackColor = Theme.FieldBg; view.ForeColor = Theme.Text;
-            view.Font = new Font("Microsoft YaHei", 10f);
-            view.SetBounds(Dpi.S(220), Dpi.S(56), ClientSize.Width - Dpi.S(240), ClientSize.Height - Dpi.S(112));
-            Controls.Add(view);
+            canvas = new ManualCanvas();
+            canvas.SetBounds(Dpi.S(260), bodyTop, ClientSize.Width - Dpi.S(282), bodyH);
+            Controls.Add(canvas);
+
+            nav.SelectionChanged += delegate { Render(); };
+            nav.SelectedIndex = 1;
+
+            Label foot = new Label();
+            foot.Text = L("左侧选章节 · 顶部搜关键词 · 滚轮或右侧细滑条滚动", "Pick a chapter on the left · search on top · scroll with wheel or thin bar");
+            foot.ForeColor = Theme.Hint;
+            foot.BackColor = Color.Transparent;
+            foot.Font = new Font("Microsoft YaHei", 8.5f);
+            foot.SetBounds(Dpi.S(26), ClientSize.Height - Dpi.S(42), Dpi.S(600), Dpi.S(20));
+            Controls.Add(foot);
 
             Button close = Ui.ModernButton(L("关闭", "Close"), true);
-            close.SetBounds(ClientSize.Width - Dpi.S(108), ClientSize.Height - Dpi.S(42), Dpi.S(90), Dpi.S(30));
+            close.SetBounds(ClientSize.Width - Dpi.S(112), ClientSize.Height - Dpi.S(44), Dpi.S(90), Dpi.S(32));
             close.Click += delegate { Close(); };
             Controls.Add(close);
             CancelButton = close;
             Load += delegate { Render(); };
+            Shown += delegate { ActiveControl = null; UpdateSearchHint(); };
+        }
+
+        void UpdateSearchHint()
+        {
+            if (hint == null || search == null) return;
+            bool showHint = search.TextLength == 0 && !search.Focused;
+            if (showHint)
+            {
+                search.Visible = false;
+                hint.Visible = true;
+                hint.BringToFront();
+            }
+            else
+            {
+                hint.Visible = false;
+                search.Visible = true;
+            }
+        }
+
+        void BuildChapters()
+        {
+            chapters.Add(new ManualChapter("1 · 3 分钟上手", "从安装到页签、筛选、搜索和增删")
+                .Add("首次启动", "桌面图标自动收进顶部「灵动岛」，桌面更清爽；单击展开，移开自动收起。", "island", "首次启动 安装 桌面 灵动岛 置顶 图钉 收起")
+                .Add("默认文档页签", "默认只有「文档」一个页签，收纳桌面文件、文件夹与各类文档；默认页签不可删除。", "tabs", "文档 标签 页签 默认 删除 安装包")
+                .Add("自定义页签", "其他页签都由你新建，可重命名、删除、调整顺序；想怎么分就怎么分。", "tabsAdd", "自定义 页签 标签 重命名 删除 排序 新建")
+                .Add("类型筛选", "文档页顶部 7 个小图标：全部 / 文件夹 / 文档 / 图片 / 视频 / 音频 / 压缩包，一键筛。", "filter", "筛选 类型 图标 文件夹 文档 图片 视频 音频 压缩包 7")
+                .Add("格格搜索", "点搜索框或按 Ctrl+Alt+S 呼出；支持 Tab / Shift+Tab 与 ← → ↑ ↓ 循环翻页。", "search", "搜索 格格搜索 快捷键 Ctrl+Alt+S 翻页 Tab 方向键 循环")
+                .Add("程序页签", "程序独立成页；右侧竖排「+」「-」：「+」批量添加多个 exe，「-」勾选批量移除。", "programs", "程序 页签 + - 批量 添加 删除 exe 图标")
+                .Add("退回桌面", "从灵动岛移除程序、文件夹或文件，只是退回桌面显示，不会删除硬盘里的文件。", "returnDesktop", "删除 移除 退回桌面 文件 文件夹 程序 不删除 物理")
+                .Add("右键与刷新", "右键灵动岛可显隐组件、进偏好设置；页签右键可改名/删除，或一键刷新重新收桌面图标。", "refresh", "右键 刷新 偏好设置 隐藏 显示 重命名 删除 组件"));
+
+            chapters.Add(new ManualChapter("2 · 灵动岛技巧", "消息、天气、提醒、分页与个人形象")
+                .Add("双色胶囊", "左段看时间/日期，右段聚合消息；支持格格提醒、微信、钉钉、飞书、QQ、格格传书等来源。", "messages", "双色 胶囊 消息 来源 微信 钉钉 飞书 QQ 格格传书 聚合")
+                .Add("消息角标", "在偏好设置 → 通用调整来源与顺序；角标可切数字（1–9，超过显示 9+）或圆点。", "badge", "角标 数字 圆点 9+ 消息 顺序 通用 偏好设置 未读")
+                .Add("天气与着装", "天气页显示温度、空气质量、紫外线，并给出图形化穿搭建议；内网模式自动停用外网天气。", "weather", "天气 温度 空气质量 紫外线 着装 穿搭 内网 停用")
+                .Add("分页与滑条", "页面切换采用右侧竖列分页，不占正文；滑条只负责切换，去掉地图入口避免误触。", "pages", "分页 滑条 竖列 地图 误触 切换 页面 天气 待办")
+                .Add("格格提醒", "日历 + 待办双视图，可建一次性或重复提醒；到点通过桌面通知与灵动岛角标提示。", "reminders", "提醒 日历 待办 重复 通知 角标 新建 一次性")
+                .Add("音乐歌词", "格格音乐支持本地与在线歌词；播放时灵动岛音乐页会滚动显示歌词。", "music", "音乐 歌词 灵动岛 本地 在线 播放 滚动")
+                .Add("个人形象", "传书个人形象只能选内置四季男女立绘（春/夏/秋/冬），不允许自定义上传；头像可另换。", "person", "个人形象 四季 立绘 春 夏 秋 冬 头像 自定义 上传")
+                .Add("QQ 未读", "新增 QQ 消息来源，扫描 QQ 窗口标题里的未读数，聚合到灵动岛角标。", "qq", "QQ 未读 消息 角标 扫描 窗口 标题 聚合"));
+
+            chapters.Add(new ManualChapter("3 · 格格传书技巧", "内网聊天、大文件、隐私与兼容")
+                .Add("局域网直连", "同一局域网自动发现好友；文字、表情、截图、文件、文件夹、群聊、抖一抖都点对点直连。", "chuanshu", "局域网 传书 好友 聊天 表情 截图 文件 文件夹 群聊 抖一抖 点对点 内网 服务器")
+                .Add("大文件续传", "支持大文件与断点续传，可设发送限速和缓冲区；接收可选自动接收 / 需确认 / 拒收。", "bigfile", "大文件 断点续传 限速 缓冲区 自动接收 需确认 拒收 传输")
+                .Add("接收目录", "收到的文件默认放在程序目录「接收文件」，可改保存位置，并按发送人 / 日期归档。", "folder", "接收文件 保存目录 归档 发送人 日期 文件夹 默认")
+                .Add("隐私聊天", "聊天记录只存本机，不上云；已读状态默认关闭，可设屏蔽名单、不共享资料、加密 MAC。", "privacy", "隐私 聊天记录 本地 已读 屏蔽 黑名单 MAC 加密 不共享 个人资料 云端 gege.db chuanshu")
+                .Add("兼容飞秋 / 内网通", "内置 IPMsg 兼容层，与飞秋、内网通互通消息和文件；本机用 UDP 2426 发现、TCP 2425 传输。", "compat", "兼容 飞秋 内网通 IPMsg UDP 2426 TCP 2425 互通 消息 文件")
+                .Add("防火墙与多网卡", "多机使用请放行 UDP 2426、TCP 2425 与兼容端口 2425；多网卡或 VPN 可指定网段/绑定 IP。", "lan", "防火墙 端口 多网卡 VPN 网段 IP 同网段 多机 安全软件 2425 2426")
+                .Add("多机联调检查", "同机多开可自测；真机多机先确认同子网、端口放行、未被安全软件拦截，再互发消息和文件。", "lanCheck", "联调 自测 多开 多机 同子网 安全软件 测试 验证")
+                .Add("新手引导", "首次打开传书弹出一次引导：设昵称、认识灵动岛与传书；完成或跳过后可领 +20 梅花积分。", "guide", "新手 引导 昵称 积分 +20 20 首次 跳过"));
+
+            chapters.Add(new ManualChapter("4 · 组件与个性设置", "皮肤、挂件、极磁与偏好")
+                .Add("桌面皮肤", "偏好设置 → 格格桌面可切生肖、星座、四君子、水彩花卉或自定义背景；还能叠加液态玻璃和圆角。", "skin", "皮肤 桌面 方格 生肖 星座 四君子 水彩 花卉 自定义 背景 玻璃 圆角")
+                .Add("传书换肤", "经典 5 套、五行 5 套、纯色 5 套 + 自选取色；.ggwr 定制皮肤会出现在「定制皮肤」。", "palette", "换肤 皮肤 经典 五行 纯色 自选 ggwr 定制皮肤 云白 青柠 雾蓝 樱粉 暖沙 金木水火土")
+                .Add("壁纸挂件", "挂件可贴在桌面壁纸；右键切换皮肤、打开等级规则或隐藏，右上菜单可恢复隐藏项。", "widget", "挂件 壁纸 桌面 右键 等级规则 隐藏 恢复 菜单")
+                .Add("格格极磁", "添加磁力 / 种子下载，支持限速与断点续传；完成后显示全程平均速率与有效用时（暂停不计时）。", "magnet", "极磁 磁力 种子 BT 下载 平均速率 均速 用时 限速 断点续传 暂停")
+                .Add("极磁清理", "选中已下载任务点删除会询问：是＝同时删文件和任务，否＝只移任务留文件，取消＝不动。", "trash", "极磁 删除 文件 文件夹 任务 清理 是 否 取消 下载完成")
+                .Add("宝盒与音乐", "宝盒放常用小工具；音乐支持歌词与灵动岛滚动歌词；偏好里的滑条只调数值，不带地图跳转。", "box", "宝盒 音乐 小工具 歌词 偏好 滑条 地图 数值 跳转"));
+
+            chapters.Add(new ManualChapter("5 · 梅花积分与奖励", "积分、兑换、加密包与常见问题")
+                .Add("积分怎么来", "一次性里程碑，不签到不挂机：新手引导 +20，等级、好友数、传书互动都能加分，拿满 3440。", "points", "积分 梅花积分 里程碑 签到 挂机 3440 新手 +20 等级 好友 传书 互动")
+                .Add("双旦加成", "2026-12-24 至 2027-01-03 新达成里程碑 ×1.2；奖励积分余额保留、不过期。", "bonus", "双旦 2026 2027 1.2 加成 余额 过期 积分")
+                .Add("奖励中心", "4 类 12 档：A 表情包、B 皮肤、C 铭牌、D 等级加速；每次任选 1 档，不能组合。", "redeem", "奖励中心 兑换 4类 12档 表情包 皮肤 铭牌 等级加速 A B C D 余额")
+                .Add("加速规则", "D 类可多次兑换、待激活、顺延使用；倍率取最高且封顶 2×，另记 bonus.ggdat 账本。", "boost", "加速 倍率 2x 2× 封顶 顺延 激活 bonus.ggdat 等级 待激活")
+                .Add("加密奖励包 .ggwr", "关于 → 高级 → 导入加密奖励包；绑定本机指纹 uidHash，AES-256-CBC + HMAC-SHA256 校验。", "ggwr", "ggwr 加密 奖励包 导入 高级 关于 uidHash AES HMAC 256 CBC SHA 指纹")
+                .Add("奖励包安全规则", "拒绝改后缀、普通 ZIP/JSON、过期、非本机和重复核销；导入后表情/皮肤/铭牌立即生效。", "shield", "ggwr 安全 ZIP JSON 改后缀 过期 非本机 重复 核销 表情 皮肤 铭牌 佩戴")
+                .Add("默认表情包", "内置十二生肖 48 枚 + 双旦 8 枚，不占积分、无需导入；聊天表情面板直接切换。", "emoji", "表情包 默认 十二生肖 48 双旦 8 免费 聊天 表情 面板 瑞兽")
+                .Add("常见问题", "等级看签名 level.ggdat；搜不到好友先查同网段、防火墙和兼容模式；换电脑需重签 ggwr。", "faq", "常见问题 FAQ 等级 level.ggdat 搜不到好友 防火墙 兼容 换电脑 重签 ggwr 不丢 退回桌面"));
+        }
+
+        static bool MatchItem(ManualItem it, string q)
+        {
+            if (it == null || string.IsNullOrEmpty(q)) return true;
+            StringComparison cmp = StringComparison.CurrentCultureIgnoreCase;
+            return (it.Title != null && it.Title.IndexOf(q, cmp) >= 0)
+                || (it.Body != null && it.Body.IndexOf(q, cmp) >= 0)
+                || (it.Keywords != null && it.Keywords.IndexOf(q, cmp) >= 0)
+                || (it.Chapter != null && it.Chapter.IndexOf(q, cmp) >= 0);
         }
 
         void Render()
         {
-            string q = (search.Text ?? "").Trim();
-            StringBuilder sb = new StringBuilder();
+            if (canvas == null) return;
+            string q = (search == null ? "" : search.Text).Trim();
+            List<ManualItem> list = new List<ManualItem>();
+            bool showGroup = false;
+            string banner = "";
+            string empty = "";
             if (q.Length > 0)
             {
-                sb.AppendLine(L("搜索：", "Search: ") + q);
-                sb.AppendLine();
-                int hits = 0;
-                foreach (string[] c in Chapters)
-                {
-                    foreach (string para in c[1].Split(new string[] { "\n\n" }, StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        if (para.IndexOf(q, StringComparison.CurrentCultureIgnoreCase) < 0) continue;
-                        hits++;
-                        sb.AppendLine("【" + c[0] + "】");
-                        sb.AppendLine(para);
-                        sb.AppendLine();
-                    }
-                }
-                if (hits == 0) sb.Append(L("没有找到匹配的内容，换个关键词试试。", "No matches found."));
+                foreach (ManualChapter c in chapters)
+                    foreach (ManualItem it in c.Items)
+                        if (MatchItem(it, q)) list.Add(it);
+                showGroup = true;
+                banner = L("搜索「" + q + "」 · 命中 " + list.Count + " 个步骤", "Search \"" + q + "\" · " + list.Count + " steps");
+                empty = L("没有找到匹配的步骤，换个关键词试试。", "No matching steps. Try another keyword.");
             }
             else if (nav.SelectedIndex <= 0)
             {
-                foreach (string[] c in Chapters) { sb.AppendLine(c[0]); sb.AppendLine(); sb.AppendLine(c[1].Replace("\n\n", "\r\n\r\n")); sb.AppendLine(); sb.AppendLine("────────────────────────"); sb.AppendLine(); }
+                foreach (ManualChapter c in chapters)
+                    foreach (ManualItem it in c.Items) list.Add(it);
+                showGroup = true;
+                banner = L("全部章节 · 共 " + list.Count + " 个步骤", "All chapters · " + list.Count + " steps");
             }
             else
             {
-                int i = nav.SelectedIndex - 1;
-                if (i >= 0 && i < Chapters.Length) { sb.AppendLine(Chapters[i][0]); sb.AppendLine(); sb.AppendLine(Chapters[i][1].Replace("\n\n", "\r\n\r\n")); }
+                int idx = nav.SelectedIndex - 1;
+                if (idx < 0) idx = 0;
+                if (idx >= chapters.Count) idx = chapters.Count - 1;
+                ManualChapter c = chapters[idx];
+                list.AddRange(c.Items);
+                showGroup = false;
+                banner = c.Subtitle;
             }
-            view.Text = sb.ToString();
-            view.Select(0, 0);
+            canvas.SetContent(list, showGroup, banner, empty);
+        }
+    }
+
+    // 左侧章节导航：自绘卡片式目录，无原生 ListBox 白底/蓝选
+    class ManualNav : Control
+    {
+        readonly List<string> items = new List<string>();
+        int selectedIndex;
+        int hover = -1;
+        public event EventHandler SelectionChanged;
+
+        public ManualNav()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.WindowBg;
+            Font = new Font("Microsoft YaHei", 9f);
+            TabStop = false;
+        }
+
+        public int SelectedIndex
+        {
+            get { return selectedIndex; }
+            set
+            {
+                int v = items.Count == 0 ? 0 : Math.Max(0, Math.Min(items.Count - 1, value));
+                if (v == selectedIndex) return;
+                selectedIndex = v;
+                Invalidate();
+                if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public void SetItems(List<string> list)
+        {
+            items.Clear();
+            if (list != null) items.AddRange(list);
+            if (selectedIndex >= items.Count) selectedIndex = Math.Max(0, items.Count - 1);
+            Invalidate();
+        }
+
+        int RowTop { get { return Dpi.S(44); } }
+        int RowHeight { get { return Dpi.S(50); } }
+
+        void SelectAt(int y)
+        {
+            if (y < RowTop) return;
+            int idx = (y - RowTop) / Math.Max(1, RowHeight);
+            if (idx < 0 || idx >= items.Count) return;
+            if (idx == selectedIndex) return;
+            SelectedIndex = idx;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(BackColor);
+            RectangleF box = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath gp = ManualArt.RoundPath(box.X, box.Y, box.Width, box.Height, Dpi.S(14)))
+            using (SolidBrush b = new SolidBrush(Theme.Panel)) g.FillPath(b, gp);
+            using (GraphicsPath gp = ManualArt.RoundPath(box.X, box.Y, box.Width, box.Height, Dpi.S(14)))
+            using (Pen p = new Pen(Theme.Border, 1f)) g.DrawPath(p, gp);
+
+            using (Font hf = new Font("Microsoft YaHei", 8f, FontStyle.Bold))
+            using (SolidBrush hb = new SolidBrush(Theme.Hint))
+            {
+                g.DrawString(AppData.Lang == "en" ? "CONTENTS" : "目录", hf, hb, Dpi.S(16), Dpi.S(14));
+            }
+
+            int rowH = RowHeight;
+            int y = RowTop;
+            for (int i = 0; i < items.Count; i++)
+            {
+                RectangleF rr = new RectangleF(Dpi.S(8), y, Width - Dpi.S(16), rowH - Dpi.S(6));
+                bool sel = i == selectedIndex;
+                bool hov = i == hover && !sel;
+                if (sel)
+                {
+                    using (GraphicsPath gp = ManualArt.RoundPath(rr.X, rr.Y, rr.Width, rr.Height, Dpi.S(9)))
+                    using (SolidBrush b = new SolidBrush(Theme.AccentLight)) g.FillPath(b, gp);
+                    using (GraphicsPath gp = ManualArt.RoundPath(rr.X + 1, rr.Y + Dpi.S(10), Dpi.S(3), rr.Height - Dpi.S(20), 1.5f))
+                    using (SolidBrush b = new SolidBrush(Theme.Accent)) g.FillPath(b, gp);
+                }
+                else if (hov)
+                {
+                    using (GraphicsPath gp = ManualArt.RoundPath(rr.X, rr.Y, rr.Width, rr.Height, Dpi.S(9)))
+                    using (SolidBrush b = new SolidBrush(Theme.RowBg)) g.FillPath(b, gp);
+                }
+
+                float cy = rr.Y + rr.Height / 2f;
+                float bx = rr.X + Dpi.S(15);
+                RectangleF badge = new RectangleF(bx, cy - Dpi.S(10), Dpi.S(20), Dpi.S(20));
+                using (GraphicsPath gp = ManualArt.RoundPath(badge.X, badge.Y, badge.Width, badge.Height, badge.Width / 2f))
+                {
+                    using (SolidBrush b = new SolidBrush(sel ? Theme.Accent : Theme.RowBg)) g.FillPath(b, gp);
+                    using (Pen p = new Pen(sel ? Theme.Accent : Theme.Border, 1f)) g.DrawPath(p, gp);
+                }
+                using (Font nf = new Font("Microsoft YaHei", 7.5f, FontStyle.Bold))
+                using (SolidBrush tb = new SolidBrush(sel ? Color.FromArgb(24, 20, 12) : Theme.Hint))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString(i == 0 ? (AppData.Lang == "en" ? "A" : "全") : i.ToString(), nf, tb, badge, sf);
+                }
+                string txt = items[i];
+                using (Font tf = new Font("Microsoft YaHei", 9f, sel ? FontStyle.Bold : FontStyle.Regular))
+                using (SolidBrush tb = new SolidBrush(sel ? Theme.Accent : Theme.Text))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Near; sf.LineAlignment = StringAlignment.Center;
+                    sf.Trimming = StringTrimming.EllipsisCharacter; sf.FormatFlags = StringFormatFlags.NoWrap;
+                    g.DrawString(txt, tf, tb, new RectangleF(bx + Dpi.S(28), rr.Y, rr.Right - (bx + Dpi.S(28)) - Dpi.S(6), rr.Height), sf);
+                }
+                y += rowH;
+            }
+
+            // 底部小提示
+            int tipY = Math.Max(y + Dpi.S(6), Height - Dpi.S(78));
+            if (Height - tipY >= Dpi.S(58))
+            {
+                using (Pen p = new Pen(Theme.Border, 1f)) g.DrawLine(p, Dpi.S(16), tipY, Width - Dpi.S(16), tipY);
+                using (Font f = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
+                using (SolidBrush b = new SolidBrush(Theme.Accent))
+                    g.DrawString(AppData.Lang == "en" ? "Quick tip" : "小提示", f, b, Dpi.S(16), tipY + Dpi.S(10));
+                using (Font f = new Font("Microsoft YaHei", 8f))
+                using (SolidBrush b = new SolidBrush(Theme.Hint))
+                    g.DrawString(AppData.Lang == "en" ? "Pick a chapter on the left;\nsearch keywords on top." : "左侧选章节看图步骤；\n顶部输入关键词快速定位。", f, b, Dpi.S(16), tipY + Dpi.S(28));
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int nh = -1;
+            if (e.Y >= RowTop)
+            {
+                int idx = (e.Y - RowTop) / Math.Max(1, RowHeight);
+                if (idx >= 0 && idx < items.Count) nh = idx;
+            }
+            if (nh != hover)
+            {
+                hover = nh;
+                Cursor = hover >= 0 ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hover != -1) { hover = -1; Cursor = Cursors.Default; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left) SelectAt(e.Y);
+        }
+    }
+
+    // 右侧图文手册画布：卡片流 + 步骤配图，右侧只画细滑块（无轨道背景色）
+    class ManualCanvas : Control
+    {
+        readonly List<ManualItem> items = new List<ManualItem>();
+        readonly List<int> tops = new List<int>();
+        readonly List<int> heights = new List<int>();
+        bool showGroup;
+        string banner = "", emptyText = "";
+        int scrollY, contentHeight;
+        bool dragThumb, hoverThumb;
+        int dragOff;
+        Rectangle thumbRect = Rectangle.Empty;
+
+        static readonly Font TitleFont = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
+        static readonly Font BodyFont = new Font("Microsoft YaHei", 9f);
+        static readonly Font BadgeFont = new Font("Microsoft YaHei", 8f, FontStyle.Bold);
+        static readonly Font GroupFont = new Font("Microsoft YaHei", 7.8f);
+        static readonly Font BannerFont = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+        static readonly Font EmptyFont = new Font("Microsoft YaHei", 10f);
+
+        public ManualCanvas()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            BackColor = Theme.WindowBg;
+            TabStop = false;
+            Font = BodyFont;
+        }
+
+        public int ItemCount { get { return items.Count; } }
+        public int ScrollOffset { get { return scrollY; } }
+        public int MaxScroll { get { return Math.Max(0, contentHeight - ClientSize.Height); } }
+        public int ContentHeight { get { return contentHeight; } }
+        public Rectangle ThumbBounds { get { return thumbRect; } }
+
+        public void SetContent(List<ManualItem> list, bool group, string bannerText, string empty)
+        {
+            items.Clear();
+            if (list != null) items.AddRange(list);
+            showGroup = group;
+            banner = bannerText ?? "";
+            emptyText = empty ?? "";
+            scrollY = 0;
+            Invalidate();
+        }
+
+        public void ScrollBy(int dy)
+        {
+            if (dy == 0) return;
+            int max = MaxScroll;
+            if (max <= 0) return;
+            int ny = Math.Max(0, Math.Min(max, scrollY + dy));
+            if (ny == scrollY) return;
+            scrollY = ny;
+            Invalidate();
+        }
+
+        void DrawCard(Graphics g, ManualItem it, int idx, RectangleF card)
+        {
+            using (GraphicsPath gp = ManualArt.RoundPath(card.X, card.Y, card.Width, card.Height, Dpi.S(12)))
+            using (SolidBrush b = new SolidBrush(Theme.FieldBg)) g.FillPath(b, gp);
+            using (GraphicsPath gp = ManualArt.RoundPath(card.X, card.Y, card.Width, card.Height, Dpi.S(12)))
+            using (Pen p = new Pen(Theme.Border, 1f)) g.DrawPath(p, gp);
+
+            int pad = Dpi.S(14);
+            int badge = Dpi.S(28);
+            int artW = Math.Min(Dpi.S(186), Math.Max(Dpi.S(120), (int)(card.Width / 4.2f)));
+            int textX = (int)card.X + pad + badge + Dpi.S(10);
+            int artX = (int)card.Right - pad - artW;
+            int textW = Math.Max(Dpi.S(120), artX - textX - Dpi.S(14));
+
+            RectangleF br = new RectangleF(card.X + pad, card.Y + pad, badge, badge);
+            using (GraphicsPath gp = ManualArt.RoundPath(br.X, br.Y, br.Width, br.Height, br.Width / 2f))
+            {
+                using (SolidBrush b = new SolidBrush(Theme.AccentLight)) g.FillPath(b, gp);
+                using (Pen p = new Pen(Color.FromArgb(110, Theme.Accent.R, Theme.Accent.G, Theme.Accent.B), 1f)) g.DrawPath(p, gp);
+            }
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                using (SolidBrush tb = new SolidBrush(Theme.Accent))
+                    g.DrawString((idx + 1).ToString(), BadgeFont, tb, br, sf);
+            }
+
+            float titleY = card.Y + pad - Dpi.S(1);
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Near; sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter; sf.FormatFlags = StringFormatFlags.NoWrap;
+                using (SolidBrush tb = new SolidBrush(Theme.Text))
+                    g.DrawString(it.Title, TitleFont, tb, new RectangleF(textX, titleY, textW, Dpi.S(22)), sf);
+            }
+            if (showGroup && !string.IsNullOrEmpty(it.Chapter))
+            {
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Far; sf.LineAlignment = StringAlignment.Center;
+                    sf.Trimming = StringTrimming.EllipsisCharacter; sf.FormatFlags = StringFormatFlags.NoWrap;
+                    using (SolidBrush tb = new SolidBrush(Theme.Hint))
+                        g.DrawString(it.Chapter, GroupFont, tb, new RectangleF(textX, titleY, textW, Dpi.S(22)), sf);
+                }
+            }
+
+            Color bodyCol = Theme.Light ? Color.FromArgb(74, 82, 96) : Color.FromArgb(186, 196, 212);
+            RectangleF bodyRect = new RectangleF(textX, card.Y + pad + Dpi.S(27), textW, card.Height - pad * 2 - Dpi.S(27));
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Near; sf.LineAlignment = StringAlignment.Near;
+                sf.Trimming = StringTrimming.Word;
+                using (SolidBrush tb = new SolidBrush(bodyCol))
+                    g.DrawString(it.Body, BodyFont, tb, bodyRect, sf);
+            }
+
+            RectangleF ar = new RectangleF(artX, card.Y + pad, artW, Math.Max(Dpi.S(48), card.Height - pad * 2));
+            ManualArt.DrawArtBox(g, ar, it.Art);
+        }
+
+        void LayoutCards(Graphics g)
+        {
+            tops.Clear(); heights.Clear();
+            int pad = Dpi.S(14);
+            int cardW = Math.Max(Dpi.S(280), ClientSize.Width - Dpi.S(14));
+            int artW = Math.Min(Dpi.S(186), Math.Max(Dpi.S(120), (int)(cardW / 4.2f)));
+            int badge = Dpi.S(28);
+            int textX = Dpi.S(2) + pad + badge + Dpi.S(10);
+            int textW = Math.Max(Dpi.S(120), cardW - (textX - Dpi.S(2)) - artW - Dpi.S(24));
+            int y = Dpi.S(4) + (string.IsNullOrEmpty(banner) ? 0 : Dpi.S(34));
+            if (items.Count == 0)
+            {
+                contentHeight = ClientSize.Height;
+                return;
+            }
+            for (int i = 0; i < items.Count; i++)
+            {
+                SizeF sz = g.MeasureString(items[i].Body, BodyFont, new SizeF(textW, 2000f));
+                int bodyH = (int)Math.Ceiling(sz.Height) + Dpi.S(2);
+                int h = Math.Max(Dpi.S(104), pad + Dpi.S(22) + Dpi.S(6) + bodyH + pad);
+                tops.Add(y); heights.Add(h);
+                y += h + Dpi.S(12);
+            }
+            contentHeight = y + Dpi.S(4);
+        }
+
+        void DrawEmpty(Graphics g)
+        {
+            float cx = ClientSize.Width / 2f, cy = ClientSize.Height / 2f - Dpi.S(20);
+            using (Pen p = new Pen(Theme.Hint, 2f))
+            {
+                g.DrawEllipse(p, cx - Dpi.S(20), cy - Dpi.S(30), Dpi.S(32), Dpi.S(32));
+                g.DrawLine(p, cx + Dpi.S(3), cy - Dpi.S(5), cx + Dpi.S(18), cy + Dpi.S(10));
+            }
+            string text = string.IsNullOrEmpty(emptyText) ? "没有内容" : emptyText;
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                using (SolidBrush b = new SolidBrush(Theme.Hint))
+                    g.DrawString(text, EmptyFont, b, new RectangleF(0, cy + Dpi.S(18), ClientSize.Width, Dpi.S(40)), sf);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(BackColor);
+            LayoutCards(g);
+            int maxScroll = Math.Max(0, contentHeight - ClientSize.Height);
+            if (scrollY > maxScroll) scrollY = maxScroll;
+            if (scrollY < 0) scrollY = 0;
+
+            int cardX = Dpi.S(2);
+            int cardW = Math.Max(Dpi.S(280), ClientSize.Width - Dpi.S(14));
+            int bannerH = string.IsNullOrEmpty(banner) ? 0 : Dpi.S(34);
+            if (bannerH > 0)
+            {
+                float by = Dpi.S(4) - scrollY;
+                if (by + bannerH > 0)
+                {
+                    using (SolidBrush ab = new SolidBrush(Theme.Accent))
+                        g.FillRectangle(ab, cardX + Dpi.S(3), by + Dpi.S(10), Dpi.S(3), Dpi.S(14));
+                    using (StringFormat sf = new StringFormat())
+                    {
+                        sf.Alignment = StringAlignment.Near; sf.LineAlignment = StringAlignment.Center;
+                        sf.Trimming = StringTrimming.EllipsisCharacter; sf.FormatFlags = StringFormatFlags.NoWrap;
+                        using (SolidBrush tb = new SolidBrush(Theme.Hint))
+                            g.DrawString(banner, BannerFont, tb, new RectangleF(cardX + Dpi.S(13), by, cardW - Dpi.S(16), bannerH), sf);
+                    }
+                }
+            }
+
+            if (items.Count == 0)
+            {
+                DrawEmpty(g);
+            }
+            else
+            {
+                for (int i = 0; i < items.Count; i++)
+                {
+                    int cy = tops[i] - scrollY;
+                    int h = heights[i];
+                    if (cy + h < -20 || cy > ClientSize.Height + 20) continue;
+                    DrawCard(g, items[i], i, new RectangleF(cardX, cy, cardW, h));
+                }
+            }
+
+            // 主题细滑条：只画滑块，不画轨道底色；无滚动时不显示任何条
+            thumbRect = Rectangle.Empty;
+            if (maxScroll > 0 && ClientSize.Height > 0)
+            {
+                int trackTop = Dpi.S(4), trackH = Math.Max(1, ClientSize.Height - Dpi.S(8));
+                int th = (int)Math.Round(trackH * (double)ClientSize.Height / Math.Max(1, contentHeight));
+                int minTh = Dpi.S(30);
+                if (th < minTh) th = minTh;
+                if (th > trackH) th = trackH;
+                int maxY = Math.Max(0, trackH - th);
+                int ty = trackTop + (maxScroll <= 0 ? 0 : (int)Math.Round(maxY * (double)scrollY / maxScroll));
+                int tw = Dpi.S(5);
+                thumbRect = new Rectangle(ClientSize.Width - Dpi.S(9), ty, tw, th);
+                using (GraphicsPath gp = ManualArt.RoundPath(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, tw / 2f))
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(dragThumb || hoverThumb ? 235 : 150, Theme.Accent.R, Theme.Accent.G, Theme.Accent.B)))
+                    g.FillPath(b, gp);
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Focus();
+            if (e.Button != MouseButtons.Left) return;
+            if (!thumbRect.IsEmpty && HitThumb(e.Location))
+            {
+                dragThumb = true;
+                dragOff = e.Y - thumbRect.Y;
+                Capture = true;
+                Cursor = Cursors.Hand;
+                Invalidate();
+                return;
+            }
+            if (e.X >= ClientSize.Width - Dpi.S(16) && !thumbRect.IsEmpty)
+            {
+                int step = Math.Max(Dpi.S(100), ClientSize.Height * 4 / 5);
+                ScrollBy(e.Y < thumbRect.Y ? -step : step);
+            }
+        }
+
+        bool HitThumb(Point p)
+        {
+            if (thumbRect.IsEmpty) return false;
+            Rectangle hit = new Rectangle(thumbRect.X - Dpi.S(6), thumbRect.Y - Dpi.S(2), thumbRect.Width + Dpi.S(12), thumbRect.Height + Dpi.S(4));
+            return hit.Contains(p);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (dragThumb && !thumbRect.IsEmpty)
+            {
+                int trackTop = Dpi.S(4), trackH = Math.Max(1, ClientSize.Height - Dpi.S(8));
+                int th = thumbRect.Height;
+                int maxY = Math.Max(1, trackH - th);
+                int ty = Math.Max(trackTop, Math.Min(trackTop + maxY, e.Y - dragOff));
+                int max = MaxScroll;
+                scrollY = max <= 0 ? 0 : (int)Math.Round(max * (double)(ty - trackTop) / maxY);
+                Invalidate();
+                return;
+            }
+            bool hov = HitThumb(e.Location);
+            if (hov != hoverThumb)
+            {
+                hoverThumb = hov;
+                Cursor = hov ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (!dragThumb) return;
+            dragThumb = false;
+            Capture = false;
+            hoverThumb = HitThumb(e.Location);
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (!dragThumb && hoverThumb) { hoverThumb = false; Invalidate(); }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            int step = Dpi.S(84);
+            ScrollBy(e.Delta > 0 ? -step : step);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Invalidate();
+        }
+    }
+
+    // 手册步骤配图：统一 186×84 虚拟画布，纯矢量绘制，离线可用、随窗口尺寸缩放
+    static class ManualArt
+    {
+        static readonly Color Ink = Color.FromArgb(13, 18, 27);
+        static readonly Color Panel = Color.FromArgb(28, 34, 46);
+        static readonly Color Panel2 = Color.FromArgb(41, 49, 64);
+        static readonly Color LineC = Color.FromArgb(62, 72, 90);
+        static readonly Color Txt = Color.FromArgb(236, 242, 252);
+        static readonly Color Dim = Color.FromArgb(138, 150, 170);
+        static readonly Color Accent = Color.FromArgb(224, 180, 84);
+        static readonly Color Blue = Color.FromArgb(96, 156, 240);
+        static readonly Color Green = Color.FromArgb(92, 190, 140);
+        static readonly Color Rose = Color.FromArgb(230, 128, 154);
+        static readonly Color Violet = Color.FromArgb(160, 132, 232);
+        static readonly Color Orange = Color.FromArgb(240, 156, 90);
+        static readonly Color Snow = Color.FromArgb(242, 240, 233);
+
+        static readonly Font F65 = new Font("Microsoft YaHei", 6.5f);
+        static readonly Font F7 = new Font("Microsoft YaHei", 7f);
+        static readonly Font F7B = new Font("Microsoft YaHei", 7f, FontStyle.Bold);
+        static readonly Font F8 = new Font("Microsoft YaHei", 8f);
+        static readonly Font F8B = new Font("Microsoft YaHei", 8f, FontStyle.Bold);
+        static readonly Font F9B = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+        static readonly Font F10B = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
+        static readonly Font F14B = new Font("Microsoft YaHei", 14f, FontStyle.Bold);
+
+        public static GraphicsPath RoundPath(float x, float y, float w, float h, float rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            if (w < 0.5f) w = 0.5f;
+            if (h < 0.5f) h = 0.5f;
+            float d = Math.Min(Math.Min(w, h), Math.Max(0, rad * 2f));
+            if (d <= 0.5f) { p.AddRectangle(new RectangleF(x, y, w, h)); return p; }
+            p.AddArc(x, y, d, d, 180, 90);
+            p.AddArc(x + w - d, y, d, d, 270, 90);
+            p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            p.AddArc(x, y + h - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        static void FR(Graphics g, float x, float y, float w, float h, float rad, Color c)
+        {
+            using (GraphicsPath p = RoundPath(x, y, w, h, rad))
+            using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p);
+        }
+
+        static void SR(Graphics g, float x, float y, float w, float h, float rad, Color c, float pw)
+        {
+            using (GraphicsPath p = RoundPath(x, y, w, h, rad))
+            using (Pen pen = new Pen(c, pw)) g.DrawPath(pen, p);
+        }
+
+        static void T(Graphics g, string s, Font f, Color c, float x, float y, float w, float h)
+        {
+            T(g, s, f, c, x, y, w, h, StringAlignment.Near);
+        }
+
+        static void T(Graphics g, string s, Font f, Color c, float x, float y, float w, float h, StringAlignment al)
+        {
+            using (SolidBrush b = new SolidBrush(c))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Alignment = al; sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter; sf.FormatFlags = StringFormatFlags.NoWrap;
+                g.DrawString(s, f, b, new RectangleF(x, y, w, h), sf);
+            }
+        }
+
+        static void Ln(Graphics g, float x1, float y1, float x2, float y2, Color c, float pw)
+        {
+            using (Pen p = new Pen(c, pw))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawLine(p, x1, y1, x2, y2);
+            }
+        }
+
+        static void Dot(Graphics g, float cx, float cy, float rr, Color c)
+        {
+            using (SolidBrush b = new SolidBrush(c)) g.FillEllipse(b, cx - rr, cy - rr, rr * 2, rr * 2);
+        }
+
+        static void Ring(Graphics g, float cx, float cy, float rr, Color c, float pw)
+        {
+            using (Pen p = new Pen(c, pw)) g.DrawEllipse(p, cx - rr, cy - rr, rr * 2, rr * 2);
+        }
+
+        static void Check(Graphics g, float x, float y, float sz, Color c, float pw)
+        {
+            using (Pen p = new Pen(c, pw))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+                g.DrawLines(p, new PointF[] { new PointF(x, y + sz * 0.52f), new PointF(x + sz * 0.36f, y + sz * 0.88f), new PointF(x + sz, y + sz * 0.12f) });
+            }
+        }
+
+        static void MiniFile(Graphics g, float x, float y, float w, float h, Color c)
+        {
+            FR(g, x, y, w, h, 3f, Panel2);
+            SR(g, x, y, w, h, 3f, c, 1f);
+            FR(g, x + 3, y + 3, w - 6, 3f, 1.5f, c);
+            FR(g, x + 3, y + h - 6, Math.Max(3, w * 0.5f), 2.2f, 1f, Dim);
+        }
+
+        static void Person(Graphics g, float cx, float cy, float rr, Color c)
+        {
+            using (SolidBrush b = new SolidBrush(c))
+            {
+                g.FillEllipse(b, cx - rr * 0.28f, cy - rr * 0.62f, rr * 0.56f, rr * 0.56f);
+                g.FillEllipse(b, cx - rr * 0.58f, cy - rr * 0.02f, rr * 1.16f, rr * 0.72f);
+            }
+        }
+
+        static void Bubble(Graphics g, float x, float y, float w, float h, Color fill, Color stroke, bool leftTail)
+        {
+            FR(g, x, y, w, h, Math.Min(h / 2f, 8f), fill);
+            if (stroke.A > 0) SR(g, x, y, w, h, Math.Min(h / 2f, 8f), stroke, 1f);
+            float tx = leftTail ? x + 7 : x + w - 15;
+            PointF[] tri = leftTail
+                ? new PointF[] { new PointF(tx, y + h - 1), new PointF(tx + 9, y + h - 1), new PointF(tx, y + h + 6) }
+                : new PointF[] { new PointF(tx + 8, y + h - 1), new PointF(tx, y + h - 1), new PointF(tx + 8, y + h + 6) };
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPolygon(b, tri);
+        }
+
+        static void Screen(Graphics g, float x, float y, float w, float h, bool stand)
+        {
+            FR(g, x, y, w, h, 6f, Panel);
+            SR(g, x, y, w, h, 6f, LineC, 1f);
+            if (stand)
+            {
+                FR(g, x + w / 2f - 3, y + h - 1, 6, 5, 1f, LineC);
+                FR(g, x + w / 2f - 10, y + h + 4, 20, 3, 1.5f, LineC);
+            }
+        }
+
+        static void Star(Graphics g, float cx, float cy, float r, Color c)
+        {
+            PointF[] pts = new PointF[10];
+            for (int i = 0; i < 10; i++)
+            {
+                float rr = (i % 2 == 0) ? r : r * 0.45f;
+                double a = -Math.PI / 2 + i * Math.PI / 5;
+                pts[i] = new PointF(cx + (float)Math.Cos(a) * rr, cy + (float)Math.Sin(a) * rr);
+            }
+            using (SolidBrush b = new SolidBrush(c)) g.FillPolygon(b, pts);
+        }
+
+        static void Key(Graphics g, float x, float y, float w, float h, string label)
+        {
+            FR(g, x, y, w, h, 4f, Panel2);
+            SR(g, x, y, w, h, 4f, LineC, 1f);
+            T(g, label, F65, Txt, x, y, w, h, StringAlignment.Center);
+        }
+
+        static void Smile(Graphics g, float cx, float cy, float r, Color stroke, bool filled)
+        {
+            if (filled) Dot(g, cx, cy, r, stroke);
+            else Ring(g, cx, cy, r, stroke, 1.3f);
+            Color ink = filled ? Ink : stroke;
+            Dot(g, cx - r * 0.32f, cy - r * 0.15f, 1.2f, ink);
+            Dot(g, cx + r * 0.32f, cy - r * 0.15f, 1.2f, ink);
+            using (Pen p = new Pen(ink, 1.2f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawArc(p, cx - r * 0.42f, cy - r * 0.1f, r * 0.84f, r * 0.6f, 20, 140);
+            }
+        }
+
+        static void Flower(Graphics g, float cx, float cy, float r, Color petal, Color center)
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                double a = -Math.PI / 2 + i * Math.PI * 2 / 5;
+                float px = cx + (float)Math.Cos(a) * r * 0.56f;
+                float py = cy + (float)Math.Sin(a) * r * 0.56f;
+                Dot(g, px, py, r * 0.56f, petal);
+            }
+            Dot(g, cx, cy, r * 0.28f, center);
+        }
+
+        public static void DrawArtBox(Graphics g, RectangleF box, string kind)
+        {
+            using (GraphicsPath gp = RoundPath(box.X, box.Y, box.Width, box.Height, 9f))
+            using (SolidBrush b = new SolidBrush(Ink)) g.FillPath(b, gp);
+            using (GraphicsPath gp = RoundPath(box.X, box.Y, box.Width, box.Height, 9f))
+            using (Pen p = new Pen(Color.FromArgb(255, 42, 50, 65), 1f)) g.DrawPath(p, gp);
+
+            GraphicsState st = g.Save();
+            g.SetClip(box, CombineMode.Intersect);
+            float s = Math.Min(box.Width / 186f, box.Height / 84f);
+            float ox = box.X + (box.Width - 186f * s) / 2f;
+            float oy = box.Y + (box.Height - 84f * s) / 2f;
+            g.TranslateTransform(ox, oy);
+            g.ScaleTransform(s, s);
+            DrawKind(g, kind ?? "");
+            g.Restore(st);
+        }
+
+        static void DrawKind(Graphics g, string kind)
+        {
+            switch (kind)
+            {
+                case "island": ArtIsland(g); break;
+                case "tabs": ArtTabs(g, false); break;
+                case "tabsAdd": ArtTabs(g, true); break;
+                case "filter": ArtFilter(g); break;
+                case "search": ArtSearch(g); break;
+                case "programs": ArtPrograms(g); break;
+                case "returnDesktop": ArtReturn(g); break;
+                case "refresh": ArtRefresh(g); break;
+                case "messages": ArtMessages(g); break;
+                case "badge": ArtBadge(g); break;
+                case "weather": ArtWeather(g); break;
+                case "pages": ArtPages(g); break;
+                case "reminders": ArtReminders(g); break;
+                case "music": ArtMusic(g); break;
+                case "person": ArtPerson(g); break;
+                case "qq": ArtQQ(g); break;
+                case "chuanshu": ArtChuanshu(g); break;
+                case "bigfile": ArtBigFile(g); break;
+                case "folder": ArtFolder(g); break;
+                case "privacy": ArtPrivacy(g); break;
+                case "compat": ArtCompat(g); break;
+                case "lan": ArtLan(g); break;
+                case "lanCheck": ArtLanCheck(g); break;
+                case "guide": ArtGuide(g); break;
+                case "skin": ArtSkin(g); break;
+                case "palette": ArtPalette(g); break;
+                case "widget": ArtWidget(g); break;
+                case "magnet": ArtMagnet(g); break;
+                case "trash": ArtTrash(g); break;
+                case "box": ArtBox(g); break;
+                case "points": ArtPoints(g); break;
+                case "bonus": ArtBonus(g); break;
+                case "redeem": ArtRedeem(g); break;
+                case "boost": ArtBoost(g); break;
+                case "ggwr": ArtGgwr(g); break;
+                case "shield": ArtShield(g); break;
+                case "emoji": ArtEmoji(g); break;
+                case "faq": ArtFaq(g); break;
+                default: ArtIsland(g); break;
+            }
+        }
+
+        static void ArtIsland(Graphics g)
+        {
+            Color[] cols = { Blue, Green, Rose, Violet, Accent, Orange, Blue, Green, Rose, Violet };
+            int[] xs = { 16, 49, 82, 115, 148 };
+            for (int i = 0; i < 10; i++)
+            {
+                int col = i % 5, row = i / 5;
+                float x = xs[col], y = 48 + row * 17;
+                FR(g, x, y, 15, 15, 4f, Panel);
+                SR(g, x, y, 15, 15, 4f, LineC, 0.8f);
+                FR(g, x + 4, y + 4, 7, 7, 2f, Color.FromArgb(210, cols[i]));
+            }
+            FR(g, 36, 8, 114, 28, 14f, Panel);
+            SR(g, 36, 8, 114, 28, 14f, LineC, 1f);
+            FR(g, 38, 10, 52, 24, 12f, Panel2);
+            T(g, "09:41", F9B, Txt, 44, 13, 42, 18);
+            Dot(g, 106, 22, 4f, Accent);
+            FR(g, 116, 14, 26, 15, 7.5f, Color.FromArgb(255, 58, 66, 84));
+            T(g, "3", F7B, Txt, 116, 14, 26, 15, StringAlignment.Center);
+            Ln(g, 63, 36, 63, 43, Accent, 1.4f);
+            using (Pen p = new Pen(Accent, 1.4f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawLines(p, new PointF[] { new PointF(59, 40), new PointF(63, 44), new PointF(67, 40) });
+            }
+        }
+
+        static void ArtTabs(Graphics g, bool custom)
+        {
+            FR(g, 6, 5, 174, 64, 12f, Panel);
+            SR(g, 6, 5, 174, 64, 12f, LineC, 1f);
+            if (!custom)
+            {
+                FR(g, 12, 10, 62, 17, 8.5f, Accent);
+                using (Pen p = new Pen(Ink, 1.2f))
+                {
+                    g.DrawArc(p, 17, 13, 8, 8, 180, 180);
+                    FR(g, 16, 17, 10, 8, 2f, Ink);
+                }
+                T(g, "文档", F7B, Ink, 29, 10, 40, 17);
+                FR(g, 79, 10, 34, 17, 8.5f, Panel2);
+                T(g, "图片", F7, Dim, 79, 10, 34, 17, StringAlignment.Center);
+                FR(g, 117, 10, 34, 17, 8.5f, Panel2);
+                T(g, "资料", F7, Dim, 117, 10, 34, 17, StringAlignment.Center);
+                T(g, "+", F9B, Dim, 155, 10, 18, 17, StringAlignment.Center);
+                Color[] cols = { Blue, Green, Rose, Violet };
+                for (int i = 0; i < 4; i++) MiniFile(g, 14 + i * 38, 36, 28, 22, cols[i]);
+            }
+            else
+            {
+                FR(g, 12, 10, 42, 17, 8.5f, Panel2);
+                T(g, "文档", F7, Dim, 12, 10, 42, 17, StringAlignment.Center);
+                FR(g, 59, 10, 56, 17, 8.5f, Accent);
+                T(g, "自定义", F7B, Ink, 59, 10, 56, 17, StringAlignment.Center);
+                Ring(g, 126, 18.5f, 7.5f, Accent, 1.2f);
+                T(g, "+", F7B, Accent, 119, 11, 14, 15, StringAlignment.Center);
+                // 铅笔图标
+                Ln(g, 145, 23, 160, 12, Blue, 2.4f);
+                Ln(g, 145, 23, 148, 23, Accent, 2f);
+                Ln(g, 148, 23, 160, 12, Accent, 0.9f);
+                MiniFile(g, 14, 36, 26, 22, Blue);
+                MiniFile(g, 46, 36, 26, 22, Green);
+                MiniFile(g, 78, 36, 26, 22, Rose);
+                FR(g, 110, 36, 26, 22, 4f, Panel2);
+                SR(g, 110, 36, 26, 22, 4f, Accent, 1f);
+                T(g, "+", F8B, Accent, 110, 36, 26, 22, StringAlignment.Center);
+            }
+        }
+
+        static void ArtFilter(Graphics g)
+        {
+            FR(g, 4, 23, 178, 36, 10f, Panel);
+            SR(g, 4, 23, 178, 36, 10f, LineC, 1f);
+            Color[] cols = { Accent, Blue, Rose, Green, Violet, Orange, Blue };
+            for (int i = 0; i < 7; i++)
+            {
+                float x = 10 + i * 16;
+                FR(g, x, 30, 13, 22, 5f, i == 0 ? Color.FromArgb(255, 60, 50, 28) : Panel2);
+                if (i == 0) SR(g, x, 30, 13, 22, 5f, Accent, 1f);
+                if (i == 1) { FR(g, x + 2, 36, 9, 3, 1.5f, cols[i]); FR(g, x + 2, 36, 9, 9, 2f, cols[i]); }
+                else if (i == 2) { FR(g, x + 3, 35, 7, 10, 1.5f, cols[i]); }
+                else if (i == 3) { FR(g, x + 3, 36, 7, 8, 1.5f, cols[i]); Dot(g, x + 5.3f, 38.5f, 1.1f, Ink); Ln(g, x + 3.5f, 43, x + 7, 39, Ink, 1f); }
+                else if (i == 4) { using (SolidBrush b = new SolidBrush(cols[i])) g.FillPolygon(b, new PointF[] { new PointF(x + 4, 36), new PointF(x + 10, 40), new PointF(x + 4, 44) }); }
+                else if (i == 5) { Dot(g, x + 4, 44, 2.2f, cols[i]); Ln(g, x + 6, 43, x + 6, 35, cols[i], 1.3f); Ln(g, x + 6, 35, x + 10, 37, cols[i], 1.3f); }
+                else { FR(g, x + 3, 35, 7, 9, 1.5f, cols[i]); Ln(g, x + 3, 38, x + 10, 38, Ink, 1f); }
+            }
+            FR(g, 126, 30, 49, 22, 11f, Panel2);
+            Ring(g, 136, 40, 4.2f, Dim, 1.1f);
+            Ln(g, 139, 43, 143, 47, Dim, 1.4f);
+            T(g, "搜索", F7, Dim, 146, 34, 26, 14);
+        }
+
+        static void ArtSearch(Graphics g)
+        {
+            FR(g, 6, 7, 174, 26, 8f, Panel);
+            SR(g, 6, 7, 174, 26, 8f, Accent, 1.2f);
+            Ring(g, 20, 19.5f, 5.2f, Accent, 1.6f);
+            Ln(g, 24, 23.5f, 28, 27.5f, Accent, 1.8f);
+            T(g, "格格搜索", F8B, Txt, 34, 10, 60, 20);
+            Ln(g, 84, 14, 84, 26, Accent, 1.4f);
+            for (int i = 0; i < 2; i++)
+            {
+                FR(g, 6, 41 + i * 15, 174, 11, 5.5f, Panel2);
+                FR(g, 11, 44 + i * 15, 5, 5, 1.5f, i == 0 ? Blue : Green);
+                FR(g, 20, 45 + i * 15, 74 - i * 22, 3, 1.5f, Txt);
+                FR(g, 116, 45 + i * 15, 46, 3, 1.5f, Dim);
+            }
+            Key(g, 108, 69, 26, 12, "Tab");
+            FR(g, 138, 69, 30, 12, 4f, Panel2);
+            T(g, "2 / 5", F65, Accent, 138, 69, 30, 12, StringAlignment.Center);
+            Ln(g, 172, 75, 180, 75, Accent, 1.4f);
+            using (Pen p = new Pen(Accent, 1.4f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawLines(p, new PointF[] { new PointF(176, 71), new PointF(180, 75), new PointF(176, 79) });
+            }
+        }
+
+        static void ArtPrograms(Graphics g)
+        {
+            FR(g, 5, 5, 176, 66, 12f, Panel);
+            SR(g, 5, 5, 176, 66, 12f, LineC, 1f);
+            FR(g, 11, 10, 46, 16, 8f, Accent);
+            T(g, "程序", F7B, Ink, 11, 10, 46, 16, StringAlignment.Center);
+            FR(g, 160, 10, 15, 17, 4f, Panel2); SR(g, 160, 10, 15, 17, 4f, Accent, 1f);
+            T(g, "+", F9B, Accent, 160, 9, 15, 18, StringAlignment.Center);
+            FR(g, 160, 31, 15, 17, 4f, Panel2); SR(g, 160, 31, 15, 17, 4f, Rose, 1f);
+            T(g, "−", F9B, Rose, 160, 30, 15, 18, StringAlignment.Center);
+            Color[] cols = { Blue, Green, Rose, Violet, Orange, Accent, Blue, Green };
+            for (int i = 0; i < 8; i++)
+            {
+                int col = i % 4, row = i / 4;
+                float x = 13 + col * 34, y = 33 + row * 17;
+                FR(g, x, y, 21, 13, 4f, Panel2);
+                SR(g, x, y, 21, 13, 4f, LineC, 0.8f);
+                FR(g, x + 4, y + 3, 8, 8, 2.5f, cols[i]);
+                if (i == 1 || i == 4)
+                {
+                    Dot(g, x + 19, y + 1.5f, 4.5f, Rose);
+                    Check(g, x + 16.5f, y - 0.5f, 5f, Txt, 1.2f);
+                }
+            }
+        }
+
+        static void ArtReturn(Graphics g)
+        {
+            FR(g, 6, 12, 66, 58, 10f, Panel);
+            SR(g, 6, 12, 66, 58, 10f, LineC, 1f);
+            MiniFile(g, 20, 24, 38, 28, Accent);
+            T(g, "文档", F7, Dim, 20, 54, 38, 12, StringAlignment.Center);
+            using (Pen p = new Pen(Accent, 1.8f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawLine(p, 78, 41, 106, 41);
+                g.DrawLines(p, new PointF[] { new PointF(100, 35), new PointF(106, 41), new PointF(100, 47) });
+            }
+            Color[] cols = { Blue, Green, Rose, Violet };
+            int[] xs = { 118, 146 };
+            for (int i = 0; i < 4; i++)
+            {
+                float x = xs[i % 2], y = 16 + (i / 2) * 28;
+                FR(g, x, y, 24, 24, 6f, Panel);
+                SR(g, x, y, 24, 24, 6f, LineC, 0.8f);
+                FR(g, x + 6, y + 6, 12, 12, 3.5f, Color.FromArgb(215, cols[i]));
+            }
+            Star(g, 170, 18, 5f, Accent);
+        }
+
+        static void ArtRefresh(Graphics g)
+        {
+            FR(g, 6, 12, 88, 58, 10f, Panel);
+            SR(g, 6, 12, 88, 58, 10f, LineC, 1f);
+            MiniFile(g, 16, 24, 28, 26, Blue);
+            MiniFile(g, 50, 24, 28, 26, Green);
+            FR(g, 16, 56, 42, 4, 2f, Dim);
+            using (Pen p = new Pen(Accent, 3f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawArc(p, 116, 14, 46, 46, -60, 270);
+            }
+            using (SolidBrush b = new SolidBrush(Accent))
+                g.FillPolygon(b, new PointF[] { new PointF(154, 14), new PointF(166, 22), new PointF(153, 29) });
+            Star(g, 135, 36, 7f, Accent);
+            Star(g, 170, 62, 4.5f, Blue);
+            T(g, "刷新", F7B, Accent, 118, 64, 42, 14, StringAlignment.Center);
+        }
+
+        static void ArtMessages(Graphics g)
+        {
+            FR(g, 4, 20, 178, 36, 18f, Panel);
+            SR(g, 4, 20, 178, 36, 18f, LineC, 1f);
+            FR(g, 6, 22, 72, 32, 16f, Panel2);
+            T(g, "09:41", F9B, Txt, 17, 27, 48, 20);
+            Color[] cols = { Blue, Green, Accent, Rose };
+            for (int i = 0; i < 3; i++)
+            {
+                float cx = 102 + i * 26;
+                Dot(g, cx, 38, 10f, Color.FromArgb(235, cols[i]));
+                using (Pen p = new Pen(i == 2 ? Ink : Txt, 1.2f))
+                {
+                    p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                    g.DrawArc(p, cx - 5, 38, 10, 7, 10, 160);
+                }
+                Dot(g, cx + 8, 29, 5.5f, Rose);
+                T(g, i == 0 ? "3" : (i == 1 ? "2" : "9+"), F65, Txt, cx + 2, 25, 12, 8, StringAlignment.Center);
+            }
+            Star(g, 168, 21, 4f, Accent);
+        }
+
+        static void ArtBadge(Graphics g)
+        {
+            FR(g, 6, 18, 174, 40, 20f, Panel);
+            SR(g, 6, 18, 174, 40, 20f, LineC, 1f);
+            FR(g, 8, 20, 68, 36, 18f, Panel2);
+            T(g, "09:41", F9B, Txt, 20, 26, 48, 20);
+            Dot(g, 106, 38, 15f, Accent);
+            T(g, "9+", F9B, Ink, 91, 28, 30, 20, StringAlignment.Center);
+            Dot(g, 146, 38, 5.5f, Rose);
+            T(g, "数字", F65, Dim, 76, 62, 40, 12, StringAlignment.Center);
+            T(g, "圆点", F65, Dim, 130, 62, 40, 12, StringAlignment.Center);
+        }
+
+        static void ArtWeather(Graphics g)
+        {
+            Dot(g, 28, 26, 11f, Accent);
+            for (int i = 0; i < 8; i++)
+            {
+                double a = i * Math.PI / 4;
+                Ln(g, 28 + (float)Math.Cos(a) * 14, 26 + (float)Math.Sin(a) * 14, 28 + (float)Math.Cos(a) * 18, 26 + (float)Math.Sin(a) * 18, Accent, 1.3f);
+            }
+            Dot(g, 42, 43, 11f, Color.FromArgb(220, 214, 224, 236));
+            Dot(g, 55, 39, 14f, Color.FromArgb(255, 238, 242, 248));
+            Dot(g, 48, 46, 10f, Color.FromArgb(242, 230, 236, 245));
+            T(g, "24°", F10B, Txt, 74, 12, 44, 24);
+            FR(g, 75, 42, 46, 12, 6f, Panel2);
+            Dot(g, 82, 48, 3f, Green);
+            FR(g, 89, 46.5f, 24, 3, 1.5f, Green);
+            // 穿搭：T 恤 + 裤子
+            using (SolidBrush b = new SolidBrush(Blue))
+            using (Pen p = new Pen(Blue, 1.2f))
+            {
+                g.FillPolygon(b, new PointF[] { new PointF(132, 22), new PointF(142, 16), new PointF(156, 16), new PointF(166, 22), new PointF(160, 32), new PointF(154, 29), new PointF(154, 46), new PointF(144, 46), new PointF(144, 29), new PointF(138, 32) });
+            }
+            FR(g, 144, 52, 18, 20, 3f, Panel2);
+            Ln(g, 153, 54, 153, 70, Dim, 1.2f);
+            Ln(g, 132, 72, 174, 72, LineC, 1f);
+        }
+
+        static void ArtPages(Graphics g)
+        {
+            FR(g, 6, 5, 174, 68, 12f, Panel);
+            SR(g, 6, 5, 174, 68, 12f, LineC, 1f);
+            FR(g, 14, 13, 134, 52, 9f, Panel2);
+            Dot(g, 36, 30, 9f, Accent);
+            FR(g, 54, 23, 46, 5, 2.5f, Txt);
+            FR(g, 54, 34, 70, 4, 2f, Dim);
+            FR(g, 24, 48, 78, 5, 2.5f, Panel);
+            FR(g, 24, 48, 44, 5, 2.5f, Green);
+            // 右侧竖列分页：仅圆点/胶囊，无 Tab 字样
+            FR(g, 161, 14, 7, 22, 3.5f, Accent);
+            Dot(g, 164.5f, 44, 3f, LineC);
+            Dot(g, 164.5f, 55, 3f, LineC);
+            Dot(g, 164.5f, 66, 3f, LineC);
+            Star(g, 128, 24, 4f, Accent);
+        }
+
+        static void ArtReminders(Graphics g)
+        {
+            FR(g, 8, 8, 88, 68, 10f, Panel);
+            SR(g, 8, 8, 88, 68, 10f, LineC, 1f);
+            Ln(g, 28, 6, 28, 15, Accent, 2.4f);
+            Ln(g, 76, 6, 76, 15, Accent, 2.4f);
+            T(g, "12 月", F7B, Dim, 16, 17, 44, 12);
+            for (int i = 0; i < 9; i++)
+            {
+                float x = 16 + (i % 3) * 22, y = 32 + (i / 3) * 14;
+                FR(g, x, y, 17, 10, 3f, i == 4 ? Accent : Panel2);
+                if (i == 4) Dot(g, x + 8.5f, y + 5, 2f, Ink);
+            }
+            // 铃铛
+            FR(g, 120, 22, 34, 28, 14f, Panel);
+            SR(g, 120, 22, 34, 28, 14f, Accent, 1.2f);
+            using (SolidBrush b = new SolidBrush(Accent))
+                g.FillPolygon(b, new PointF[] { new PointF(131, 45), new PointF(143, 45), new PointF(137, 53) });
+            Dot(g, 137, 49, 2.6f, Accent);
+            Ring(g, 152, 22, 8f, Rose, 1.4f);
+            T(g, "1", F7B, Rose, 144, 14, 16, 16, StringAlignment.Center);
+            FR(g, 116, 60, 44, 5, 2.5f, Panel2);
+            FR(g, 116, 60, 26, 5, 2.5f, Accent);
+        }
+
+        static void ArtMusic(Graphics g)
+        {
+            FR(g, 8, 12, 170, 60, 14f, Panel);
+            SR(g, 8, 12, 170, 60, 14f, LineC, 1f);
+            Dot(g, 31, 48, 7f, Accent);
+            Ln(g, 37, 47, 37, 24, Accent, 2.4f);
+            Ln(g, 37, 24, 52, 29, Accent, 2.4f);
+            FR(g, 58, 25, 68, 6, 3f, Txt);
+            FR(g, 58, 39, 46, 6, 3f, Accent);
+            FR(g, 58, 53, 56, 6, 3f, Panel2);
+            Dot(g, 142, 42, 13f, Accent);
+            using (SolidBrush b = new SolidBrush(Ink)) g.FillPolygon(b, new PointF[] { new PointF(139, 36), new PointF(139, 48), new PointF(149, 42) });
+        }
+
+        static void ArtPerson(Graphics g)
+        {
+            Dot(g, 54, 42, 27f, Panel);
+            Ring(g, 54, 42, 27f, Accent, 1.5f);
+            Dot(g, 54, 42, 22f, Panel2);
+            Person(g, 54, 44, 24f, Txt);
+            Color[] cols = { Green, Rose, Accent, Blue };
+            string[] labels = { "春", "夏", "秋", "冬" };
+            for (int i = 0; i < 4; i++)
+            {
+                float x = 94 + (i % 2) * 38, y = 15 + (i / 2) * 31;
+                FR(g, x, y, 32, 25, 7f, cols[i]);
+                T(g, labels[i], F8B, Ink, x, y, 32, 25, StringAlignment.Center);
+            }
+        }
+
+        static void ArtQQ(Graphics g)
+        {
+            FR(g, 6, 12, 174, 60, 14f, Panel);
+            SR(g, 6, 12, 174, 60, 14f, LineC, 1f);
+            FR(g, 13, 20, 84, 44, 12f, Panel2);
+            FR(g, 19, 26, 50, 24, 10f, Blue);
+            BulletTail(g, 28, 43, Blue);
+            T(g, "QQ", F9B, Txt, 22, 28, 44, 20, StringAlignment.Center);
+            T(g, "未读", F65, Dim, 74, 30, 20, 12);
+            FR(g, 74, 44, 18, 12, 6f, Panel);
+            Dot(g, 83, 50, 3f, Accent);
+            FR(g, 112, 22, 54, 7, 3.5f, Panel2);
+            FR(g, 112, 36, 40, 7, 3.5f, Panel2);
+            FR(g, 112, 50, 46, 7, 3.5f, Panel2);
+            Dot(g, 156, 25, 11f, Rose);
+            T(g, "3", F8B, Txt, 145, 17, 22, 16, StringAlignment.Center);
+        }
+
+        static void BulletTail(Graphics g, float x, float y, Color c)
+        {
+            using (SolidBrush b = new SolidBrush(c))
+                g.FillPolygon(b, new PointF[] { new PointF(x, y), new PointF(x + 8, y), new PointF(x, y + 7) });
+        }
+
+        static void ArtChuanshu(Graphics g)
+        {
+            Screen(g, 5, 13, 66, 42, true);
+            Screen(g, 115, 13, 66, 42, true);
+            FR(g, 12, 20, 30, 15, 7f, Blue);
+            T(g, "你好", F65, Ink, 12, 20, 30, 15, StringAlignment.Center);
+            FR(g, 24, 39, 38, 10, 5f, Panel2);
+            FR(g, 143, 20, 28, 15, 7f, Rose);
+            T(g, "收到", F65, Ink, 143, 20, 28, 15, StringAlignment.Center);
+            FR(g, 128, 39, 40, 10, 5f, Panel2);
+            // 虚线 + 纸飞机
+            for (int i = 0; i < 5; i++) Ln(g, 76 + i * 7, 37, 80 + i * 7, 37, Accent, 1.3f);
+            using (SolidBrush b = new SolidBrush(Accent))
+                g.FillPolygon(b, new PointF[] { new PointF(85, 28), new PointF(107, 34), new PointF(91, 43), new PointF(90, 36) });
+            using (Pen p = new Pen(Ink, 1f)) g.DrawLine(p, 85, 28, 90, 36);
+            FR(g, 80, 55, 34, 16, 8f, Panel);
+            SR(g, 80, 55, 34, 16, 8f, Green, 1f);
+            T(g, "点对点", F65, Green, 80, 55, 34, 16, StringAlignment.Center);
+        }
+
+        static void ArtBigFile(Graphics g)
+        {
+            FR(g, 6, 9, 96, 66, 10f, Panel);
+            SR(g, 6, 9, 96, 66, 10f, LineC, 1f);
+            using (SolidBrush b = new SolidBrush(Accent)) g.FillPolygon(b, new PointF[] { new PointF(84, 9), new PointF(102, 27), new PointF(84, 27) });
+            T(g, "大片.mp4", F8B, Txt, 16, 22, 62, 16);
+            FR(g, 16, 42, 76, 8, 4f, Panel2);
+            FR(g, 16, 42, 55, 8, 4f, Accent);
+            T(g, "68%", F8B, Accent, 16, 54, 42, 14);
+            FR(g, 56, 57, 36, 3, 1.5f, Panel2);
+            FR(g, 56, 57, 24, 3, 1.5f, Green);
+            using (Pen p = new Pen(Accent, 2.6f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawArc(p, 124, 18, 38, 38, -70, 285);
+            }
+            using (SolidBrush b = new SolidBrush(Accent))
+                g.FillPolygon(b, new PointF[] { new PointF(153, 15), new PointF(166, 23), new PointF(153, 30) });
+            T(g, "续传", F7B, Accent, 124, 34, 38, 14, StringAlignment.Center);
+            T(g, "1.2 MB/s", F65, Dim, 118, 64, 60, 12, StringAlignment.Center);
+        }
+
+        static void ArtFolder(Graphics g)
+        {
+            FR(g, 18, 20, 36, 12, 3f, Accent);
+            FR(g, 18, 26, 84, 46, 8f, Panel);
+            SR(g, 18, 26, 84, 46, 8f, Accent, 1.2f);
+            using (Pen p = new Pen(Accent, 2.4f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawLine(p, 60, 38, 60, 56);
+                g.DrawLines(p, new PointF[] { new PointF(53, 49), new PointF(60, 56), new PointF(67, 49) });
+            }
+            FR(g, 116, 18, 28, 18, 5f, Panel2);
+            SR(g, 116, 18, 28, 18, 5f, Blue, 1f);
+            T(g, "按人", F65, Txt, 116, 18, 28, 18, StringAlignment.Center);
+            FR(g, 150, 18, 28, 18, 5f, Panel2);
+            SR(g, 150, 18, 28, 18, 5f, Green, 1f);
+            T(g, "按日", F65, Txt, 150, 18, 28, 18, StringAlignment.Center);
+            FR(g, 116, 44, 62, 28, 6f, Panel);
+            SR(g, 116, 44, 62, 28, 6f, LineC, 1f);
+            FR(g, 123, 51, 48, 4, 2f, Dim);
+            FR(g, 123, 60, 34, 4, 2f, LineC);
+        }
+
+        static void ArtPrivacy(Graphics g)
+        {
+            FR(g, 50, 6, 86, 72, 12f, Panel);
+            SR(g, 50, 6, 86, 72, 12f, LineC, 1f);
+            Bubble(g, 60, 16, 42, 22, Blue, Color.Transparent, true);
+            T(g, "聊天", F65, Ink, 60, 16, 42, 22, StringAlignment.Center);
+            Bubble(g, 86, 28, 40, 14, Panel2, LineC, false);
+            // 大锁
+            using (Pen p = new Pen(Accent, 2.6f)) g.DrawArc(p, 79, 40, 24, 24, 180, 180);
+            FR(g, 74, 50, 34, 22, 6f, Accent);
+            Dot(g, 91, 59, 3f, Ink);
+            FR(g, 89.5f, 60, 3, 6, 1.5f, Ink);
+            // 本机硬盘
+            FR(g, 8, 38, 32, 24, 6f, Panel2);
+            SR(g, 8, 38, 32, 24, 6f, Green, 1f);
+            FR(g, 13, 54, 22, 3, 1.5f, LineC);
+            Dot(g, 33, 45, 2.5f, Green);
+            // 盾牌
+            PointF[] sh = { new PointF(156, 20), new PointF(174, 27), new PointF(172, 48), new PointF(156, 62), new PointF(140, 48), new PointF(138, 27) };
+            using (SolidBrush b = new SolidBrush(Panel2)) g.FillPolygon(b, sh);
+            using (Pen p = new Pen(Green, 1.4f)) g.DrawPolygon(p, sh);
+            Check(g, 147, 31, 18, Green, 2f);
+        }
+
+        static void ArtCompat(Graphics g)
+        {
+            Bubble(g, 6, 18, 66, 32, Panel, Blue, true);
+            T(g, "格格传书", F8B, Txt, 6, 18, 66, 32, StringAlignment.Center);
+            Bubble(g, 114, 18, 66, 32, Panel, Accent, false);
+            T(g, "飞秋 / 内网通", F7B, Txt, 112, 18, 70, 32, StringAlignment.Center);
+            Ln(g, 78, 29, 108, 29, Blue, 1.6f);
+            using (SolidBrush b = new SolidBrush(Blue)) g.FillPolygon(b, new PointF[] { new PointF(108, 29), new PointF(101, 25), new PointF(101, 33) });
+            Ln(g, 108, 41, 78, 41, Accent, 1.6f);
+            using (SolidBrush b = new SolidBrush(Accent)) g.FillPolygon(b, new PointF[] { new PointF(78, 41), new PointF(85, 37), new PointF(85, 45) });
+            string[] ports = { "UDP 2425", "TCP 2425", "UDP 2426" };
+            for (int i = 0; i < 3; i++)
+            {
+                float x = 6 + i * 61;
+                FR(g, x, 62, 56, 15, 7.5f, Panel2);
+                T(g, ports[i], F65, i == 2 ? Accent : Dim, x, 62, 56, 15, StringAlignment.Center);
+            }
+        }
+
+        static void ArtLan(Graphics g)
+        {
+            Screen(g, 5, 12, 58, 36, true);
+            Screen(g, 123, 12, 58, 36, true);
+            FR(g, 81, 19, 24, 18, 5f, Panel2);
+            SR(g, 81, 19, 24, 18, 5f, Accent, 1f);
+            Dot(g, 89, 28, 2.3f, Green);
+            Dot(g, 97, 28, 2.3f, Accent);
+            Ln(g, 63, 30, 81, 28, LineC, 1.4f);
+            Ln(g, 105, 28, 123, 30, LineC, 1.4f);
+            Ln(g, 93, 37, 93, 58, LineC, 1.4f);
+            // 防火墙砖墙 + 勾
+            FR(g, 69, 56, 48, 18, 4f, Panel);
+            SR(g, 69, 56, 48, 18, 4f, Green, 1f);
+            Ln(g, 69, 62, 117, 62, LineC, 1f);
+            Ln(g, 69, 68, 117, 68, LineC, 1f);
+            Ln(g, 85, 56, 85, 62, LineC, 1f);
+            Ln(g, 101, 56, 101, 62, LineC, 1f);
+            Ln(g, 77, 62, 77, 68, LineC, 1f);
+            Ln(g, 93, 62, 93, 68, LineC, 1f);
+            Ln(g, 109, 62, 109, 68, LineC, 1f);
+            Dot(g, 122, 57, 7f, Green);
+            Check(g, 117.5f, 53.5f, 9f, Ink, 1.6f);
+        }
+
+        static void ArtLanCheck(Graphics g)
+        {
+            FR(g, 16, 8, 154, 68, 12f, Panel);
+            SR(g, 16, 8, 154, 68, 12f, LineC, 1f);
+            // 两个节点同网段
+            Screen(g, 28, 18, 50, 30, false);
+            Screen(g, 108, 18, 50, 30, false);
+            T(g, "A", F8B, Accent, 28, 24, 50, 18, StringAlignment.Center);
+            T(g, "B", F8B, Accent, 108, 24, 50, 18, StringAlignment.Center);
+            Ln(g, 78, 32, 108, 32, Green, 1.8f);
+            Dot(g, 93, 32, 5f, Green);
+            Check(g, 88.5f, 28.5f, 9f, Ink, 1.6f);
+            FR(g, 48, 56, 90, 13, 6.5f, Panel2);
+            FR(g, 54, 60, 26, 5, 2.5f, Green);
+            FR(g, 84, 60, 20, 5, 2.5f, Accent);
+            FR(g, 108, 60, 22, 5, 2.5f, Blue);
+        }
+
+        static void ArtGuide(Graphics g)
+        {
+            FR(g, 10, 8, 104, 68, 10f, Panel);
+            SR(g, 10, 8, 104, 68, 10f, LineC, 1f);
+            Dot(g, 30, 30, 13f, Panel2);
+            Ring(g, 30, 30, 13f, Accent, 1.2f);
+            Person(g, 30, 31, 20f, Txt);
+            FR(g, 50, 20, 50, 14, 5f, Panel2);
+            T(g, "昵称", F65, Dim, 55, 20, 40, 14);
+            FR(g, 22, 50, 78, 6, 3f, Panel2);
+            FR(g, 22, 62, 54, 6, 3f, LineC);
+            // +20 徽章
+            FR(g, 122, 22, 54, 26, 13f, Accent);
+            T(g, "+20", F10B, Ink, 122, 22, 54, 26, StringAlignment.Center);
+            Star(g, 166, 15, 6f, Accent);
+            Star(g, 130, 60, 4.5f, Blue);
+            T(g, "积分", F7B, Accent, 126, 54, 46, 14, StringAlignment.Center);
+        }
+
+        static void ArtSkin(Graphics g)
+        {
+            FR(g, 8, 8, 114, 68, 10f, Panel);
+            SR(g, 8, 8, 114, 68, 10f, LineC, 1f);
+            Color[] cols = { Rose, Green, Blue, Violet, Accent, Orange };
+            for (int i = 0; i < 6; i++)
+            {
+                float x = 16 + (i % 3) * 33, y = 16 + (i / 3) * 28;
+                FR(g, x, y, 26, 21, 6f, Color.FromArgb(255, 44, 52, 68));
+                SR(g, x, y, 26, 21, 6f, Color.FromArgb(150, cols[i]), 1f);
+                if (i % 3 == 0) Star(g, x + 13, y + 10.5f, 6f, cols[i]);
+                else if (i % 3 == 1) Flower(g, x + 13, y + 10.5f, 6f, cols[i], Txt);
+                else Dot(g, x + 13, y + 10.5f, 5f, cols[i]);
+            }
+            // 液态玻璃叠层
+            FR(g, 86, 16, 46, 52, 10f, Color.FromArgb(66, 255, 255, 255));
+            SR(g, 86, 16, 46, 52, 10f, Color.FromArgb(200, 255, 255, 255), 1f);
+            using (Pen p = new Pen(Accent, 2f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawArc(p, 142, 38, 26, 26, 180, 90);
+            }
+            Dot(g, 162, 64, 5f, Accent);
+            T(g, "玻璃 · 圆角", F65, Txt, 90, 32, 40, 20, StringAlignment.Center);
+        }
+
+        static void ArtPalette(Graphics g)
+        {
+            Color[] cols = { Snow, Color.FromArgb(166, 214, 120), Color.FromArgb(130, 178, 232), Rose, Color.FromArgb(226, 188, 142) };
+            for (int i = 0; i < 5; i++)
+            {
+                float cx = 26 + i * 26;
+                Dot(g, cx, 38, 17f, Panel);
+                Dot(g, cx, 38, 14f, cols[i]);
+                if (i == 2) Ring(g, cx, 38, 16.5f, Accent, 1.8f);
+            }
+            // 画笔
+            Ln(g, 154, 62, 172, 22, Accent, 3f);
+            using (SolidBrush b = new SolidBrush(Rose)) g.FillPolygon(b, new PointF[] { new PointF(151, 66), new PointF(148, 74), new PointF(158, 66) });
+            Dot(g, 160, 16, 3f, Accent);
+            T(g, "5 套经典 · 5 套五行 · 5 套纯色", F65, Dim, 12, 66, 160, 12, StringAlignment.Center);
+        }
+
+        static void ArtWidget(Graphics g)
+        {
+            using (GraphicsPath gp = RoundPath(6, 8, 174, 68, 12f))
+            using (LinearGradientBrush lb = new LinearGradientBrush(new RectangleF(6, 8, 174, 68), Color.FromArgb(255, 40, 58, 86), Color.FromArgb(255, 24, 30, 44), 25f))
+                g.FillPath(lb, gp);
+            SR(g, 6, 8, 174, 68, 12f, LineC, 1f);
+            // 挂件胶囊
+            FR(g, 46, 16, 94, 28, 14f, Color.FromArgb(235, 26, 33, 46));
+            SR(g, 46, 16, 94, 28, 14f, Accent, 1f);
+            Dot(g, 61, 30, 8f, Accent);
+            FR(g, 75, 24, 34, 5, 2.5f, Txt);
+            FR(g, 75, 34, 48, 4, 2f, Dim);
+            Ring(g, 128, 30, 5f, Blue, 1.3f);
+            // 挂绳
+            Ln(g, 62, 10, 62, 16, Accent, 1.4f);
+            Ln(g, 122, 10, 122, 16, Accent, 1.4f);
+            // 右键菜单
+            FR(g, 110, 47, 50, 26, 6f, Panel);
+            SR(g, 110, 47, 50, 26, 6f, LineC, 1f);
+            Ln(g, 116, 54, 150, 54, Dim, 1.6f);
+            Ln(g, 116, 60, 142, 60, Dim, 1.6f);
+            Ln(g, 116, 66, 136, 66, Accent, 1.6f);
+        }
+
+        static void ArtMagnet(Graphics g)
+        {
+            // U 形磁铁
+            using (Pen p = new Pen(Rose, 9f))
+            {
+                p.StartCap = LineCap.Flat; p.EndCap = LineCap.Flat;
+                g.DrawArc(p, 12, 14, 34, 34, 0, 180);
+            }
+            Ln(g, 16.5f, 31, 16.5f, 15, Rose, 9f);
+            Ln(g, 41.5f, 31, 41.5f, 15, Rose, 9f);
+            Ln(g, 16.5f, 15, 16.5f, 22, Txt, 9f);
+            Ln(g, 41.5f, 15, 41.5f, 22, Txt, 9f);
+            Ln(g, 16.5f, 22, 16.5f, 25, Accent, 9f);
+            Ln(g, 41.5f, 22, 41.5f, 25, Accent, 9f);
+            // 下载统计卡
+            FR(g, 68, 10, 112, 64, 10f, Panel);
+            SR(g, 68, 10, 112, 64, 10f, LineC, 1f);
+            T(g, "均速 12.3 MB/s", F8B, Accent, 77, 16, 94, 14);
+            T(g, "总用时 08:21", F7, Dim, 77, 30, 94, 12);
+            FR(g, 77, 46, 94, 7, 3.5f, Panel2);
+            FR(g, 77, 46, 72, 7, 3.5f, Green);
+            FR(g, 77, 59, 42, 5, 2.5f, LineC);
+            Check(g, 158, 48, 10f, Green, 1.8f);
+        }
+
+        static void ArtTrash(Graphics g)
+        {
+            FR(g, 8, 12, 80, 60, 10f, Panel);
+            SR(g, 8, 12, 80, 60, 10f, LineC, 1f);
+            MiniFile(g, 20, 22, 26, 30, Accent);
+            T(g, "已下载", F65, Dim, 52, 22, 32, 14);
+            Check(g, 52, 34, 14f, Green, 2f);
+            FR(g, 20, 58, 56, 5, 2.5f, Panel2);
+            FR(g, 20, 58, 56, 5, 2.5f, Green);
+            // 删除箭头
+            using (Pen p = new Pen(Rose, 1.8f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawLine(p, 94, 42, 114, 42);
+                g.DrawLines(p, new PointF[] { new PointF(108, 36), new PointF(114, 42), new PointF(108, 48) });
+            }
+            // 垃圾桶
+            FR(g, 128, 24, 36, 7, 3f, Rose);
+            using (SolidBrush b = new SolidBrush(Panel)) g.FillPolygon(b, new PointF[] { new PointF(132, 33), new PointF(160, 33), new PointF(156, 68), new PointF(136, 68) });
+            using (Pen p = new Pen(Rose, 1.5f)) g.DrawPolygon(p, new PointF[] { new PointF(132, 33), new PointF(160, 33), new PointF(156, 68), new PointF(136, 68) });
+            Ln(g, 141, 40, 141, 61, LineC, 1.4f);
+            Ln(g, 147, 40, 147, 61, LineC, 1.4f);
+            Ln(g, 153, 40, 153, 61, LineC, 1.4f);
+            FR(g, 141, 17, 10, 7, 3f, Rose);
+        }
+
+        static void ArtBox(Graphics g)
+        {
+            FR(g, 58, 26, 70, 46, 10f, Panel);
+            SR(g, 58, 26, 70, 46, 10f, LineC, 1f);
+            using (Pen p = new Pen(Accent, 2.2f)) g.DrawArc(p, 78, 16, 30, 22, 180, 180);
+            T(g, "宝盒", F8B, Txt, 58, 38, 70, 22, StringAlignment.Center);
+            Color[] cols = { Blue, Rose, Green, Violet };
+            float[] xs = { 20, 150, 20, 150 };
+            float[] ys = { 18, 18, 60, 60 };
+            Ln(g, 38, 28, 62, 36, LineC, 1f);
+            Ln(g, 148, 28, 124, 36, LineC, 1f);
+            Ln(g, 38, 60, 62, 52, LineC, 1f);
+            Ln(g, 148, 60, 124, 52, LineC, 1f);
+            for (int i = 0; i < 4; i++)
+            {
+                Dot(g, xs[i], ys[i], 13f, Panel2);
+                Ring(g, xs[i], ys[i], 13f, cols[i], 1.3f);
+            }
+            // 音乐符号
+            Dot(g, 17, 22, 3.5f, Blue);
+            Ln(g, 20, 21, 20, 11, Blue, 1.8f);
+            Ln(g, 20, 11, 27, 13, Blue, 1.8f);
+            // 磁铁小图标
+            using (Pen p = new Pen(Rose, 3f)) g.DrawArc(p, 144, 12, 12, 12, 0, 180);
+            Ln(g, 145.5f, 18, 145.5f, 12, Rose, 3f);
+            Ln(g, 154.5f, 18, 154.5f, 12, Rose, 3f);
+            // 日历
+            FR(g, 14, 55, 13, 11, 2f, Green);
+            T(g, "日", F65, Ink, 14, 55, 13, 11, StringAlignment.Center);
+            // 音符
+            Dot(g, 147, 64, 3.5f, Violet);
+            Ln(g, 150, 63, 150, 53, Violet, 1.8f);
+            Ln(g, 150, 53, 157, 55, Violet, 1.8f);
+        }
+
+        static void ArtPoints(Graphics g)
+        {
+            Flower(g, 44, 42, 27f, Rose, Accent);
+            FR(g, 86, 14, 58, 24, 12f, Accent);
+            T(g, "+20", F10B, Ink, 86, 14, 58, 24, StringAlignment.Center);
+            FR(g, 86, 46, 86, 9, 4.5f, Panel2);
+            FR(g, 86, 46, 50, 9, 4.5f, Green);
+            Dot(g, 112, 50.5f, 3f, Txt);
+            Dot(g, 138, 50.5f, 3f, LineC);
+            Dot(g, 162, 50.5f, 3f, LineC);
+            Star(g, 158, 26, 6f, Accent);
+            T(g, "3440", F7B, Accent, 100, 64, 60, 14, StringAlignment.Center);
+        }
+
+        static void ArtBonus(Graphics g)
+        {
+            // 礼盒
+            FR(g, 36, 30, 72, 42, 8f, Panel);
+            SR(g, 36, 30, 72, 42, 8f, Accent, 1.2f);
+            FR(g, 30, 22, 84, 16, 6f, Panel2);
+            SR(g, 30, 22, 84, 16, 6f, Accent, 1.2f);
+            FR(g, 66, 22, 12, 50, 2f, Accent);
+            using (Pen p = new Pen(Accent, 2.2f))
+            {
+                g.DrawArc(p, 50, 9, 20, 16, 200, 220);
+                g.DrawArc(p, 68, 9, 20, 16, 120, 220);
+            }
+            FR(g, 126, 14, 52, 26, 13f, Accent);
+            T(g, "×1.2", F9B, Ink, 126, 14, 52, 26, StringAlignment.Center);
+            T(g, "双旦加成", F7, Dim, 126, 46, 52, 14, StringAlignment.Center);
+            // 雪花
+            float cx = 152, cy = 66;
+            for (int i = 0; i < 3; i++)
+            {
+                double a = i * Math.PI / 3;
+                Ln(g, cx - (float)Math.Cos(a) * 7, cy - (float)Math.Sin(a) * 7, cx + (float)Math.Cos(a) * 7, cy + (float)Math.Sin(a) * 7, Blue, 1.4f);
+            }
+            Star(g, 24, 18, 5f, Accent);
+        }
+
+        static void ArtRedeem(Graphics g)
+        {
+            Color[] cols = { Rose, Green, Blue, Accent };
+            string[] letters = { "A", "B", "C", "D" };
+            for (int i = 0; i < 4; i++)
+            {
+                float x = 6 + i * 45;
+                FR(g, x, 14, 39, 56, 8f, i == 0 ? Color.FromArgb(255, 52, 45, 30) : Panel);
+                SR(g, x, 14, 39, 56, 8f, i == 0 ? Accent : LineC, i == 0 ? 1.5f : 1f);
+                T(g, letters[i], F10B, cols[i], x, 19, 39, 16, StringAlignment.Center);
+                if (i == 0) Smile(g, x + 19.5f, 46, 8f, cols[i], false);
+                else if (i == 1) { FR(g, x + 12, 39, 15, 12, 3f, Panel2); SR(g, x + 12, 39, 15, 12, 3f, cols[i], 1.2f); }
+                else if (i == 2) { Dot(g, x + 19.5f, 45, 7f, Panel2); Ring(g, x + 19.5f, 45, 7f, cols[i], 1.4f); Check(g, x + 15.5f, 41, 8f, cols[i], 1.5f); }
+                else { using (SolidBrush b = new SolidBrush(cols[i])) g.FillPolygon(b, new PointF[] { new PointF(x + 19.5f, 37), new PointF(x + 27, 50), new PointF(x + 12, 50) }); }
+                FR(g, x + 9, 60, 21, 4, 2f, i == 0 ? Accent : LineC);
+            }
+        }
+
+        static void ArtBoost(Graphics g)
+        {
+            using (Pen p = new Pen(Panel2, 9f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawArc(p, 14, 22, 78, 78, 180, 180);
+            }
+            using (Pen p = new Pen(Accent, 6f))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawArc(p, 14, 22, 78, 78, 180, 105);
+            }
+            Ln(g, 53, 61, 80, 32, Txt, 2f);
+            Dot(g, 53, 61, 5f, Accent);
+            T(g, "×2", F14B, Accent, 106, 18, 66, 26, StringAlignment.Center);
+            T(g, "最高倍率", F65, Dim, 104, 42, 70, 12, StringAlignment.Center);
+            for (int i = 0; i < 3; i++)
+            {
+                FR(g, 110 + i * 6, 60 - i * 5, 38 - i * 12, 7, 3.5f, i == 2 ? Accent : Panel2);
+            }
+        }
+
+        static void ArtGgwr(Graphics g)
+        {
+            FR(g, 18, 8, 66, 68, 10f, Panel);
+            SR(g, 18, 8, 66, 68, 10f, Accent, 1.5f);
+            using (SolidBrush b = new SolidBrush(Accent)) g.FillPolygon(b, new PointF[] { new PointF(68, 8), new PointF(84, 24), new PointF(68, 24) });
+            using (Pen p = new Pen(Accent, 2.6f)) g.DrawArc(p, 39, 28, 24, 24, 180, 180);
+            FR(g, 34, 38, 34, 24, 6f, Accent);
+            Dot(g, 51, 48, 3.2f, Ink);
+            FR(g, 49.5f, 49, 3, 7, 1.5f, Ink);
+            FR(g, 104, 10, 52, 19, 6f, Panel2);
+            SR(g, 104, 10, 52, 19, 6f, Blue, 1f);
+            T(g, "AES-256", F7B, Blue, 104, 10, 52, 19, StringAlignment.Center);
+            FR(g, 104, 33, 62, 19, 6f, Panel2);
+            SR(g, 104, 33, 62, 19, 6f, Green, 1f);
+            T(g, "HMAC", F7B, Green, 104, 33, 62, 19, StringAlignment.Center);
+            FR(g, 104, 56, 52, 19, 6f, Panel2);
+            SR(g, 104, 56, 52, 19, 6f, Rose, 1f);
+            T(g, "本机指纹", F65, Rose, 104, 56, 52, 19, StringAlignment.Center);
+        }
+
+        static void ArtShield(Graphics g)
+        {
+            PointF[] sh = { new PointF(46, 7), new PointF(78, 18), new PointF(74, 48), new PointF(46, 74), new PointF(18, 48), new PointF(14, 18) };
+            using (SolidBrush b = new SolidBrush(Panel)) g.FillPolygon(b, sh);
+            using (Pen p = new Pen(Accent, 2f)) g.DrawPolygon(p, sh);
+            Check(g, 31, 30, 28f, Green, 3f);
+            string[] labels = { "ZIP", "JSON", "过期包" };
+            for (int i = 0; i < 3; i++)
+            {
+                float y = 14 + i * 21;
+                FR(g, 92, y, 84, 16, 5f, Panel2);
+                MiniFile(g, 98, y + 3, 10, 11, Rose);
+                T(g, labels[i], F65, Dim, 113, y, 42, 16);
+                Ln(g, 148, y + 4, 168, y + 12, Rose, 1.6f);
+                Ln(g, 148, y + 12, 168, y + 4, Rose, 1.6f);
+            }
+        }
+
+        static void ArtEmoji(Graphics g)
+        {
+            FR(g, 140, 4, 40, 15, 7.5f, Accent);
+            T(g, "48+8", F65, Ink, 140, 4, 40, 15, StringAlignment.Center);
+            Color[] cols = { Accent, Rose, Blue, Green, Violet, Orange, Rose, Blue };
+            for (int i = 0; i < 8; i++)
+            {
+                float x = 23 + (i % 4) * 34;
+                float y = 34 + (i / 4) * 32;
+                Smile(g, x, y, 11f, cols[i], i == 0);
+            }
+        }
+
+        static void ArtFaq(Graphics g)
+        {
+            FR(g, 16, 10, 96, 62, 10f, Panel);
+            SR(g, 16, 10, 96, 62, 10f, LineC, 1f);
+            FR(g, 52, 20, 104, 58, 10f, Panel2);
+            SR(g, 52, 20, 104, 58, 10f, Accent, 1.2f);
+            T(g, "?", F14B, Accent, 62, 28, 26, 30, StringAlignment.Center);
+            FR(g, 92, 30, 52, 6, 3f, Txt);
+            FR(g, 92, 42, 38, 6, 3f, Dim);
+            Dot(g, 137, 62, 9f, Green);
+            Check(g, 131.5f, 57, 11f, Ink, 1.8f);
+            Dot(g, 26, 28, 6f, Blue);
+            FR(g, 20, 42, 36, 5, 2.5f, LineC);
+            FR(g, 20, 54, 24, 5, 2.5f, LineC);
         }
     }
 }
