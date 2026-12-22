@@ -23,7 +23,21 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check Gitee secrets
+        id: check
+        env:
+          GITEE_SSH_KEY: ${{ secrets.GITEE_SSH_KEY }}
+          GITEE_REPO: ${{ secrets.GITEE_REPO }}
+        run: |
+          if [ -z "$GITEE_SSH_KEY" ] || [ -z "$GITEE_REPO" ]; then
+            echo "Gitee secrets not configured yet — skipping sync."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Push to Gitee
+        if: steps.check.outputs.skip == 'false'
         env:
           GITEE_SSH_KEY: ${{ secrets.GITEE_SSH_KEY }}
           GITEE_REPO: ${{ secrets.GITEE_REPO }}
