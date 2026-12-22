@@ -3306,7 +3306,8 @@ void ShowItemMenu(HitItem h)
             using (SolidBrush tb = new SolidBrush(hov ? pal.Accent : pal.Text))
             {
                 sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
-                g.DrawString(num, fn, tb, new RectangleF(r.X, r.Y - Sf(0.5f), r.Width, r.Height), sf);
+                // 数字无下伸部，LineAlignment.Center 时字形视觉中心会偏上；整体下移 1.5 逻辑像素做光学居中
+                g.DrawString(num, fn, tb, new RectangleF(r.X, r.Y + Sf(1.0f), r.Width, r.Height), sf);
             }
             AddHit(r, "pagernext", delegate { GoPage(PageIndex() + 1); });
         }
