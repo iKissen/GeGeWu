@@ -970,14 +970,33 @@ static class IslandGrids
     // 从标签移除一条：移回桌面，并同步删掉 order.txt 记录（否则重启会被 CollectOnStart 重新收回）
     public static void RemoveItem(GridCfg g, string path)
     {
-        if (g == null || string.IsNullOrEmpty(path)) return;
-        string removedName = Path.GetFileName(path);
-        try
+        if (string.IsNullOrEmpty(path)) return;
+        RemoveItems(g, new string[] { path });
+    }
+
+    // 批量移除：移回桌面并一次性清理 order.txt；返回实际移回桌面的数量
+    public static int RemoveItems(GridCfg g, string[] paths)
+    {
+        if (g == null || paths == null || paths.Length == 0) return 0;
+        int moved = 0;
+        List<string> removedNames = new List<string>();
+        foreach (string path in paths)
         {
-            if (File.Exists(path)) MoveFileTo(path, AppData.Desktop);
-            else if (Directory.Exists(path)) MoveDirTo(path, AppData.Desktop);
+            if (string.IsNullOrEmpty(path)) continue;
+            string removedName = Path.GetFileName(path);
+            if (string.IsNullOrEmpty(removedName)) continue;
+            bool dup = false;
+            foreach (string x in removedNames) if (string.Equals(x, removedName, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+            if (dup) continue;
+            removedNames.Add(removedName);
+            try
+            {
+                if (File.Exists(path)) { MoveFileTo(path, AppData.Desktop); moved++; }
+                else if (Directory.Exists(path)) { MoveDirTo(path, AppData.Desktop); moved++; }
+            }
+            catch { }
         }
-        catch { }
+        if (removedNames.Count == 0) return 0;
         try
         {
             string dir = AppData.GridDir(g);
@@ -989,16 +1008,21 @@ static class IslandGrids
                 {
                     string s = raw.Trim();
                     if (s.Length == 0) continue;
-                    if (string.Equals(s, removedName, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (Path.GetExtension(s).Length == 0
-                        && string.Equals(s, Path.GetFileNameWithoutExtension(removedName), StringComparison.OrdinalIgnoreCase)) continue;
-                    keep.Add(s);
+                    bool hit = false;
+                    foreach (string removedName in removedNames)
+                    {
+                        if (string.Equals(s, removedName, StringComparison.OrdinalIgnoreCase)) { hit = true; break; }
+                        if (Path.GetExtension(s).Length == 0
+                            && string.Equals(s, Path.GetFileNameWithoutExtension(removedName), StringComparison.OrdinalIgnoreCase)) { hit = true; break; }
+                    }
+                    if (!hit) keep.Add(s);
                 }
                 File.WriteAllLines(of, keep.ToArray(), Encoding.UTF8);
             }
         }
         catch { }
         try { AppData.NotifyDesktopChanged(); } catch { }
+        return moved;
     }
 
     // 标签添加程序/快捷方式：桌面上的移入标签目录（避免桌面残留重复快捷方式），其它位置复制进来；
@@ -1269,6 +1293,10 @@ class IslandForm : HubForm
     string hoverTagKey = "";
     DateTime hoverTagAt = DateTime.MinValue;
     Rectangle refreshSlot;
+    Rectangle progAddSlot, progDelSlot;
+    bool progDeleteMode;
+    bool modalOpen;
+    readonly HashSet<string> progDeleteSel = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     Rectangle musicSeekRect;
     string musicTipText = "";
     Rectangle musicTipAnchor = Rectangle.Empty;
@@ -1320,6 +1348,18 @@ class IslandForm : HubForm
     {
         foreach (HitItem h in hits)
             if (h.Kind == kind && h.Act != null) { h.Act(); Invalidate(); return true; }
+        return false;
+    }
+    public bool ProgramDeleteModeForProbe { get { return progDeleteMode; } }
+    public int ProgramDeleteSelectedForProbe { get { return ProgramDeleteSelectedCount(); } }
+    public Func<GridCfg, int, bool> ProgramDeleteConfirmForProbe;
+    public bool TriggerItemPathForProbe(string path)
+    {
+        foreach (HitItem h in hits)
+        {
+            if (h.Kind == "item" && h.Act != null && string.Equals(h.ItemPath ?? "", path ?? "", StringComparison.OrdinalIgnoreCase))
+            { h.Act(); Invalidate(); return true; }
+        }
         return false;
     }
     public string ActiveTagKey { get { return AppData.IslandActiveTag; } }
@@ -1392,6 +1432,7 @@ class IslandForm : HubForm
 
     public void SetModuleForProbe(string key)
     {
+        ClearProgramDelete(); hoverTagKey = "";
         modulePage = (key == "music" || key == "todo" || key == "weather") ? key : "grid";
         if (modulePage == "music") { try { Music.EnsureEngine(); } catch { } }
         if (modulePage == "weather") { weatherTab = "hour"; weatherHourOffset = 0; weatherDaySel = 0; }
@@ -1501,12 +1542,63 @@ class IslandForm : HubForm
     public void RefreshMsgs() { Invalidate(); }
     public void RefreshAll(bool force)
     {
+        if (force) ClearProgramDelete();
         RefreshTags(force);
         EnsureActiveTag();
         LoadItems(force);
         UpdateTargets();
         if (!animTimer.Enabled) { curW = targetW; curH = targetH; ApplySize(); }
         Invalidate();
+    }
+
+    void ClearProgramDelete()
+    {
+        progDeleteMode = false;
+        progDeleteSel.Clear();
+    }
+
+    int ProgramDeleteSelectedCount()
+    {
+        int n = 0;
+        if (items != null)
+            foreach (IslandGrids.Item it in items)
+                if (it != null && progDeleteSel.Contains(it.Path)) n++;
+        return n;
+    }
+
+    void ToggleProgramDeleteSel(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        if (progDeleteSel.Contains(path)) progDeleteSel.Remove(path);
+        else progDeleteSel.Add(path);
+    }
+
+    void ConfirmProgramDelete()
+    {
+        GridCfg g = IslandGrids.FindByKey(AppData.IslandActiveTag);
+        if (g == null) { ClearProgramDelete(); return; }
+        List<string> paths = new List<string>();
+        if (items != null)
+            foreach (IslandGrids.Item it in items)
+                if (it != null && progDeleteSel.Contains(it.Path)) paths.Add(it.Path);
+        if (paths.Count == 0) return;
+        bool confirmed;
+        if (ProgramDeleteConfirmForProbe != null) confirmed = ProgramDeleteConfirmForProbe(g, paths.Count);
+        else
+        {
+            bool wasModal = modalOpen;
+            modalOpen = true;
+            try
+            {
+                confirmed = MsgBox.Show(I18n.F("islandProgDeleteConfirmFmt", IslandGrids.TagTitle(g), paths.Count),
+                    I18n.T("islandProgDeleteTitle"), MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
+            }
+            finally { modalOpen = wasModal; }
+        }
+        if (!confirmed) return;
+        IslandGrids.RemoveItems(g, paths.ToArray());
+        ClearProgramDelete();
+        RefreshAll(true);
     }
 
     int ColCount()
@@ -1662,6 +1754,7 @@ class IslandForm : HubForm
         {
             collapseTimer.Stop();
             if (!AutoCollapseForProbe) return;
+            if (modalOpen) { collapseTimer.Start(); return; }
             if (ctxMenu != null && ctxMenu.Visible) { collapseTimer.Start(); return; }
             if (down || dragging || pinned) return;
             if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) SetExpanded(false);
@@ -1906,6 +1999,7 @@ class IslandForm : HubForm
         else
         {
             modulePage = "grid"; msgCenterOpen = false; weatherTab = "hour"; weatherHourOffset = 0; weatherDaySel = 0; hoverTagKey = "";
+            ClearProgramDelete();
             try { if (headerClickTimer != null) headerClickTimer.Stop(); } catch { }
             headerClickPending = false; suppressMouseUp = false;
         }
@@ -1936,6 +2030,7 @@ class IslandForm : HubForm
     // 外部 / 左栏统一入口：直接切到岛内页并展开（不显示独立窗口）
     public void ShowModulePage(string key)
     {
+        ClearProgramDelete(); hoverTagKey = "";
         if (key == "weather" && (AppData.IntranetMode || !AppData.WeatherEnabled)) key = "grid";
         if (!expanded) { expanded = true; thin = false; RefreshTags(true); LoadItems(true); UpdateTargets(); }
         msgCenterOpen = false;
@@ -1992,10 +2087,11 @@ class IslandForm : HubForm
     {
         if (AutoCollapseForProbe && !pinned && !down && !dragging) collapseTimer.Start();
     }
-    public void SetActiveTagForProbe(string key) { AppData.IslandActiveTag = key; scrollCols = 0; LoadItems(true); UpdateTargets(); curW = targetW; curH = targetH; ApplySize(); }
+    public void SetActiveTagForProbe(string key) { ClearProgramDelete(); hoverTagKey = ""; AppData.IslandActiveTag = key; scrollCols = 0; LoadItems(true); UpdateTargets(); curW = targetW; curH = targetH; ApplySize(); }
     void ActivateTag(string key)
     {
         if (string.IsNullOrEmpty(key) || key == AppData.IslandActiveTag) return;
+        ClearProgramDelete(); hoverTagKey = "";
         AppData.IslandActiveTag = key;
         AppData.SaveSettings();
         scrollCols = 0;
@@ -2242,6 +2338,8 @@ class IslandForm : HubForm
             foreach (KeyValuePair<string, Rectangle> kv in tagSlots)
                 if (kv.Value.Contains(e.Location)) { hk = kv.Key; break; }
             if (hk.Length == 0 && refreshSlot.Width > 0 && refreshSlot.Contains(e.Location)) hk = "@refresh";
+            if (hk.Length == 0 && progAddSlot.Width > 0 && progAddSlot.Contains(e.Location)) hk = "@progadd";
+            if (hk.Length == 0 && progDelSlot.Width > 0 && progDelSlot.Contains(e.Location)) hk = "@progdel";
             if (hk != hoverTagKey) { hoverTagKey = hk; hoverTagAt = DateTime.Now; }
         }
         else { hoverTagKey = ""; }
@@ -2502,9 +2600,15 @@ class IslandForm : HubForm
             dlg.CheckFileExists = true;
             dlg.RestoreDirectory = true;
             try { dlg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory); } catch { }
-            if (dlg.ShowDialog(this) != DialogResult.OK) return;
-            IslandGrids.AddPrograms(g, dlg.FileNames);
-            RefreshAll(true);
+            bool wasModal = modalOpen;
+            modalOpen = true;
+            try
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                IslandGrids.AddPrograms(g, dlg.FileNames);
+                RefreshAll(true);
+            }
+            finally { modalOpen = wasModal; }
         }
     }
 
@@ -2996,6 +3100,98 @@ void ShowItemMenu(HitItem h)
         finally { g.SmoothingMode = old; }
     }
 
+    // 程序页签右侧圆形操作按钮（+ 添加 / - 批量删除；删除模式下变为 ✓ 确认 / × 取消）
+    void DrawProgramSideButton(Graphics g, Rectangle r, string glyph, IslandPalette.Spec pal, bool hov, bool enabled)
+    {
+        bool light = IsLightColor(pal.Bg1);
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            Color tint = glyph == "minus" ? Color.FromArgb(224, 82, 82) : pal.Accent;
+            Color bg, bd, fg;
+            if (!enabled)
+            {
+                bg = light ? Color.FromArgb(10, pal.Text) : Color.FromArgb(10, 255, 255, 255);
+                bd = light ? Color.FromArgb(22, pal.Text) : Color.FromArgb(22, 255, 255, 255);
+                fg = Color.FromArgb(95, pal.Sub);
+            }
+            else if (glyph == "ok")
+            {
+                bg = hov ? MixColor(pal.Accent, Color.White, 0.12f) : pal.Accent;
+                bd = bg;
+                fg = pal.OnAccent;
+            }
+            else if (glyph == "x")
+            {
+                bg = hov ? pal.TileH : pal.Tile;
+                bd = hov ? Color.FromArgb(155, pal.Accent) : (light ? Color.FromArgb(28, pal.Text) : Color.FromArgb(28, 255, 255, 255));
+                fg = hov ? pal.Accent : pal.Text;
+            }
+            else
+            {
+                bg = Color.FromArgb(hov ? (light ? 56 : 64) : (light ? 24 : 30), tint);
+                bd = Color.FromArgb(hov ? 180 : 88, tint);
+                fg = hov ? MixColor(tint, light ? Color.Black : Color.White, light ? 0.10f : 0.18f) : tint;
+            }
+            using (SolidBrush b = new SolidBrush(bg)) g.FillEllipse(b, r);
+            using (Pen p = new Pen(bd, Math.Max(1f, Sf(1.1f)))) g.DrawEllipse(p, Rectangle.Inflate(r, -1, -1));
+            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
+            float len = Sf(4.6f);
+            float sw = Math.Max(1.5f, Sf(1.8f));
+            using (Pen ip = new Pen(fg, sw))
+            {
+                ip.StartCap = LineCap.Round; ip.EndCap = LineCap.Round; ip.LineJoin = LineJoin.Round;
+                if (glyph == "plus")
+                {
+                    g.DrawLine(ip, cx - len, cy, cx + len, cy);
+                    g.DrawLine(ip, cx, cy - len, cx, cy + len);
+                }
+                else if (glyph == "minus") g.DrawLine(ip, cx - len, cy, cx + len, cy);
+                else if (glyph == "ok")
+                {
+                    g.DrawLines(ip, new PointF[] {
+                        new PointF(cx - len, cy + Sf(0.3f)),
+                        new PointF(cx - Sf(1.3f), cy + len - Sf(0.8f)),
+                        new PointF(cx + len, cy - len + Sf(0.6f)) });
+                }
+                else
+                {
+                    float d = Sf(3.6f);
+                    g.DrawLine(ip, cx - d, cy - d, cx + d, cy + d);
+                    g.DrawLine(ip, cx + d, cy - d, cx - d, cy + d);
+                }
+            }
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    // 批量删除模式：顶栏右侧显示「点选图标 / 已选 N 项」状态胶囊
+    void DrawProgramDeletePill(Graphics g, int right, int top, int maxW, IslandPalette.Spec pal)
+    {
+        int sel = ProgramDeleteSelectedCount();
+        string txt = sel > 0 ? I18n.F("islandProgDeleteSelFmt", sel) : I18n.T("islandProgDeleteHint");
+        bool light = IsLightColor(pal.Bg1);
+        using (Font f = F(10.5f, FontStyle.Bold))
+        {
+            float tw = MW(g, txt, f);
+            int w = Math.Min(maxW, (int)Math.Ceiling(tw) + S(20));
+            int h = S(26);
+            Rectangle cr = new Rectangle(right - w, top + S(2), w, h);
+            using (GraphicsPath gp = HubForm.RoundedPath(cr, h / 2))
+            {
+                using (SolidBrush b = new SolidBrush(light ? MixColor(pal.Bg1, pal.Accent, 0.14f) : Color.FromArgb(42, pal.Accent)))
+                    g.FillPath(b, gp);
+                using (Pen p = new Pen(Color.FromArgb(150, pal.Accent), Math.Max(1f, Sf(1.1f))))
+                    g.DrawPath(p, gp);
+            }
+            string show = ClipToWidth(g, txt, f, w - S(12));
+            float sw = MW(g, show, f);
+            Color tc = light ? MixColor(pal.Accent, pal.Text, 0.25f) : MixColor(pal.Accent, Color.White, 0.55f);
+            Txt(g, show, f, tc, cr.X + (cr.Width - sw) / 2f, cr.Y + (cr.Height - f.GetHeight()) / 2f + S(0.5f));
+        }
+    }
+
     void DrawTipBox(Graphics g, string s, Rectangle anchor, IslandPalette.Spec pal)
     {
         using (Font f = F(10.5f, FontStyle.Regular))
@@ -3427,14 +3623,26 @@ void ShowItemMenu(HitItem h)
         List<IslandGrids.Tag> tags = tagsCache ?? new List<IslandGrids.Tag>();
         string activeKey = AppData.IslandActiveTag;
         bool deskActive = activeKey == IslandGrids.DeskKey;
+        GridCfg activeCfg = IslandGrids.FindByKey(activeKey);
+        bool programTag = activeCfg != null;
+        bool delMode = programTag && progDeleteMode;
+        bool light = IsLightColor(pal.Bg1);
         int areaBottom = r.Bottom - S(15);
-        // 文档页签右下角固定预留刷新按钮列（与页码列同列居中对齐）；其它页签不预留、不出现刷新
-        int sideW = Math.Max(pagerW, deskActive ? S(22) : 0);
+        // 右侧竖列：文档页签底部放刷新；程序页签底部放 + / -（删除模式变 ✓ / ×）；页码与它们同列
+        int rb = S(22);
+        int sideW = Math.Max(pagerW, (deskActive || programTag) ? rb : 0);
         int gridRight = right - (sideW > 0 ? sideW + S(8) : 0);
         refreshSlot = Rectangle.Empty;
-        int rb = S(22);
+        progAddSlot = Rectangle.Empty;
+        progDelSlot = Rectangle.Empty;
         Rectangle refreshRect = deskActive
             ? new Rectangle(right - (sideW + rb) / 2, areaBottom - rb, rb, rb)
+            : Rectangle.Empty;
+        Rectangle progDelRect = programTag
+            ? new Rectangle(right - (sideW + rb) / 2, areaBottom - rb, rb, rb)
+            : Rectangle.Empty;
+        Rectangle progAddRect = programTag
+            ? new Rectangle(progDelRect.X, progDelRect.Y - S(4) - rb, rb, rb)
             : Rectangle.Empty;
         int tagLimit = availRight;
         int gap = S(TagIconGap);
@@ -3482,8 +3690,9 @@ void ShowItemMenu(HitItem h)
             x += tagH + gap;
         }
 
-        // 右侧：消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
-        if (ms.Count > 0) DrawMsgEntry(g, ms, infoRight, top, pal);
+        // 右侧：删除模式显示状态胶囊；否则消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
+        if (delMode) DrawProgramDeletePill(g, infoRight, top, infoRight - infoLeft, pal);
+        else if (ms.Count > 0) DrawMsgEntry(g, ms, infoRight, top, pal);
         else DrawWeatherTime(g, infoRight, top, pal);
         DrawRowsSwitch(g, sw, two, pal);
 
@@ -3522,7 +3731,15 @@ void ShowItemMenu(HitItem h)
                     Rectangle ir = new Rectangle(cx, iy, S(IconSz), S(IconSz));
                     Rectangle cr = new Rectangle(left + c * cellW, iy, cellW, S(ItemH));
                     bool hov = cr.Contains(mp);
-                    if (hov)
+                    bool isSel = delMode && progDeleteSel.Contains(it.Path);
+                    if (delMode && isSel)
+                    {
+                        using (GraphicsPath fp = HubForm.RoundedPath(ir, S(11)))
+                        {
+                            using (SolidBrush fb = new SolidBrush(Color.FromArgb(light ? 34 : 46, pal.Accent))) g.FillPath(fb, fp);
+                        }
+                    }
+                    else if (hov)
                         using (GraphicsPath hp = HubForm.RoundedPath(ir, S(11)))
                         using (SolidBrush hb = new SolidBrush(pal.TileH)) g.FillPath(hb, hp);
                     try
@@ -3531,27 +3748,64 @@ void ShowItemMenu(HitItem h)
                         if (bmp != null) g.DrawImage(bmp, ir);
                     }
                     catch { }
+                    if (delMode && isSel)
+                    {
+                        using (GraphicsPath fp = HubForm.RoundedPath(ir, S(11)))
+                        using (Pen pen = new Pen(Color.FromArgb(200, pal.Accent), Math.Max(1.4f, Sf(1.6f)))) g.DrawPath(pen, fp);
+                    }
                     bool alwaysLabel = itemsKey == IslandGrids.DeskKey || !IslandGrids.IsProgramItem(it.Path, it.IsDir);
-                    if (alwaysLabel || hov)
+                    if (alwaysLabel || hov || delMode)
                     {
                         using (Font fl = F(11f, FontStyle.Regular))
                         {
                             string lb = ClipToWidth(g, it.Label, fl, lblMax);
                             float lw = MW(g, lb, fl);
-                            Txt(g, lb, fl, Color.FromArgb(hov ? 255 : 232, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
+                            Txt(g, lb, fl, Color.FromArgb(hov || isSel ? 255 : 232, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
                         }
+                    }
+                    if (delMode)
+                    {
+                        int cb = S(18);
+                        Rectangle cbr = new Rectangle(ir.X - S(2), ir.Y + S(1), cb, cb);
+                        SmoothingMode oldSm = g.SmoothingMode;
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        try
+                        {
+                            Color cbg = isSel ? pal.Accent : (light ? Color.FromArgb(246, 255, 255, 255) : Color.FromArgb(232, 32, 35, 43));
+                            Color cbd = isSel ? pal.Accent : (light ? Color.FromArgb(130, pal.Sub) : Color.FromArgb(170, 214, 223, 238));
+                            using (SolidBrush cbb = new SolidBrush(cbg)) g.FillEllipse(cbb, cbr);
+                            using (Pen cbp = new Pen(cbd, Math.Max(1.2f, Sf(1.3f)))) g.DrawEllipse(cbp, cbr);
+                            if (isSel)
+                            {
+                                using (Pen cp = new Pen(pal.OnAccent, Math.Max(1.6f, Sf(1.8f))))
+                                {
+                                    cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round; cp.LineJoin = LineJoin.Round;
+                                    float x0 = cbr.X, y0 = cbr.Y, w0 = cbr.Width, h0 = cbr.Height;
+                                    g.DrawLines(cp, new PointF[] {
+                                        new PointF(x0 + w0 * 0.27f, y0 + h0 * 0.51f),
+                                        new PointF(x0 + w0 * 0.43f, y0 + h0 * 0.67f),
+                                        new PointF(x0 + w0 * 0.75f, y0 + h0 * 0.34f) });
+                                }
+                            }
+                        }
+                        finally { g.SmoothingMode = oldSm; }
                     }
                     HitItem h = new HitItem();
                     h.R = cr; h.Kind = "item"; h.ItemKey = itemsKey; h.ItemPath = it.Path; h.ItemIsDir = it.IsDir;
                     string op = it.Path;
-                    h.Act = delegate { IslandGrids.Open(op); };
+                    bool toggleDel = delMode;
+                    h.Act = delegate
+                    {
+                        if (toggleDel) ToggleProgramDeleteSel(op);
+                        else IslandGrids.Open(op);
+                    };
                     hits.Add(h);
                 }
             }
         }
         finally { g.Restore(gs); }
 
-        // 右侧竖列页码：与上方收起按钮同列；文档页签位于上方收起按钮与下方刷新按钮正中间
+        // 右侧竖列页码：与上方收起按钮同列；文档页签居中于收起与刷新之间，程序页签位于收起与 + / - 之间
         if (pc > 1)
         {
             int pagerTop;
@@ -3560,6 +3814,14 @@ void ShowItemMenu(HitItem h)
                 int collapseBottom = CollapseRect(r).Bottom;
                 int refreshTop = refreshRect.Y;
                 pagerTop = (collapseBottom + refreshTop) / 2 - PagerH() / 2;
+            }
+            else if (programTag)
+            {
+                int collapseBottom = CollapseRect(r).Bottom;
+                int ctrlTop = progAddRect.Y;
+                pagerTop = (collapseBottom + ctrlTop) / 2 - PagerH() / 2;
+                if (pagerTop < collapseBottom + S(2)) pagerTop = collapseBottom + S(2);
+                if (pagerTop + PagerH() > ctrlTop - S(2)) pagerTop = ctrlTop - S(2) - PagerH();
             }
             else
             {
@@ -3596,11 +3858,62 @@ void ShowItemMenu(HitItem h)
             AddHit(refreshSlot, "refreshdesk", delegate { RefreshDeskTag(); });
         }
 
-        // 悬停标签：名称 · 数量
+        // 程序页签右侧：上 +（批量添加程序）/ 下 -（进入批量删除模式）；删除模式下变为 ✓ 确认 / × 取消
+        if (programTag)
+        {
+            int selN = ProgramDeleteSelectedCount();
+            progAddSlot = Rectangle.Inflate(progAddRect, S(2), S(1));
+            progDelSlot = Rectangle.Inflate(progDelRect, S(2), S(1));
+            bool hovAdd = progAddSlot.Contains(mp);
+            bool hovDel = progDelSlot.Contains(mp);
+            if (delMode)
+            {
+                DrawProgramSideButton(g, progAddRect, "ok", pal, hovAdd && selN > 0, selN > 0);
+                AddHit(progAddSlot, "progdelok", delegate { ConfirmProgramDelete(); });
+                DrawProgramSideButton(g, progDelRect, "x", pal, hovDel, true);
+                AddHit(progDelSlot, "progdelcancel", delegate { ClearProgramDelete(); Invalidate(); });
+            }
+            else
+            {
+                DrawProgramSideButton(g, progAddRect, "plus", pal, hovAdd, true);
+                GridCfg addCfg = activeCfg;
+                AddHit(progAddSlot, "progadd", delegate { AddProgramsToTag(addCfg); });
+                bool canDel = items != null && items.Count > 0;
+                DrawProgramSideButton(g, progDelRect, "minus", pal, hovDel && canDel, canDel);
+                AddHit(progDelSlot, "progdel", delegate
+                {
+                    if (items == null || items.Count == 0) return;
+                    progDeleteMode = true;
+                    progDeleteSel.Clear();
+                    Invalidate();
+                });
+            }
+        }
+
+        // 悬停提示：标签 / 刷新 / 程序页签 + - 按钮
         if (!string.IsNullOrEmpty(hoverTagKey) && (DateTime.Now - hoverTagAt).TotalMilliseconds >= 300)
         {
             if (hoverTagKey == "@refresh" && refreshSlot.Width > 0)
                 DrawTipBox(g, I18n.T("islandDeskRefreshTip"), refreshSlot, pal);
+            else if (hoverTagKey == "@progadd" && progAddSlot.Width > 0)
+            {
+                string tipText;
+                if (delMode)
+                {
+                    int selN = ProgramDeleteSelectedCount();
+                    tipText = selN > 0 ? I18n.F("islandProgDeleteOkTipFmt", selN) : I18n.T("islandProgDeleteOkEmptyTip");
+                }
+                else tipText = I18n.T("islandProgAddTip");
+                DrawTipBox(g, tipText, progAddSlot, pal);
+            }
+            else if (hoverTagKey == "@progdel" && progDelSlot.Width > 0)
+            {
+                string tipText;
+                if (delMode) tipText = I18n.T("islandProgDeleteCancelTip");
+                else if (items == null || items.Count == 0) tipText = I18n.T("islandProgDeleteEmptyTip");
+                else tipText = I18n.T("islandProgDeleteTip");
+                DrawTipBox(g, tipText, progDelSlot, pal);
+            }
             else if (tagSlots.ContainsKey(hoverTagKey))
             {
                 IslandGrids.Tag ht = null;
@@ -3635,6 +3948,7 @@ void ShowItemMenu(HitItem h)
 
     void OpenMsgCenter()
     {
+        ClearProgramDelete(); hoverTagKey = "";
         modulePage = "grid";
         msgCenterOpen = true;
         if (!expanded) SetExpanded(true);
@@ -3643,6 +3957,7 @@ void ShowItemMenu(HitItem h)
 
     void OpenModule(string key)
     {
+        ClearProgramDelete(); hoverTagKey = "";
         try
         {
             if (key == "grid" || key == "music" || key == "todo" || key == "weather")
