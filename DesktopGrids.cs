@@ -1941,6 +1941,19 @@ namespace DesktopGrids
             "Narcissus", "Osmanthus", "Orchid", "Camellia", "Azalea", "Chinese Rose", "Lotus",
             "Chrysanthemum", "Peony", "Plum Blossom"
         };
+        // 花语：四字为主，等级规则表「花语」列完整显示
+        public static readonly string[] Meanings = {
+            "深情依恋", "浪漫思念", "富贵多福", "纯真守候", "良缘美满", "温柔幸福",
+            "高洁坚韧", "纤细荣华", "好运长久", "雅致相思", "高洁报恩", "情有独钟",
+            "清雅自尊", "吉祥丰收", "高洁雅致", "谦逊可爱", "思乡热忱", "热情常在",
+            "清白和美", "高洁长寿", "富贵圆满", "傲雪迎春"
+        };
+        public static readonly string[] MeaningsEn = {
+            "Devotion", "Romance", "Blessing", "Pure love", "True love", "Gentle joy",
+            "Fortitude", "Grace", "Good fortune", "Yearning", "Integrity", "Affection",
+            "Self-respect", "Harvest joy", "Elegance", "Humility", "Nostalgia", "Constant warmth",
+            "Purity", "Longevity", "Prosperity", "Resilience"
+        };
 
         // 每一级的门槛（累计实际使用天数）：Lv.1 紫藤 起始，Lv.22 梅花 需 3650 天（约 10 年）
         public static readonly int[] Days = {
@@ -2013,6 +2026,12 @@ namespace DesktopGrids
         {
             if (i < 0 || i >= Names.Length) i = 0;
             return AppData.Lang == "en" ? NamesEn[i] : Names[i];
+        }
+
+        public static string Meaning(int i)
+        {
+            if (i < 0 || i >= Meanings.Length) i = 0;
+            return AppData.Lang == "en" ? MeaningsEn[i] : Meanings[i];
         }
 
         // 每一级一枚独立徽记
@@ -2615,7 +2634,7 @@ namespace DesktopGrids
         }
     }
 
-    // 等级规则表：逐行画出 22 级（7 段位 × I/II/III + 王者）的门槛、约合时长与升级跨度
+    // 等级规则表：逐行画出 22 级（群芳廿二品）的花语、累计登录门槛与升级跨度
     class LevelRulesGrid : Control
     {
         const int RowH = 32;
@@ -2681,8 +2700,8 @@ namespace DesktopGrids
                         int indent = tierTop ? 0 : Dpi.S(10);
                         g.DrawString("Lv." + (i + 1) + " " + Level.Name(i), tierTop || on ? nb : nf, tb,
                             cx[0] + Dpi.S(30) + indent, y + Dpi.S(7));
-                        g.DrawString(Level.Days[i] + (en ? " days" : " 天"), nf, tb, cx[1], y + Dpi.S(7));
-                        g.DrawString(Level.ApproxText(i), sf, hb, cx[2], y + Dpi.S(8));
+                        g.DrawString(Level.Meaning(i), sf, tb, cx[1], y + Dpi.S(8));
+                        g.DrawString(Level.Days[i] + (en ? " days" : " 天"), nf, tb, cx[2], y + Dpi.S(7));
                         string last = i == 0 ? (en ? "Starting level" : "起始等级")
                             : (en ? "+ " : "再登录 ") + Level.SpanTo(i) + (en ? " days" : " 天");
                         g.DrawString(last, sf, hb, cx[3], y + Dpi.S(8));
@@ -2712,8 +2731,8 @@ namespace DesktopGrids
             using (SolidBrush hb = new SolidBrush(Theme.Hint))
             {
                 string[] heads = en
-                    ? new string[] { "Level", "Total login", "Approx.", "To this level" }
-                    : new string[] { "等级", "累计登录", "约合时长", "升到此级还需" };
+                    ? new string[] { "Level", "Meaning", "Total login", "To this level" }
+                    : new string[] { "等级", "花语", "累计登录", "升到此级还需" };
                 for (int c = 0; c < 4; c++) g.DrawString(heads[c], hf, hb, cx[c], Dpi.S(4));
             }
             using (Pen line = new Pen(Theme.Border, 1))
@@ -2935,8 +2954,8 @@ namespace DesktopGrids
             int introY = Dpi.S(44), introW = Dpi.S(564), introBaseH = Dpi.S(46);
             intro.SetBounds(Dpi.S(18), introY, introW, introBaseH);
             intro.Text = en
-                ? "Level is based only on actual usage days: the first use each day counts as one day, restarting on the same day adds nothing, and the day ledger is checked against calendar dates.\n22 ranks, one flower badge each, from Wisteria (Lv.1) to Plum Blossom (Lv.22, 3650 days ~ 10 years). A badge unlocks at its threshold; the highest unlocked badge is worn by default, and you may wear any unlocked one."
-                : "等级按实际使用天数自动判定：每天首次使用记 1 天，同一天重复启动不重复计数，天数账本按自然日累计并校验。\n共 22 级，每级一枚花名徽记，从 Lv.1 紫藤到 Lv.22 梅花（3650 天，约 10 年）；达到门槛即解锁徽章，默认佩戴已获得的最高等级，也可自选任意一枚已获得的徽章。";
+                ? "Levels accrue by actual usage days: first use each day counts as one day; same-day restarts do not count again. Thresholds unlock flower badges.\nAfter reaching Lv.22 Plum Blossom, the first 100 users to register with the author (in registration order) may receive one custom physical Plum Blossom medal."
+                : "等级按实际使用天数累计：每天首次使用记 1 天，同日重启不重复计数；达标解锁花名徽章。\n达到 Lv.22 梅花后，前 100 名联系作者登记者（按登记先后）可获定制版梅花实体勋章。";
             Controls.Add(intro);
 
             // 说明文字随语言/DPI 可能多占一行：按实测行数把后续控件整体下移，避免裁切
