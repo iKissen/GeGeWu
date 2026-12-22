@@ -13373,12 +13373,19 @@ class CsGroupFilesForm : Form
                 titleLab.SetBounds(0, Dpi.S(62), w, Dpi.S(22));
                 infoLab.SetBounds(Dpi.S(12), Dpi.S(86), w - Dpi.S(24), Dpi.S(34));
                 memberCap.Location = new Point(Dpi.S(16), Dpi.S(126));
+                int listTop = Dpi.S(178);
+                int listW = w - Dpi.S(24);
                 if (memberSearch != null)
                 {
                     memberSearch.Visible = true;
-                    memberSearch.SetBounds(Dpi.S(12), Dpi.S(148), w - Dpi.S(24), Dpi.S(24));
+                    // 单行 TextBox 实际高度由字体决定（高 DPI 下可能大于 Dpi.S(24)），按真实高度顺延列表顶部，避免压住第一位成员
+                    int searchH = Math.Max(Dpi.S(24), memberSearch.PreferredHeight);
+                    memberSearch.SetBounds(Dpi.S(12), Dpi.S(148), listW, searchH);
+                    // 保留原有最小间距；若系统字体使搜索框实际更高，再顺延列表顶部
+                    listTop = Math.Max(Dpi.S(178), memberSearch.Bottom + Dpi.S(10));
                 }
-                memberList.SetBounds(Dpi.S(12), Dpi.S(178), w - Dpi.S(24), Math.Max(Dpi.S(40), h - Dpi.S(190)));
+                memberList.IntegralHeight = false;
+                memberList.SetBounds(Dpi.S(12), listTop, listW, Math.Max(Dpi.S(40), h - listTop - Dpi.S(12)));
                 memberCap.Visible = true; memberList.Visible = true;
                 peerCap.Visible = false; peerDetail.Visible = false;
                 shapeCap.Visible = false; shapeBox.Visible = false;
@@ -14244,7 +14251,8 @@ class CsGroupFilesForm : Form
                 av.Location = new Point(row.Width - avatar - side, Dpi.S(12));
                 int bx = row.Width - side - avatar - gap - bw;   // 气泡放在头像左侧，避免压住头像
                 bubble.Location = new Point(bx, topPad);
-                whoLab.Location = new Point(row.Width - side - whoLab.Width, Dpi.S(2));
+                // 群聊里自己的「我」昵称放在气泡上方并与气泡右缘对齐，避免压到头像右上角被遮挡
+                whoLab.Location = new Point(Math.Max(Dpi.S(4), bx + bw - whoLab.Width), Dpi.S(2));
             }
             else
             {
