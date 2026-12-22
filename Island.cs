@@ -2769,31 +2769,39 @@ void ShowItemMenu(HitItem h)
         }
     }
 
+    // 文档页签右下角刷新按钮：强调色圆形按钮 + 高对比度刷新箭头，悬停加柔光与高光描边
     void DrawDeskRefreshButton(Graphics g, Rectangle r, IslandPalette.Spec pal, bool hov)
     {
-        bool light = IsLightColor(pal.Bg1);
-        using (GraphicsPath gp = HubForm.RoundedPath(r, S(8)))
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
         {
-            Color fill = hov
-                ? Color.FromArgb(light ? 32 : 40, pal.Accent)
-                : (light ? Color.FromArgb(16, pal.Text) : Color.FromArgb(12, 255, 255, 255));
-            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, gp);
-            using (Pen pen = new Pen(hov ? pal.Accent : Color.FromArgb(120, pal.Sub), Math.Max(1f, Sf(1.1f))))
-                g.DrawPath(pen, gp);
+            if (hov)
+            {
+                using (SolidBrush gb = new SolidBrush(Color.FromArgb(54, pal.Accent)))
+                    g.FillEllipse(gb, Rectangle.Inflate(r, S(2), S(2)));
+            }
+            Color c1 = MixColor(pal.Accent, Color.White, hov ? 0.20f : 0.10f);
+            Color c2 = MixColor(pal.Accent, Color.Black, 0.10f);
+            using (LinearGradientBrush bg = new LinearGradientBrush(
+                new Rectangle(r.X, r.Y, Math.Max(1, r.Width + 1), Math.Max(1, r.Height + 1)), c1, c2, 90f))
+                g.FillEllipse(bg, r);
+            using (Pen rim = new Pen(Color.FromArgb(hov ? 110 : 55, 255, 255, 255), Math.Max(1f, Sf(1f))))
+                g.DrawEllipse(rim, Rectangle.Inflate(r, -1, -1));
+            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f, rad = Sf(7.8f);
+            using (Pen p = new Pen(pal.OnAccent, Math.Max(1.7f, Sf(1.9f))))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                g.DrawArc(p, cx - rad, cy - rad, rad * 2f, rad * 2f, -55f, 285f);
+                double a = 230.0 * Math.PI / 180.0;
+                float ex = cx + rad * (float)Math.Cos(a), ey = cy + rad * (float)Math.Sin(a);
+                float tx = -(float)Math.Sin(a), ty = (float)Math.Cos(a);
+                float nx = -ty, ny = tx, hl = Sf(4.8f);
+                g.DrawLine(p, ex, ey, ex - tx * hl + nx * hl * 0.62f, ey - ty * hl + ny * hl * 0.62f);
+                g.DrawLine(p, ex, ey, ex - tx * hl - nx * hl * 0.62f, ey - ty * hl - ny * hl * 0.62f);
+            }
         }
-        float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f, rad = Sf(7.2f);
-        Color ic = hov ? pal.Accent : pal.Sub;
-        using (Pen p = new Pen(ic, Math.Max(1.5f, Sf(1.8f))))
-        {
-            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
-            g.DrawArc(p, cx - rad, cy - rad, rad * 2f, rad * 2f, -55f, 285f);
-            double a = 230.0 * Math.PI / 180.0;
-            float ex = cx + rad * (float)Math.Cos(a), ey = cy + rad * (float)Math.Sin(a);
-            float tx = -(float)Math.Sin(a), ty = (float)Math.Cos(a);
-            float nx = -ty, ny = tx, hl = Sf(4.4f);
-            g.DrawLine(p, ex, ey, ex - tx * hl + nx * hl * 0.62f, ey - ty * hl + ny * hl * 0.62f);
-            g.DrawLine(p, ex, ey, ex - tx * hl - nx * hl * 0.62f, ey - ty * hl - ny * hl * 0.62f);
-        }
+        finally { g.SmoothingMode = old; }
     }
 
     void DrawTipBox(Graphics g, string s, Rectangle anchor, IslandPalette.Spec pal)
@@ -2804,6 +2812,8 @@ void ShowItemMenu(HitItem h)
             int w = (int)Math.Ceiling(tw) + S(16), h = S(24);
             int x = anchor.X + anchor.Width / 2 - w / 2;
             int y = anchor.Bottom + S(8);
+            // 锚点贴近底部（如文档页右下角刷新按钮）时，提示框改到按钮上方，避免超出面板
+            if (y + h > Math.Max(1, Height) - S(6)) y = anchor.Top - S(8) - h;
             x = Math.Max(S(8), Math.Min(S(ExpW) - S(8) - w, x));
             Rectangle box = new Rectangle(x, y, w, h);
             bool light = IsLightColor(pal.Bg1);
@@ -3221,12 +3231,14 @@ void ShowItemMenu(HitItem h)
 
         int pc = PageCount();
         int pagerW = pc > 1 ? PagerW() : 0;
-        int gridRight = right - (pc > 1 ? pagerW + S(8) : 0);
         List<IslandGrids.Tag> tags = tagsCache ?? new List<IslandGrids.Tag>();
         string activeKey = AppData.IslandActiveTag;
         bool deskActive = activeKey == IslandGrids.DeskKey;
+        // 文档页签右下角固定预留刷新按钮列（与页码列同宽对齐）；其它页签不预留、不出现刷新
+        int sideW = Math.Max(pagerW, deskActive ? S(30) : 0);
+        int gridRight = right - (sideW > 0 ? sideW + S(8) : 0);
         refreshSlot = Rectangle.Empty;
-        int tagLimit = availRight - (deskActive ? tagH + S(8) : 0);
+        int tagLimit = availRight;
         int gap = S(TagIconGap);
         int x = left + S(4);
         int activeIdx = -1;
@@ -3270,15 +3282,6 @@ void ShowItemMenu(HitItem h)
                 RefreshAll(true);
             });
             x += tagH + gap;
-        }
-
-        // 文档标签：右侧固定刷新按钮，一键把桌面文件/文件夹收进灵动岛文档
-        if (deskActive)
-        {
-            Rectangle rr = new Rectangle(availRight - tagH, tagY, tagH, tagH);
-            refreshSlot = rr;
-            DrawDeskRefreshButton(g, rr, pal, rr.Contains(mp));
-            AddHit(rr, "refreshdesk", delegate { RefreshDeskTag(); });
         }
 
         // 右侧：消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
@@ -3355,7 +3358,7 @@ void ShowItemMenu(HitItem h)
         if (pc > 1)
         {
             int pagerTop = gridTop + Math.Max(S(10), (areaBottom - gridTop - PagerH()) / 2);
-            Rectangle pr = new Rectangle(right - pagerW, pagerTop, pagerW, PagerH());
+            Rectangle pr = new Rectangle(right - (sideW + pagerW) / 2, pagerTop, pagerW, PagerH());
             DrawPager(g, pr, PageIndex(), pc, pal, mp);
         }
 
@@ -3376,6 +3379,16 @@ void ShowItemMenu(HitItem h)
             using (SolidBrush thb = new SolidBrush(pal.Accent)) g.FillPath(thb, thp);
             sliderTx = tx; sliderTw = tw2;
             AddHit(new Rectangle(tx - S(4), sy - S(6), tw2 + S(8), S(14)), "slider", null);
+        }
+
+        // 文档页签右下角刷新按钮：独立圆形按钮，只在文档页签出现，一键把桌面文件和文件夹收进灵动岛文档
+        if (deskActive)
+        {
+            int rb = S(30);
+            Rectangle rr = new Rectangle(right - rb, areaBottom - rb, rb, rb);
+            refreshSlot = rr;
+            DrawDeskRefreshButton(g, rr, pal, rr.Contains(mp));
+            AddHit(rr, "refreshdesk", delegate { RefreshDeskTag(); });
         }
 
         // 悬停标签：名称 · 数量
