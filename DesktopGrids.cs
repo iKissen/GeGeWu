@@ -5516,7 +5516,6 @@ namespace DesktopGrids
             { "islandDeskFilterVideo", "视频", "Videos" },
             { "islandDeskFilterAudio", "音频", "Audio" },
             { "islandDeskFilterArchive", "压缩包", "Archives" },
-            { "islandDeskFilterProgram", "程序", "Programs" },
             { "islandDeskTypeEmpty", "此类型暂无文件", "No files of this type" },
             { "islandDeskSearchJump", "打开格格搜索", "Open GeGe Search" },
 { "islandRemindActivity", "活动", "Move" },

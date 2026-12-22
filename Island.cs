@@ -838,7 +838,8 @@ static class IslandGrids
     static readonly string[] ExtArchive = { "zip", "rar", "7z", "tar", "gz", "bz2", "iso", "cab" };
     static readonly string[] ExtProgram = { "exe", "msi", "dll", "bat", "cmd", "com" };
 
-    // 文档标签文件类型筛选分类（与格格搜索同一套扩展名规则；未知类型归 file，仅在「全部」中显示）
+    // 文档标签文件类型筛选分类（与格格搜索同一套扩展名规则；程序类由独立程序页签管理，
+    // 不提供单独筛选按钮，exe 等仍归 program 且仅在「全部」中显示；未知类型归 file，仅在「全部」中显示）
     public static string CategoryOf(string path, bool isDir)
     {
         if (isDir) return "folder";
@@ -1441,7 +1442,7 @@ class IslandForm : HubForm
     const int Cols = 10, IconSz = 44, ItemH = 68, RowGap = 10;
     const int TagIconSz = 28, TagIconGap = 13;
     const int DeskTypeSz = 22, DeskTypeGap = 3, DeskSearchSz = 24, DeskToolGap = 6;
-    static readonly string[] DeskTypeKeys = { "all", "folder", "doc", "image", "video", "audio", "archive", "program" };
+    static readonly string[] DeskTypeKeys = { "all", "folder", "doc", "image", "video", "audio", "archive" };
 
     // 状态
     bool expanded, thin, pinned, avoidHold, hoverPill, sliderDrag;
@@ -1456,7 +1457,7 @@ class IslandForm : HubForm
     readonly Dictionary<string, Rectangle> tagSlots = new Dictionary<string, Rectangle>();
     readonly Dictionary<string, Rectangle> deskTypeSlots = new Dictionary<string, Rectangle>();
     Rectangle deskSearchSlot = Rectangle.Empty;
-    string deskTypeFilter = "all";     // 文档标签类型筛选：all / folder / doc / image / video / audio / archive / program
+    string deskTypeFilter = "all";     // 文档标签类型筛选：all / folder / doc / image / video / audio / archive（程序不单独筛选）
 
     // 数据
     List<IslandGrids.Tag> tagsCache;
@@ -1765,7 +1766,6 @@ class IslandForm : HubForm
             case "video": return "islandDeskFilterVideo";
             case "audio": return "islandDeskFilterAudio";
             case "archive": return "islandDeskFilterArchive";
-            case "program": return "islandDeskFilterProgram";
             default: return "islandDeskFilterAll";
         }
     }
@@ -3301,7 +3301,7 @@ void ShowItemMenu(HitItem h)
         }
     }
 
-    // 文档标签顶栏工具：8 个文件类型小图标（单选，再次点击当前类型回「全部」）+ 打开格格搜索
+    // 文档标签顶栏工具：7 个文件类型小图标（单选，再次点击当前类型回「全部」）+ 打开格格搜索；程序由独立页签管理，不在此列
     void DrawDeskTools(Graphics g, int x, int top, int tagH, IslandPalette.Spec pal, Point mp)
     {
         int chipsW = DeskTypeKeys.Length * S(DeskTypeSz) + (DeskTypeKeys.Length - 1) * S(DeskTypeGap);
@@ -3454,19 +3454,6 @@ void ShowItemMenu(HitItem h)
                     g.DrawPath(p, ap);
                 g.DrawLine(p, x + w * 0.04f, y + h * 0.24f, x + w * 0.96f, y + h * 0.24f);
                 g.DrawLine(p, x + w * 0.50f, y + h * 0.32f, x + w * 0.50f, y + h * 0.52f);
-            }
-            else if (cat == "program")
-            {
-                float cx = x + w * 0.5f, cy = y + h * 0.5f, r0 = w * 0.21f, r1 = w * 0.44f;
-                g.DrawEllipse(p, cx - r0, cy - r0, r0 * 2f, r0 * 2f);
-                for (int i = 0; i < 8; i++)
-                {
-                    double a = i * Math.PI / 4.0;
-                    float cs = (float)Math.Cos(a), sn = (float)Math.Sin(a);
-                    g.DrawLine(p, cx + cs * r0, cy + sn * r0, cx + cs * r1, cy + sn * r1);
-                }
-                float d = w * 0.16f;
-                g.FillEllipse(b, cx - d / 2f, cy - d / 2f, d, d);
             }
             else
             {
