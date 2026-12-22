@@ -10,6 +10,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -159,7 +160,10 @@ namespace DesktopGrids
         public bool FinishedOk { get { return Status == "done"; } }
         public string Dir { get { return Path.Combine(DmData.SaveDir, DmCat.Name(Category)); } }
         public string FullPath { get { return Path.Combine(Dir, FileName); } }
-        public string TempPath { get { return FullPath + ".ggwdl"; } }
+        // 每个任务独立的临时文件：同名任务不共用 .ggwdl，避免相互覆盖或一方占用导致另一方改名失败
+        public string TempPath { get { return string.IsNullOrEmpty(Id) ? FullPath + ".ggwdl" : FullPath + "." + Id + ".ggwdl"; } }
+        // 旧版本所有同名任务共用的临时文件路径（仅用于迁移旧进度）
+        public string LegacyTempPath { get { return FullPath + ".ggwdl"; } }
 
         public string StatusText()
         {
@@ -560,7 +564,7 @@ namespace DesktopGrids
             }
             else
             {
-                raw = new string[] { t.FullPath, t.TempPath, t.FullPath + ".sha256" };
+                raw = new string[] { t.FullPath, t.TempPath, t.LegacyTempPath, t.FullPath + ".sha256" };
             }
             foreach (string p in raw)
             {
@@ -1535,31 +1539,93 @@ namespace DesktopGrids
                 // 服务器给了文件名且推断出的名字没有扩展名时，采用服务器的文件名
                 if (dispName != "" && t.FileName.IndexOf('.') < 0) { t.FileName = dispName; t.Category = DmCat.Of(dispName); }
 
+                DmData.EnsureDirs();
+                string target = t.FullPath;
+
+                // 目标文件已存在且大小与服务器一致（同名任务已完成，或之前下载的成品还在）：
+                // 直接视为已完成，不再重复下载，也不会覆盖正在被其他程序使用的成品。
+                if (total > 0)
+                {
+                    try
+                    {
+                        FileInfo finfo = new FileInfo(target);
+                        if (finfo.Exists && finfo.Length == total)
+                        {
+                            t.Size = total;
+                            t.Done = total;
+                            t.EndTiming();
+                            t.Status = "done";
+                            t.Message = "";
+                            if (string.IsNullOrEmpty(t.Finished)) t.Finished = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+                            t.Parts = "";
+                            t.Speed = 0;
+                            DmData.Save();
+                            return;
+                        }
+                    }
+                    catch { }
+                }
+
                 parts = (rangeOk && total > 64 * 1024) ? Math.Max(1, Math.Min(16, t.Connections)) : 1;
                 partDone = new long[parts];
-                string[] saved = (t.Parts ?? "").Split(',');
+
+                // 临时文件按任务独立命名（FullPath + "." + Id + ".ggwdl"）；旧版本遗留的共享 .ggwdl 在安全条件下接管
+                string temp = t.TempPath;
+                string legacyTemp = t.LegacyTempPath;
+                if (!File.Exists(temp) && !string.Equals(temp, legacyTemp, StringComparison.OrdinalIgnoreCase) && File.Exists(legacyTemp))
+                {
+                    try
+                    {
+                        FileInfo lf = new FileInfo(legacyTemp);
+                        // 旧版 AddRange(int) 对 >2GB 的分片会截断偏移，遗留的大文件进度不可信，不接管
+                        bool lenOk = total > 0 && total <= int.MaxValue && lf.Length == total;
+                        if (lenOk && t.Done > 0) File.Move(legacyTemp, temp);
+                    }
+                    catch { }
+                }
+
+                bool tempOk = false;
+                long tempLen = 0;
+                try { if (File.Exists(temp)) { tempLen = new FileInfo(temp).Length; tempOk = total <= 0 || tempLen == total; } }
+                catch { }
+                if (!tempOk)
+                {
+                    try
+                    {
+                        using (FileStream fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+                            if (total > 0) fs.SetLength(total);
+                        tempLen = total > 0 ? total : 0;
+                    }
+                    catch (Exception ex) { throw new Exception("无法创建下载文件：" + ex.Message); }
+                    // 临时文件不存在或长度不符：旧分片进度已失效，必须从零开始（否则会跳过没写入的区间，产出损坏文件）
+                    t.Parts = "";
+                    t.Done = 0;
+                }
+
+                string[] saved = tempOk ? (t.Parts ?? "").Split(',') : new string[0];
                 long sum = 0;
                 for (int i = 0; i < parts; i++)
                 {
                     long v = 0;
                     if (i < saved.Length) long.TryParse(saved[i], out v);
-                    partDone[i] = Math.Max(0, v);
+                    if (v < 0) v = 0;
+                    partDone[i] = v;
                     sum += partDone[i];
                 }
-                if (parts > 1 && sum > 0) { t.Done = Math.Min(total, sum); t.SpeedBase = t.Done; }
-                else if (parts == 1 && t.Done > 0) { partDone[0] = Math.Min(t.Done, total); t.Done = partDone[0]; t.SpeedBase = t.Done; }
-                else t.Done = 0;
-
-                string temp = t.TempPath;
-                try
+                // 临时文件已是完整长度且任务记录为已下完（上次 100% 但改名为成品时被占用报错）：直接进入保存，不重新下载
+                if (total > 0 && tempOk && tempLen == total && sum <= 0 && t.Done >= total)
                 {
-                    if (!File.Exists(temp) || (total > 0 && new FileInfo(temp).Length != total))
-                    {
-                        using (FileStream fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
-                            if (total > 0) fs.SetLength(total);
-                    }
+                    long step0 = parts > 1 ? total / parts : total;
+                    for (int i = 0; i < parts; i++) partDone[i] = (i == parts - 1) ? total - step0 * (parts - 1) : step0;
+                    sum = total;
                 }
-                catch (Exception ex) { throw new Exception("无法创建下载文件：" + ex.Message); }
+                if (parts > 1 && sum > 0) { t.Done = total > 0 ? Math.Min(total, sum) : sum; t.SpeedBase = t.Done; }
+                else if (parts == 1)
+                {
+                    if (sum <= 0 && tempOk && t.Done > 0) { partDone[0] = total > 0 ? Math.Min(total, t.Done) : t.Done; sum = partDone[0]; }
+                    t.Done = partDone[0]; t.SpeedBase = t.Done;
+                }
+                else { t.Done = 0; t.SpeedBase = 0; }
 
                 Thread[] ths = new Thread[parts];
                 for (int i = 0; i < parts; i++)
@@ -1590,9 +1656,24 @@ namespace DesktopGrids
 
                 try
                 {
-                    string target = t.FullPath;
-                    if (File.Exists(target)) File.Delete(target);
-                    File.Move(temp, target);
+                    int tries = 0;
+                    while (true)
+                    {
+                        try
+                        {
+                            if (File.Exists(target)) File.Delete(target);
+                            File.Move(temp, target);
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            tries++;
+                            bool retryable = (ex is IOException || ex is UnauthorizedAccessException) && tries < 20;
+                            if (!retryable) throw;
+                            // 大文件刚写完常被杀毒软件/索引服务或同名任务短暂占用：等待 1 秒后重试改名，不重新下载数据
+                            Thread.Sleep(1000);
+                        }
+                    }
                     t.Size = total > 0 ? total : got;
                     t.Done = t.Size;
                     t.EndTiming();
@@ -1603,7 +1684,7 @@ namespace DesktopGrids
                     t.Speed = 0;
                     DmData.Save();
                 }
-                catch (Exception ex) { throw new Exception("保存文件失败：" + ex.Message); }
+                catch (Exception ex) { throw new Exception("下载已完成，但保存文件失败（文件可能被其他程序占用）：" + ex.Message + "；请关闭占用它的程序后点「继续」重试保存"); }
             }
 
             void Part(int idx, string temp)
@@ -1626,16 +1707,21 @@ namespace DesktopGrids
                     fs = new FileStream(temp, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
                     fs.Seek(pos, SeekOrigin.Begin);
                     HttpWebRequest rq = Req(t.Url);
-                    if (parts > 1 || pos > 0)
+                    bool askedRange = parts > 1 || pos > 0;
+                    if (askedRange)
                     {
-                        long to = total > 0 ? end : pos + 1024 * 1024;
-                        // .NET 2.0 的 AddRange 只接受 int；超大文件退化为从当前偏移起的单段请求
-                        if (pos < int.MaxValue && to < int.MaxValue) rq.AddRange((int)pos, (int)to);
-                        else rq.AddRange((int)Math.Min(pos, int.MaxValue - 1));
+                        long to = total > 0 ? end : pos + 1024 * 1024 - 1;
+                        SetByteRange(rq, pos, to);
                     }
                     using (HttpWebResponse rs = (HttpWebResponse)rq.GetResponse())
                     using (Stream st = rs.GetResponseStream())
                     {
+                        // 请求了分片范围但服务器返回 200 全量内容：从偏移写入会错位，不能当成成功
+                        if (askedRange && total > 0 && (int)rs.StatusCode != 206)
+                        {
+                            if (!stop) t.Message = "分片 " + (idx + 1) + "：服务器不支持断点续传（HTTP " + (int)rs.StatusCode + "）";
+                            return;
+                        }
                         byte[] buf = new byte[16 * 1024];
                         int n;
                         while (!stop && (n = st.Read(buf, 0, buf.Length)) > 0)
@@ -1681,6 +1767,25 @@ namespace DesktopGrids
                     t.Message = "";
                 }
                 DmData.Save();
+            }
+
+            // .NET 2.0/3.5 的 HttpWebRequest.AddRange 只有 int 重载：偏移超过 2GB 会被错误地钳到 int.MaxValue-1，
+            // 导致大文件后半段分片请求到错误区间、下载 100% 但内容损坏。这里通过反射临时把内部请求头集合切到
+            // 非受限模式，写入 64 位 Range 头（框架自动重定向时会保留该头）。
+            static void SetByteRange(HttpWebRequest rq, long from, long to)
+            {
+                try
+                {
+                    FieldInfo hf = typeof(HttpWebRequest).GetField("_HttpRequestHeaders", BindingFlags.Instance | BindingFlags.NonPublic);
+                    if (hf == null) throw new NotSupportedException("未找到内部请求头字段");
+                    object hc = hf.GetValue(rq);
+                    FieldInfo tf = hc.GetType().GetField("m_Type", BindingFlags.Instance | BindingFlags.NonPublic);
+                    object old = null;
+                    if (tf != null) { old = tf.GetValue(hc); tf.SetValue(hc, Enum.ToObject(tf.FieldType, 0)); }
+                    try { ((WebHeaderCollection)hc).Add("Range", "bytes=" + from + "-" + to); }
+                    finally { if (tf != null) tf.SetValue(hc, old); }
+                }
+                catch (Exception ex) { throw new Exception("设置分片范围失败：" + ex.Message); }
             }
 
             HttpWebRequest Req(string url)
