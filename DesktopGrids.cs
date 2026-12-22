@@ -16489,106 +16489,153 @@ static class DesktopGuard
 
         static void DrawPosterBase(Graphics g)
         {
+            // 暖象牙纸感底色（替代原深色底），商务画册风；四张真实 UI 截图均完整放入画面
             using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, 720, 960),
-                Color.FromArgb(8, 17, 30), Color.FromArgb(19, 37, 58), 60f))
+                Color.FromArgb(251, 247, 239), Color.FromArgb(239, 225, 203), 90f))
                 g.FillRectangle(bg, 0, 0, 720, 960);
-            using (SolidBrush glow1 = new SolidBrush(Color.FromArgb(28, 217, 164, 65))) g.FillEllipse(glow1, 470, -120, 380, 380);
-            using (SolidBrush glow2 = new SolidBrush(Color.FromArgb(18, 61, 140, 126))) g.FillEllipse(glow2, -160, 620, 420, 420);
-            using (Pen grid = new Pen(Color.FromArgb(10, 231, 203, 150), 1f))
-            {
-                for (int x = 40; x < 720; x += 80) g.DrawLine(grid, x, 0, x, 960);
-                for (int y = 40; y < 960; y += 80) g.DrawLine(grid, 0, y, 720, y);
-            }
-            using (Pen goldLine = new Pen(Color.FromArgb(217, 164, 65), 3f)) g.DrawLine(goldLine, 48, 46, 124, 46);
+            using (SolidBrush glow1 = new SolidBrush(Color.FromArgb(36, 232, 151, 44))) g.FillEllipse(glow1, 505, -150, 360, 360);
+            using (SolidBrush glow2 = new SolidBrush(Color.FromArgb(26, 206, 156, 78))) g.FillEllipse(glow2, -170, 730, 360, 360);
+            using (SolidBrush glow3 = new SolidBrush(Color.FromArgb(26, 255, 255, 255))) g.FillEllipse(glow3, 430, 610, 260, 260);
 
-            Color ivoryC = Color.FromArgb(244, 239, 230);
-            Color goldC = Color.FromArgb(224, 180, 84);
-            Color softC = Color.FromArgb(216, 201, 168);
-            Color mutedC = Color.FromArgb(159, 176, 199);
-            using (SolidBrush ivory = new SolidBrush(ivoryC))
-            using (SolidBrush gold = new SolidBrush(goldC))
-            using (SolidBrush soft = new SolidBrush(softC))
-            using (SolidBrush muted = new SolidBrush(mutedC))
-            {
-            using (Font fBrand = new Font("Microsoft YaHei", 27f, FontStyle.Bold, GraphicsUnit.Pixel))
-                g.DrawString("GeGeWu 格格坞", fBrand, ivory, new PointF(48, 58));
-            using (Font fTag = new Font("Microsoft YaHei", 14f, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (StringFormat far = new StringFormat())
-            {
-                far.Alignment = StringAlignment.Far;
-                g.DrawString("Windows 桌面效率与沟通中枢", fTag, gold, new RectangleF(380, 68, 292, 22), far);
-            }
-            using (Font fT1 = new Font("Microsoft YaHei", 46f, FontStyle.Bold, GraphicsUnit.Pixel))
-                g.DrawString("一个格格坞，", fT1, ivory, new PointF(48, 118));
-            using (Font fT2 = new Font("Microsoft YaHei", 48f, FontStyle.Bold, GraphicsUnit.Pixel))
-                g.DrawString("管好整台 Windows", fT2, ivory, new PointF(48, 180));
-            using (Font fSub = new Font("Microsoft YaHei", 19f, FontStyle.Regular, GraphicsUnit.Pixel))
-                g.DrawString("把桌面收进灵动岛，把协作留在局域网", fSub, soft, new PointF(48, 252));
+            Color inkC = Color.FromArgb(24, 33, 47);
+            Color subC = Color.FromArgb(82, 94, 111);
+            Color hintC = Color.FromArgb(122, 112, 96);
+            Color amberC = Color.FromArgb(190, 122, 30);
+            Color orangeC = Color.FromArgb(232, 151, 44);
+            Color lineC = Color.FromArgb(219, 204, 181);
+            Color cardC = Color.FromArgb(255, 252, 246);
+            Color cardLineC = Color.FromArgb(228, 214, 191);
 
-            Rectangle uiRect = new Rectangle(48, 300, 624, 204);
-            using (GraphicsPath gp = HubForm.RoundedPath(uiRect, 18))
+            using (SolidBrush ink = new SolidBrush(inkC))
+            using (SolidBrush sub = new SolidBrush(subC))
+            using (SolidBrush hint = new SolidBrush(hintC))
+            using (SolidBrush amber = new SolidBrush(amberC))
+            using (SolidBrush orange = new SolidBrush(orangeC))
             {
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(14, 26, 43))) g.FillPath(fill, gp);
-                using (Pen pen = new Pen(Color.FromArgb(56, 78, 104), 1f)) g.DrawPath(pen, gp);
-            }
-            Bitmap ui = LoadResourceBitmap("share_ui.png");
-            if (ui != null)
-            {
-                InterpolationMode oldIm = g.InterpolationMode;
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(ui, new Rectangle(72, 316, 576, 158));
-                g.InterpolationMode = oldIm;
-                ui.Dispose();
-            }
-            using (Font fCap = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                g.DrawString("真实界面 · 灵动岛文档页 / 桌面收纳 / 一键刷新", fCap, muted, new PointF(72, 481));
-
-            string[,] items = new string[,] {
-                { "灵动岛", "收纳 · 消息聚合" }, { "格格桌面", "文件收纳 · 刷新" },
-                { "格格提醒", "待办 · 准时提醒" }, { "格格天气", "7日 · 着装 · 雨伞" },
-                { "格格传书", "局域网 · 文件群聊" }, { "格格搜索", "本地文件快捷搜" },
-                { "格格极磁", "磁力解析下载" }, { "音乐 · 宝盒", "歌词播放 · 工具箱" }
-            };
-            int cw = 147, ch = 58, gap = 12, x0 = 48, y0 = 526, rgap = 10;
-            using (Font fName = new Font("Microsoft YaHei", 15.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fDesc = new Font("Microsoft YaHei", 11f, FontStyle.Regular, GraphicsUnit.Pixel))
-            {
-                for (int i = 0; i < 8; i++)
+                // 顶部品牌行
+                using (SolidBrush brandBar = new SolidBrush(orangeC))
+                using (GraphicsPath bp = HubForm.RoundedPath(new Rectangle(48, 38, 5, 24), 2))
+                    g.FillPath(brandBar, bp);
+                using (Font fBrand = new Font("Microsoft YaHei", 23f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("GeGeWu 格格坞", fBrand, ink, new PointF(62, 34));
+                using (Font fTag = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (StringFormat far = new StringFormat())
                 {
-                    int col = i % 4, row = i / 4;
-                    Rectangle cr = new Rectangle(x0 + col * (cw + gap), y0 + row * (ch + rgap), cw, ch);
-                    using (GraphicsPath gp = HubForm.RoundedPath(cr, 12))
-                    {
-                        using (SolidBrush fill = new SolidBrush(Color.FromArgb(18, 34, 55))) g.FillPath(fill, gp);
-                        using (Pen pen = new Pen(Color.FromArgb(43, 64, 88), 1f)) g.DrawPath(pen, gp);
-                    }
-                    using (SolidBrush dot = new SolidBrush(goldC)) g.FillEllipse(dot, cr.X + 12, cr.Y + 12, 6, 6);
-                    g.DrawString(items[i, 0], fName, ivory, new PointF(cr.X + 24, cr.Y + 7));
-                    g.DrawString(items[i, 1], fDesc, muted, new PointF(cr.X + 12, cr.Y + 33));
+                    far.Alignment = StringAlignment.Far;
+                    g.DrawString("Windows 桌面效率与沟通中枢", fTag, amber, new RectangleF(360, 43, 312, 20), far);
                 }
-            }
+                using (Pen topLine = new Pen(lineC, 1f)) g.DrawLine(topLine, 48, 80, 672, 80);
 
-            using (Pen sep = new Pen(Color.FromArgb(48, 67, 90), 1f)) g.DrawLine(sep, 48, 684, 672, 684);
-            using (Font fQrTitle = new Font("Microsoft YaHei", 23f, FontStyle.Bold, GraphicsUnit.Pixel))
-                g.DrawString("扫码查看简书文章", fQrTitle, gold, new PointF(48, 708));
-            using (Font fQrSub = new Font("Microsoft YaHei", 14f, FontStyle.Regular, GraphicsUnit.Pixel))
-                g.DrawString("微信扫一扫，阅读格格坞更多内容", fQrSub, ivory, new PointF(48, 748));
-            using (Font fOs = new Font("Microsoft YaHei", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
-                g.DrawString("支持 Windows 7 SP1 / 8 / 8.1 / 10 / 11", fOs, soft, new PointF(48, 800));
-            using (Font fSpec = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                g.DrawString("32/64 位 · 单 exe · 零第三方 DLL · 本地优先", fSpec, muted, new PointF(48, 830));
-            using (Font fFoot = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
-                g.DrawString("GeGeWu · 桌面效率与沟通中枢", fFoot, muted, new PointF(48, 886));
+                // 主标题
+                using (Font fT1 = new Font("Microsoft YaHei", 40f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("一个格格坞，", fT1, ink, new PointF(48, 94));
+                using (Font fT2 = new Font("Microsoft YaHei", 42f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("管好整台 Windows", fT2, ink, new PointF(48, 139));
+                using (Font fSub = new Font("Microsoft YaHei", 16.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("桌面收纳 · 文档/程序管理 · 天气待办 · 局域网传书", fSub, sub, new PointF(48, 198));
+
+                // 四张核心功能卡（2×2），截图保持完整灵动岛，不裁切
+                string[] titles = { "文档管理", "程序管理", "格格天气", "待办提醒" };
+                string[] tags = { "桌面收纳", "快捷启动", "7 日预报", "到点提醒" };
+                string[] caps = {
+                    "文件自动收纳 · 分页浏览 · 一键刷新",
+                    "常用程序集中管理 · 拖放 / 添加 / 移除",
+                    "选日期查看穿衣 · 雨伞 / 紫外线 / 空气质量",
+                    "活动与喝水待办 · 进度与到点提醒"
+                };
+                string[] resNames = { "share_doc.png", "share_prog.png", "share_weather.png", "share_todo.png" };
+                int cardW = 302, cardH = 158, gapX = 20, gapY = 12, gridX = 48, gridY = 232;
+                using (Font fNo = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fName = new Font("Microsoft YaHei", 15.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fTagC = new Font("Microsoft YaHei", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fCap = new Font("Microsoft YaHei", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (StringFormat far = new StringFormat())
+                {
+                    far.Alignment = StringAlignment.Far;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        int col = i % 2, row = i / 2;
+                        Rectangle cr = new Rectangle(gridX + col * (cardW + gapX), gridY + row * (cardH + gapY), cardW, cardH);
+                        using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(cr.X + 1, cr.Y + 4, cr.Width, cr.Height), 16))
+                        using (SolidBrush shb = new SolidBrush(Color.FromArgb(20, 80, 54, 24))) g.FillPath(shb, shp);
+                        using (GraphicsPath cp = HubForm.RoundedPath(cr, 16))
+                        {
+                            using (SolidBrush cb = new SolidBrush(cardC)) g.FillPath(cb, cp);
+                            using (Pen cpen = new Pen(cardLineC, 1f)) g.DrawPath(cpen, cp);
+                        }
+                        string no = "0" + (i + 1).ToString();
+                        g.DrawString(no, fNo, orange, new PointF(cr.X + 14, cr.Y + 13));
+                        g.DrawString(titles[i], fName, ink, new PointF(cr.X + 38, cr.Y + 8));
+                        g.DrawString(tags[i], fTagC, hint, new RectangleF(cr.Right - 114, cr.Y + 14, 100, 16), far);
+
+                        Rectangle shotRect = new Rectangle(cr.X + 12, cr.Y + 39, 278, 81);
+                        Bitmap shot = LoadResourceBitmap(resNames[i]);
+                        if (shot != null)
+                        {
+                            InterpolationMode oldIm = g.InterpolationMode;
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.DrawImage(shot, shotRect);
+                            g.InterpolationMode = oldIm;
+                            shot.Dispose();
+                        }
+                        g.DrawString(caps[i], fCap, sub, new PointF(cr.X + 14, cr.Y + 130));
+                    }
+                }
+
+                // 其余组件条：一屏聚合 8 大组件
+                string[] chips = { "灵动岛", "格格传书", "格格搜索", "格格极磁", "格格音乐", "格格宝盒" };
+                using (Font fChip = new Font("Microsoft YaHei", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (SolidBrush chipBg = new SolidBrush(Color.FromArgb(255, 252, 246)))
+                using (Pen chipPen = new Pen(cardLineC, 1f))
+                using (SolidBrush chipTx = new SolidBrush(Color.FromArgb(64, 79, 99)))
+                using (StringFormat csf = new StringFormat())
+                {
+                    csf.Alignment = StringAlignment.Center;
+                    csf.LineAlignment = StringAlignment.Center;
+                    int chipW = 96, chipH = 27, chipGap = 8, chipY = 568;
+                    for (int i = 0; i < chips.Length; i++)
+                    {
+                        Rectangle cpr = new Rectangle(48 + i * (chipW + chipGap), chipY, chipW, chipH);
+                        using (GraphicsPath cgp = HubForm.RoundedPath(cpr, 13))
+                        {
+                            g.FillPath(chipBg, cgp);
+                            g.DrawPath(chipPen, cgp);
+                        }
+                        g.DrawString(chips[i], fChip, chipTx, new RectangleF(cpr.X, cpr.Y - 1, cpr.Width, cpr.Height), csf);
+                    }
+                }
+
+                using (Pen sep = new Pen(lineC, 1f)) g.DrawLine(sep, 48, 619, 672, 619);
+
+                // 底部扫码与兼容信息
+                using (Font fQrTitle = new Font("Microsoft YaHei", 21f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("扫码查看简书文章", fQrTitle, ink, new PointF(48, 648));
+                using (SolidBrush accent = new SolidBrush(orangeC))
+                using (GraphicsPath ap = HubForm.RoundedPath(new Rectangle(48, 686, 46, 4), 2))
+                    g.FillPath(accent, ap);
+                using (Font fQrSub = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("微信扫一扫，阅读格格坞更多内容", fQrSub, sub, new PointF(48, 700));
+                using (SolidBrush dot = new SolidBrush(orangeC)) g.FillEllipse(dot, 48, 758, 7, 7);
+                using (Font fOs = new Font("Microsoft YaHei", 15.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("支持 Win7 及以上", fOs, ink, new PointF(64, 749));
+                using (Font fSpec = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("32/64 位 · 单 exe · 零第三方 DLL", fSpec, sub, new PointF(48, 786));
+                using (Font fSpec2 = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("本地优先 · 无广告 · 无统计", fSpec2, sub, new PointF(48, 808));
+                using (Font fFoot = new Font("Microsoft YaHei", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    g.DrawString("GeGeWu 格格坞 · 桌面效率与沟通中枢", fFoot, hint, new PointF(48, 902));
             }
         }
 
         static void DrawPosterQr(Graphics g)
         {
-            Rectangle tile = new Rectangle(496, 700, 176, 176);
-            using (GraphicsPath gp = HubForm.RoundedPath(tile, 14))
+            Rectangle tile = new Rectangle(506, 662, 166, 166);
+            using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(tile.X + 1, tile.Y + 4, tile.Width, tile.Height), 16))
+            using (SolidBrush shb = new SolidBrush(Color.FromArgb(26, 80, 54, 24))) g.FillPath(shb, shp);
+            using (GraphicsPath gp = HubForm.RoundedPath(tile, 16))
             {
                 using (SolidBrush white = new SolidBrush(Color.White)) g.FillPath(white, gp);
-                using (Pen pen = new Pen(Color.FromArgb(217, 164, 65), 2f)) g.DrawPath(pen, gp);
+                using (Pen pen = new Pen(Color.FromArgb(201, 134, 43), 2f)) g.DrawPath(pen, gp);
             }
             Bitmap qr = QrCode.Render(SettingsForm.AboutShareArticleUrl, 4, 2);
             if (qr != null)
@@ -16604,20 +16651,20 @@ static class DesktopGuard
                 g.PixelOffsetMode = oldPx;
                 qr.Dispose();
             }
-            using (Font f = new Font("Microsoft YaHei", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(216, 201, 168)))
+            using (Font f = new Font("Microsoft YaHei", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(110, 101, 86)))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
-                g.DrawString("微信扫一扫", f, b, new RectangleF(tile.X, 882, tile.Width, 20), sf);
+                g.DrawString("微信扫一扫", f, b, new RectangleF(tile.X, tile.Bottom + 10, tile.Width, 20), sf);
             }
         }
 
         static string BuildShareText()
         {
             if (AppData.Lang == "en")
-                return "GeGeWu | One app to keep your Windows desktop in order.\nDynamic Island, desktop organizer, LAN P2P chat, reminders, weather, search, downloader, music and toolbox in a single exe — for Windows 7 SP1 to Windows 11.\nRead on Jianshu: " + SettingsForm.AboutShareArticleUrl;
-            return "格格坞 GeGeWu｜一个格格坞，管好整台 Windows。\n灵动岛、桌面整理、局域网传书、提醒天气、搜索下载、音乐宝盒，单 exe 全搞定；支持 Windows 7 SP1 / 8 / 8.1 / 10 / 11。\n扫码查看简书文章：" + SettingsForm.AboutShareArticleUrl;
+                return "GeGeWu | One app to keep your Windows desktop in order.\nDynamic Island, document & program management, weather, reminders, LAN P2P chat, search, downloader, music and toolbox in a single exe — supports Windows 7 and above.\nRead on Jianshu: " + SettingsForm.AboutShareArticleUrl;
+            return "格格坞 GeGeWu｜一个格格坞，管好整台 Windows。\n文档/程序管理、灵动岛、天气待办、局域网传书、搜索下载、音乐宝盒，单 exe 全搞定；支持 Win7 及以上。\n扫码查看简书文章：" + SettingsForm.AboutShareArticleUrl;
         }
     }
 
