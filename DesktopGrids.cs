@@ -16435,7 +16435,7 @@ static class DesktopGuard
             Controls.Add(posterFrame);
 
             Label pmeta = new Label();
-            pmeta.Text = AppData.Lang == "en" ? "PNG · 720 × 1080 · QR code included" : "PNG · 720 × 1080 · 已自动附带二维码";
+            pmeta.Text = AppData.Lang == "en" ? "PNG · 1440 × 2160 · QR code included" : "PNG · 1440 × 2160 · 已自动附带二维码";
             pmeta.Font = new Font("Microsoft YaHei", 8.2f);
             pmeta.ForeColor = Theme.Hint;
             pmeta.AutoSize = false;
@@ -16653,19 +16653,22 @@ static class DesktopGuard
 
         static Bitmap BuildSharePoster()
         {
-            Bitmap bmp = new Bitmap(720, 1080, PixelFormat.Format32bppArgb);
+            // 2 倍图输出 1440×2160，保证朋友圈/保存后截图文字与界面线条清晰
+            const int scale = 2;
+            Bitmap bmp = new Bitmap(720 * scale, 1080 * scale, PixelFormat.Format32bppArgb);
             try
             {
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.ScaleTransform(scale, scale);
                     Bitmap custom = LoadResourceBitmap("share_poster.png");
                     if (custom != null)
                     {
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.DrawImage(custom, new Rectangle(0, 0, 720, 1080));
-                        custom.Dispose();
+                        using (custom) g.DrawImage(custom, new Rectangle(0, 0, 720, 1080));
                     }
                     else DrawPosterBase(g);
                     DrawPosterQr(g);
@@ -16838,7 +16841,7 @@ static class DesktopGuard
                 using (SolidBrush white = new SolidBrush(Color.White)) g.FillPath(white, gp);
                 using (Pen pen = new Pen(Color.FromArgb(201, 134, 43), 2f)) g.DrawPath(pen, gp);
             }
-            Bitmap qr = QrCode.Render(SettingsForm.AboutShareArticleUrl, 4, 2);
+            Bitmap qr = QrCode.Render(SettingsForm.AboutShareArticleUrl, 8, 2);
             if (qr != null)
             {
                 int maxSide = tile.Width - 8;

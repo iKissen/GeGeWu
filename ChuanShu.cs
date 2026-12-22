@@ -3411,12 +3411,12 @@ namespace DesktopGrids
         }
 
         // ---------------- 顶部标题条：渐变 + 细饰线 + 印章 ----------------
-        public static void PaintHeader(Graphics g, Rectangle r, ChatSkin s)
+        public static void PaintHeader(Graphics g, Rectangle r, ChatSkin s, int rightReserve)
         {
             if (!Is(s.Key) || r.Width < 16 || r.Height < 8) return;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (SolidBrush baseB = new SolidBrush(s.Card)) g.FillRectangle(baseB, r);
-            int end = Math.Max(Dpi.S(150), r.Width - Dpi.S(150));
+            int end = Math.Max(Dpi.S(150), r.Width - Dpi.S(rightReserve));
             Rectangle band = new Rectangle(0, 0, end, r.Height - 1);
             using (LinearGradientBrush lb = new LinearGradientBrush(band, Mix(s.Accent, Color.White, 0.80f), s.Card, 0f))
                 g.FillRectangle(lb, band);
@@ -3626,6 +3626,7 @@ namespace DesktopGrids
 
     class SkinHeaderPanel : Panel
     {
+        public int RightReserve = 150;   // 右侧工具栏预留宽度（逻辑像素），避免标题条印章与群工具按钮重叠
         public SkinHeaderPanel()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
@@ -3637,7 +3638,7 @@ namespace DesktopGrids
             Graphics g = e.Graphics;
             ChatSkin s = ChatSkin.Current;
             if (ElementArt.Is(s.Key))
-                ElementArt.PaintHeader(g, ClientRectangle, s);
+                ElementArt.PaintHeader(g, ClientRectangle, s, RightReserve);
             else
             {
                 using (SolidBrush b = new SolidBrush(s.Card)) g.FillRectangle(b, ClientRectangle);
@@ -10112,17 +10113,115 @@ pullMsgs();setInterval(pullMsgs,2500);
             weatherBtn.Invalidate();
         }
 
-        Button RailButton(string sym)
+        Button RailButton(string key)
         {
             Button b = new Button();
-            b.Text = sym; b.FlatStyle = FlatStyle.Flat; b.Cursor = Cursors.Hand;
+            b.Text = key == "+" ? "+" : ""; b.FlatStyle = FlatStyle.Flat; b.Cursor = Cursors.Hand;
             b.Font = new Font("Microsoft YaHei", 14f);
             b.ForeColor = FQ.Hint; b.BackColor = FQ.Panel;
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = FQ.Highlight;
             b.Size = new Size(Dpi.S(40), Dpi.S(40));
             b.TextAlign = ContentAlignment.MiddleCenter;
+            if (key != "+" && key != "")
+            {
+                b.Paint += delegate(object s, PaintEventArgs pe)
+                {
+                    PaintRailIcon(pe.Graphics, b.ClientRectangle, key, b.ForeColor);
+                };
+            }
             return b;
+        }
+
+        // 侧栏统一矢量图标：不依赖系统 Emoji 字体，Win7 也能清晰显示
+        static GraphicsPath RailRound(RectangleF r, float rad)
+        {
+            float d = rad * 2f;
+            GraphicsPath p = new GraphicsPath();
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        static void PaintRailIcon(Graphics g, Rectangle bounds, string kind, Color col)
+        {
+            if (kind == null || kind == "") return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            float k = Dpi.S(20) / 24f;
+            GraphicsState st = g.Save();
+            g.TranslateTransform(bounds.Width / 2f, bounds.Height / 2f);
+            g.ScaleTransform(k, k);
+            using (Pen pen = new Pen(col, 1.75f))
+            using (SolidBrush brush = new SolidBrush(col))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                switch (kind)
+                {
+                    case "chat":
+                        using (GraphicsPath p = RailRound(new RectangleF(-9f, -8.5f, 18f, 13.5f), 4f))
+                            g.DrawPath(pen, p);
+                        g.DrawLines(pen, new PointF[] { new PointF(-3.2f, 5f), new PointF(-5.2f, 9.2f), new PointF(1.6f, 5f) });
+                        g.FillEllipse(brush, -4.6f, -2.8f, 2.3f, 2.3f);
+                        g.FillEllipse(brush, -1.1f, -2.8f, 2.3f, 2.3f);
+                        g.FillEllipse(brush, 2.4f, -2.8f, 2.3f, 2.3f);
+                        break;
+                    case "person":
+                        g.DrawEllipse(pen, -3.9f, -8.2f, 7.8f, 7.8f);
+                        using (GraphicsPath p = new GraphicsPath())
+                        {
+                            p.AddBezier(-7.6f, 8.8f, -7.6f, 3.2f, -4.2f, 1.2f, 0f, 1.2f);
+                            p.AddBezier(0f, 1.2f, 4.2f, 1.2f, 7.6f, 3.2f, 7.6f, 8.8f);
+                            p.CloseFigure();
+                            g.DrawPath(pen, p);
+                        }
+                        break;
+                    case "calendar":
+                        using (GraphicsPath p = RailRound(new RectangleF(-8.4f, -7.2f, 16.8f, 15.2f), 2.6f))
+                            g.DrawPath(pen, p);
+                        g.DrawLine(pen, -4.6f, -9.4f, -4.6f, -5.4f);
+                        g.DrawLine(pen, 4.6f, -9.4f, 4.6f, -5.4f);
+                        g.DrawLine(pen, -8.4f, -1.9f, 8.4f, -1.9f);
+                        g.FillEllipse(brush, -5.1f, 1.4f, 2.2f, 2.2f);
+                        g.FillEllipse(brush, -1.1f, 1.4f, 2.2f, 2.2f);
+                        g.FillEllipse(brush, 2.9f, 1.4f, 2.2f, 2.2f);
+                        g.FillEllipse(brush, -5.1f, 5.1f, 2.2f, 2.2f);
+                        g.FillEllipse(brush, -1.1f, 5.1f, 2.2f, 2.2f);
+                        break;
+                    case "music":
+                        g.DrawLine(pen, -2.6f, 5.6f, -2.6f, -7.4f);
+                        g.DrawLine(pen, 5.8f, 3.6f, 5.8f, -5.8f);
+                        g.DrawLine(pen, -2.6f, -7.4f, 5.8f, -5.8f);
+                        g.FillEllipse(brush, -6.4f, 4.4f, 5.0f, 3.6f);
+                        g.FillEllipse(brush, 2.0f, 2.4f, 5.0f, 3.6f);
+                        break;
+                    case "notes":
+                        using (GraphicsPath p = RailRound(new RectangleF(-7.2f, -8.6f, 14.4f, 17.2f), 2.4f))
+                            g.DrawPath(pen, p);
+                        g.DrawLine(pen, -3.6f, -3.6f, 3.6f, -3.6f);
+                        g.DrawLine(pen, -3.6f, 0.2f, 3.6f, 0.2f);
+                        g.DrawLine(pen, -3.6f, 4.0f, 1.6f, 4.0f);
+                        break;
+                    case "search":
+                        g.DrawEllipse(pen, -8.2f, -8.2f, 12.2f, 12.2f);
+                        using (Pen hp = new Pen(col, 2.3f))
+                        {
+                            hp.StartCap = LineCap.Round; hp.EndCap = LineCap.Round;
+                            g.DrawLine(hp, 2.8f, 2.8f, 8.2f, 8.2f);
+                        }
+                        break;
+                    case "box":
+                        using (GraphicsPath p = RailRound(new RectangleF(-8.2f, -4.8f, 16.4f, 12.4f), 2.4f))
+                            g.DrawPath(pen, p);
+                        g.DrawLines(pen, new PointF[] { new PointF(-3.8f, -4.8f), new PointF(-3.8f, -8.2f), new PointF(3.8f, -8.2f), new PointF(3.8f, -4.8f) });
+                        g.DrawLine(pen, -2.4f, 0.4f, 2.4f, 0.4f);
+                        break;
+                }
+            }
+            g.Restore(st);
         }
 
         void PaintRail()
@@ -10133,6 +10232,7 @@ pullMsgs();setInterval(pullMsgs,2500);
                 bool on = i == mode;
                 railBtns[i].ForeColor = on ? FQ.Accent : FQ.Hint;
                 railBtns[i].BackColor = on ? FQ.Highlight : FQ.Panel;
+                railBtns[i].Invalidate();
             }
         }
 
@@ -10357,7 +10457,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             rail.Dock = DockStyle.Left; rail.Width = Dpi.S(46); rail.BackColor = FQ.Panel;
             Controls.Add(rail);
 
-            string[] sym = { "💬", "👤" };
+            string[] sym = { "chat", "person" };
             railBtns = new Button[2];
             for (int i = 0; i < 2; i++)
             {
@@ -10369,7 +10469,7 @@ pullMsgs();setInterval(pullMsgs,2500);
                 railBtns[i] = rb;
             }
             // 组件抽屉：待办 / 音乐 / 更多（常驻最左侧竖排，点击打开组件；显隐与偏好设置同步）
-            railTodo = RailButton("📅");
+            railTodo = RailButton("calendar");
             railTodo.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenCalendar(); if (railTodo != null) railTodo.Invalidate(); };
             railTodo.Paint += delegate(object s, PaintEventArgs pe)
             {
@@ -10388,19 +10488,19 @@ pullMsgs();setInterval(pullMsgs,2500);
             };
             rail.Controls.Add(railTodo);
 
-            railMusic = RailButton("🎵");
+            railMusic = RailButton("music");
             railMusic.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenMusic(); };
             rail.Controls.Add(railMusic);
 
-            railNotes = RailButton("📝");
+            railNotes = RailButton("notes");
             railNotes.Click += delegate { try { Notes.ShowHub(); } catch { } };
             rail.Controls.Add(railNotes);
 
-            railSearch = RailButton("🔍");
+            railSearch = RailButton("search");
             railSearch.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.Search(); };
             rail.Controls.Add(railSearch);
 
-            railBox = RailButton("🧰");
+            railBox = RailButton("box");
             railBox.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenBox(); };
             rail.Controls.Add(railBox);
 
@@ -12565,6 +12665,7 @@ class CsGroupFilesForm : Form
         {
             // 顶部标题条（QQ 风格：标题 + 灰色副标题；五行皮肤由 SkinHeaderPanel 画渐变与饰线）
             SkinHeaderPanel top = new SkinHeaderPanel();
+            top.RightReserve = isGroup ? 226 : 150;
             topPanel = top;
             top.Dock = DockStyle.None; top.BackColor = CardBg();   // 位置由 LayoutFrames 统一分配
             topTitle = new Label();
