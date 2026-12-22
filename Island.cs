@@ -4779,12 +4779,12 @@ void ShowItemMenu(HitItem h)
                 if (kind == "prev")
                 {
                     g.FillRectangle(b, r.X + r.Width * 0.22f, r.Y + r.Height * 0.24f, r.Width * 0.10f, r.Height * 0.52f);
-                    g.FillPolygon(b, new PointF[] { new PointF(r.X + r.Width * 0.80f, cy), new PointF(r.X + r.Width * 0.34f, r.Y + r.Height * 0.24f), new PointF(r.X + r.Width * 0.34f, r.Y + r.Height * 0.76f) });
+                    g.FillPolygon(b, new PointF[] { new PointF(r.X + r.Width * 0.32f, cy), new PointF(r.X + r.Width * 0.78f, r.Y + r.Height * 0.24f), new PointF(r.X + r.Width * 0.78f, r.Y + r.Height * 0.76f) });
                 }
                 else if (kind == "next")
                 {
                     g.FillRectangle(b, r.X + r.Width * 0.68f, r.Y + r.Height * 0.24f, r.Width * 0.10f, r.Height * 0.52f);
-                    g.FillPolygon(b, new PointF[] { new PointF(r.X + r.Width * 0.20f, cy), new PointF(r.X + r.Width * 0.66f, r.Y + r.Height * 0.24f), new PointF(r.X + r.Width * 0.66f, r.Y + r.Height * 0.76f) });
+                    g.FillPolygon(b, new PointF[] { new PointF(r.X + r.Width * 0.68f, cy), new PointF(r.X + r.Width * 0.22f, r.Y + r.Height * 0.24f), new PointF(r.X + r.Width * 0.22f, r.Y + r.Height * 0.76f) });
                 }
                 else if (kind == "pause")
                 {
