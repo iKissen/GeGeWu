@@ -1,21 +1,32 @@
-MIT License
+格格坞个人版许可协议（GeGeWu Personal Edition License）
+版本 1.0 ｜ 日期：2026-12-22
 
 Copyright (c) 2026 张庆彬 (Zhang Qingbin)
+项目：格格坞（GeGeWu）
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+本协议适用于格格坞个人版及其源码、文档与随附资源（以下简称“本软件”）。格格坞个人版与企业版分两个仓库管理，原作者保留对格格坞个人版及企业版的所有知识产权；本许可不构成任何知识产权转让。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+一、授权
+在你遵守本协议全部条件的前提下，作者免费授予你非排他、全球范围的权利，无需事先向作者申请授权，即可：
+1. 使用、复制、安装本软件；
+2. 修改本软件源码并进行二次开发；
+3. 分发本软件及其修改版本。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+二、条件与限制
+1. 署名要求：你分发本软件或其任何修改版本时，必须在「偏好设置 → 关于」面板中保留并显示原作者信息（原作者：张庆彬；项目：GeGeWu 格格坞；版权声明），不得移除、隐藏、篡改或误导性替换；同时须随附本协议与版权声明。
+2. 非商业限制：不得对本软件或其修改版本进行收费分发、付费推广、捆绑销售或任何形式的商业使用；不得以收费、会员、付费授权等方式向他人提供本软件或其修改版本。
+3. 企业化限制：不得将本软件或其修改版本定制为企业版或相似用途。如需用于企业版或相似用途，必须事先取得作者书面授权，并按实际收益向作者分成。
+4. 不得利用本软件从事违反中华人民共和国法律法规的活动，或用于任何需要对人身或财产施加伤害的场景。
+
+三、企业版说明
+1. 企业版由独立仓库管理，包含个人版完整功能，并增加内网邮箱、内网OA、娱乐限制、企业铭牌、内网会议（广播）、皮肤、等级、徽章等自由定制能力。
+2. 企业版及其定制须事先取得作者授权；企业版定制同样按实际收益分成，且相关知识产权不转让。
+
+四、免责声明
+本软件按“现状”提供，不附带任何明示或默示的担保，包括但不限于适销性、特定用途适用性与不侵权的担保。因使用或无法使用本软件产生的任何直接或间接损失，作者不承担责任。
+
+五、终止与其他
+1. 若你违反本协议任何条款，本协议项下的授权自动终止。
+2. 本协议适用中华人民共和国法律。本协议部分条款被认定无效的，不影响其余条款的效力。
+
+如需企业版授权或企业化定制授权，请联系原作者：张庆彬（zhangqb6326@sina.cn）。
