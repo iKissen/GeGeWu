@@ -1968,7 +1968,15 @@ namespace DesktopGrids
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             int W = Width, rh = Dpi.S(RowH);
-            int[] cx = { Dpi.S(14), (int)(W * 0.31), (int)(W * 0.41), (int)(W * 0.665), (int)(W * 0.765), (int)(W * 0.86) };
+            // 右侧四列按内容宽度从右向左排：状态/速度、均速/用时、剩余、添加时间（最后一列补上标题并与值右对齐）
+            int dateW = Dpi.S(74), etaW = Dpi.S(52), avgW = Dpi.S(66), statusW = Dpi.S(66);
+            int dateX = W - Dpi.S(8) - dateW;
+            int etaX = dateX - Dpi.S(4) - etaW;
+            int avgX = etaX - Dpi.S(2) - avgW;
+            int statusX = avgX - Dpi.S(2) - statusW;
+            int sizeX = (int)(W * 0.30);
+            int progX = sizeX + Dpi.S(58);
+            int[] cx = { Dpi.S(14), sizeX, progX, statusX, avgX, etaX };
 
             using (Font hf = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
             using (SolidBrush hb = new SolidBrush(Theme.Hint))
@@ -1977,6 +1985,13 @@ namespace DesktopGrids
                 string[] heads = { I18n.T("dmHeadName"), I18n.T("dmHeadSize"), I18n.T("dmHeadProgress"), I18n.T("dmHeadStatus"), I18n.T("dmHeadAvgTime"), I18n.T("dmHeadEta") };
                 for (int hi = 0; hi < heads.Length; hi++)
                     g.DrawString(heads[hi], hf, hb, cx[hi] + (hi >= 4 ? Dpi.S(2) : 0), Dpi.S(8));
+                using (StringFormat ra = new StringFormat())
+                {
+                    ra.Alignment = StringAlignment.Far;
+                    ra.Trimming = StringTrimming.EllipsisCharacter;
+                    ra.FormatFlags = StringFormatFlags.NoWrap;
+                    g.DrawString(I18n.T("dmHeadAdded"), hf, hb, new RectangleF(dateX, Dpi.S(8), dateW, Dpi.S(20)), ra);
+                }
                 g.DrawLine(line, 0, Dpi.S(28), W, Dpi.S(28));
             }
 
@@ -2067,9 +2082,9 @@ namespace DesktopGrids
                         ra.Trimming = StringTrimming.EllipsisCharacter;
                         ra.FormatFlags = StringFormatFlags.NoWrap;
                         string dt = t.Added.Length > 10 ? t.Added.Substring(5) : t.Added;
-                        if (W < Dpi.S(860) && dt.Length > 5) dt = dt.Substring(0, 5);
-                        float dx = (float)(W * 0.89);
-                        g.DrawString(dt, af, b, new RectangleF(dx, y + Dpi.S(16), Math.Max(Dpi.S(30), W - dx - Dpi.S(6)), Dpi.S(18)), ra);
+                        // 按最后一列实际宽度决定是否省略时间部分（宽窗口/高 DPI 下显示完整的 MM-dd HH:mm）
+                        if (dt.Length > 5 && g.MeasureString(dt, af).Width > dateW - Dpi.S(4)) dt = dt.Substring(0, 5);
+                        g.DrawString(dt, af, b, new RectangleF(dateX, y + Dpi.S(16), dateW, Dpi.S(18)), ra);
                     }
                 }
             }
@@ -2174,8 +2189,8 @@ namespace DesktopGrids
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.Sizable;
             MinimizeBox = true; MaximizeBox = true;
-            ClientSize = new Size(Dpi.S(940), Dpi.S(560));
-            MinimumSize = new Size(Dpi.S(880), Dpi.S(440));
+            ClientSize = new Size(Dpi.S(860), Dpi.S(500));
+            MinimumSize = new Size(Dpi.S(860), Dpi.S(430));
 
             // 支持把链接文本、.torrent 文件直接拖进面板添加任务
             AllowDrop = true;
