@@ -890,90 +890,41 @@ namespace DesktopGrids
             }
         }
 
-        public static void EnsureDefaults()
+        // 旧版本会自动创建「文件夹」「桌面文件」常驻方格；现规则下安装后只有固定的「文档」标签，
+        // 其他标签全部由用户自己新建。升级时清掉旧配置里内容为空的常驻方格；仍有用户文件时保留，
+        // 退出时照常释放回桌面，避免误删数据。
+        public static void PruneEmptyLegacyResidentGrids()
         {
-            if (Grids.Count > 0) return;
-            // 格子统一贴桌面右侧：文件夹格在上，文件搜索格在下，文件格占满右侧剩余高度
-            int scW = (int)(Screen.PrimaryScreen.Bounds.Width / Dpi.F);
-            int workBottom = (int)(Screen.PrimaryScreen.WorkingArea.Bottom / Dpi.F);
-            const int margin = 16;
-            const int panelW = 300;
-            int rightX = scW - panelW - margin;
-
-            GridCfg folder = new GridCfg();
-            folder.Name = "文件夹";
-            folder.Id = folder.Name;
-            folder.Kind = "folder";
-            folder.X = rightX;
-            folder.Y = 24;
-            folder.W = panelW;
-            folder.H = 300;
-            Grids.Add(folder);
-
-            GridCfg file = new GridCfg();
-            file.Name = "桌面文件";
-            file.Id = "文件";
-            file.Kind = "file";
-            file.X = rightX;
-            file.Y = 24 + 300 + 12;
-            file.W = panelW;
-            file.H = Math.Max(360, workBottom - 10 - file.Y);
-            Grids.Add(file);
-
-            Save();
-        }
-
-        // 老配置里若缺文件夹格，补一个贴桌面右上角的（收纳桌面顶层目录）
-        public static void EnsureFolderGrid()
-        {
-            int scW = (int)(Screen.PrimaryScreen.Bounds.Width / Dpi.F);
-            const int margin = 16, panelW = 300;
-            int rightX = scW - panelW - margin;
-            GridCfg folder = null;
-            foreach (GridCfg g in Grids) if (g.Kind == "folder") { folder = g; break; }
-            if (folder == null)
+            bool changed = false;
+            for (int i = Grids.Count - 1; i >= 0; i--)
             {
-                folder = new GridCfg();
-                folder.Name = "文件夹";
-                folder.Id = folder.Name;
-                folder.Kind = "folder";
-                Grids.Add(folder);
+                GridCfg g = Grids[i];
+                if (g == null || (g.Kind != "folder" && g.Kind != "file")) continue;
+                string dir = Path.Combine(DataRoot, FolderName(g.Name));
+                bool empty = true;
+                try
+                {
+                    if (Directory.Exists(dir))
+                    {
+                        foreach (string f in Directory.GetFiles(dir))
+                        {
+                            string nm = Path.GetFileName(f);
+                            if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (nm.Equals("order.txt", StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!string.IsNullOrEmpty(g.BgImage) && nm.Equals(g.BgImage, StringComparison.OrdinalIgnoreCase)) continue;
+                            empty = false;
+                            break;
+                        }
+                        if (empty && Directory.GetDirectories(dir).Length > 0) empty = false;
+                    }
+                }
+                catch { empty = false; }
+                if (!empty) continue;
+                try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+                Grids.RemoveAt(i);
+                changed = true;
             }
-            folder.X = rightX;
-            folder.Y = 24;
-            folder.W = panelW;
-            folder.H = 300;
-            Save();
-        }
-
-        // 老配置里若缺文件搜索格，补一个贴桌面右侧的（保证任何安装都有一个文件搜索入口）
-        public static void EnsureFileGrid()
-        {
-            int scW = (int)(Screen.PrimaryScreen.Bounds.Width / Dpi.F);
-            int workBottom = (int)(Screen.PrimaryScreen.WorkingArea.Bottom / Dpi.F);
-            const int margin = 16, panelW = 300;
-            int rightX = scW - panelW - margin;
-            int fileY = 24 + 300 + 12;
-            GridCfg file = null;
-            foreach (GridCfg g in Grids) if (g.Kind == "file") { file = g; break; }
-            if (file == null)
-            {
-                file = new GridCfg();
-                file.Name = "桌面文件";
-                file.Id = "文件";
-                file.Kind = "file";
-                Grids.Add(file);
-            }
-            else
-            {
-                file.Name = "桌面文件";   // 常驻文件搜索格标题统一为「桌面文件」
-            }
-            // 文件格目录（data\桌面文件）现在用于存放拖入的文件，不再启动时释放回桌面
-            file.X = rightX;
-            file.Y = fileY;
-            file.W = panelW;
-            file.H = Math.Max(360, workBottom - 10 - fileY);
-            Save();
+            if (changed) Save();
         }
 
         // 方格瘦身一次性迁移：清除每格背景图引用与边框/标题色旧配置，只执行一次
@@ -5491,11 +5442,12 @@ namespace DesktopGrids
             { "guide",          "使用指引", "Usage Guide" },
             { "hideAll",        "隐藏所有方格", "Hide all grids" },
             { "showAll",        "显示所有方格", "Show all grids" },
-            { "tidyConfirm",    "把桌面上的散落文件按类型放进对应方格？\n（文件夹和快捷方式也会被归类；方格不存在会自动新建）", "Sort loose desktop files into grids by type?\n(Folders and shortcuts are grouped too; grids are created automatically.)" },
+            { "tidyConfirm",    "把桌面上的文件和文件夹整理进「文档」标签？\n（原文件保留在原处，不会移动或删除；退出后自动恢复桌面显示）", "Collect desktop files and folders into Documents?\n(Files stay where they are; nothing is moved or deleted, and icons return on exit.)" },
             { "tidyDone",       "已归位 {0} 个文件", "Placed {0} files" },
+            { "tidyDoneDesk",   "桌面文件和文件夹已整理到「文档」标签", "Desktop files and folders collected into Documents" },
             { "eulaMissing",    "找不到使用协议文件。", "License agreement file not found." },
             { "uninstallMissing", "找不到卸载程序，可手动删除：{0}", "Uninstaller not found; delete manually: {0}" },
-            { "tidyDesktop",    "整理桌面文件到方格…", "Arrange desktop files into grids…" },
+            { "tidyDesktop",    "整理桌面到文档标签…", "Collect desktop into Documents…" },
             { "transparency",   "透明度…", "Transparency…" },
             { "autoStart",      "开机自启", "Start with Windows" },
             { "desktopShortcut", "创建桌面快捷方式", "Create desktop shortcut" },
@@ -10523,9 +10475,9 @@ namespace DesktopGrids
             AppData.SaveSettings();   // 首次生成 settings.ini，顺便把 theme=auto 写进去，方便用户自己改
             Theme.Apply();
             FQ.ApplySkin();
-            AppData.EnsureDefaults();
-            AppData.EnsureFolderGrid();
-            AppData.EnsureFileGrid();
+            // 安装后只保留固定的「文档」标签（虚拟标签，不写入 grids.ini）；不再自动创建文件夹/桌面文件等常驻方格，
+            // 其他标签一律由用户自己新建。
+            AppData.PruneEmptyLegacyResidentGrids();
             AppData.MigrateGridSlim();   // 去背景图/边框/标题色：一次性迁移旧配置
             SetDesktopShortcut(AppData.DesktopShortcut);   // 按设置对齐桌面快捷方式
             AppData.CollectDesktopItems();                 // 启动/重启时把桌面文件和文件夹全部收进灵动岛文档，保持桌面整洁
@@ -11565,80 +11517,9 @@ namespace DesktopGrids
         {
             if (MsgBox.Show(I18n.T("tidyConfirm"),
                 I18n.T("appName"), MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-
-            string[] items = Directory.GetFiles(AppData.Desktop);
-
-            // 先扫描一遍，按固定顺序（程序/文档/图片/其他）只建立会出现的类别标签，保证收纳后顺序稳定
-            bool hasProg = false, hasDoc = false, hasImg = false, hasOther = false;
-            foreach (string path in items)
-            {
-                string c = GuessCategory(path);
-                if (c == "程序") hasProg = true;
-                else if (c == "文档") hasDoc = true;
-                else if (c == "图片") hasImg = true;
-                else hasOther = true;
-            }
-            if (hasProg) FindOrCreate("程序");
-            if (hasDoc) FindOrCreate("文档");
-            if (hasImg) FindOrCreate("图片");
-            if (hasOther) FindOrCreate("其他");
-
-            int moved = 0;
-            foreach (string path in items)
-            {
-                string cat = GuessCategory(path);
-                GridCfg g = FindOrCreate(cat);
-                try
-                {
-                    string dstPath = Path.Combine(Path.Combine(AppData.DataRoot, AppData.FolderName(g.Name)), Uniq(Path.Combine(Path.Combine(AppData.DataRoot, AppData.FolderName(g.Name)), Path.GetFileName(path))));
-                    File.Move(path, dstPath);
-                    FileUndo.RecordMove(path, dstPath, false);
-                    moved++;
-                }
-                catch (Exception ex) { AppData.Log("整理失败：" + path + " " + ex.Message); }
-            }
+            try { AppData.CollectDesktopItems(); } catch (Exception ex) { AppData.Log("整理桌面失败：" + ex.Message); }
             try { if (Island.Form != null) Island.Form.RefreshAll(true); } catch { }
-
-            if (moved > 0 && tray != null) tray.ShowBalloonTip(1600, I18n.T("appName"), I18n.F("tidyDone", moved), ToolTipIcon.Info);
-        }
-
-        static string Uniq(string p)
-        {
-            if (!File.Exists(p)) return p;
-            string d = Path.GetDirectoryName(p), n = Path.GetFileNameWithoutExtension(p), e = Path.GetExtension(p);
-            for (int i = 2; i < 999; i++)
-            {
-                string c = Path.Combine(d, n + " (" + i + ")" + e);
-                if (!File.Exists(c)) return c;
-            }
-            return p;
-        }
-
-        static string GuessCategory(string path)
-        {
-            // 收纳方案 A：收敛为 程序 / 文档 / 图片 / 其他 四大类（.lnk/.url 归程序）
-            string ext = Path.GetExtension(path).ToLower();
-            switch (ext)
-            {
-                case ".lnk": case ".url": case ".exe": case ".msi": case ".msu": return "程序";
-                case ".png": case ".jpg": case ".jpeg": case ".gif": case ".bmp":
-                case ".webp": case ".ico": case ".svg": case ".tif": case ".tiff": return "图片";
-                case ".pdf": case ".doc": case ".docx": case ".xls": case ".xlsx":
-                case ".ppt": case ".pptx": case ".txt": case ".md": case ".csv": case ".rtf": return "文档";
-                default: return "其他";
-            }
-        }
-
-        GridCfg FindOrCreate(string name)
-        {
-            foreach (GridCfg g in AppData.Grids) if (g.Name == name) return g;
-            GridCfg ng = new GridCfg();
-            ng.Name = name;
-            ng.Order = AppData.Grids.Count > 0 ? AppData.Grids[AppData.Grids.Count - 1].Order + 1 : 1;
-            AppData.Grids.Add(ng);
-            AppData.Save();
-            Island.RefreshTags();
-            return ng;
+            if (tray != null) tray.ShowBalloonTip(1600, I18n.T("appName"), I18n.T("tidyDoneDesk"), ToolTipIcon.Info);
         }
 
         void ShowEula()

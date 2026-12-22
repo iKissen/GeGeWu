@@ -867,10 +867,35 @@ static class IslandGrids
         return false;
     }
 
+    static bool IsDeskTitle(string s)
+    {
+        s = (s ?? "").Trim();
+        return s.Length > 0 && string.Equals(s, I18n.T("islandTagDesk"), StringComparison.OrdinalIgnoreCase);
+    }
+
+    // 自定义标签不能与固定「文档」同名：重名时自动顺延编号（文档2、文档3…）
+    static string FreeTagLabel(string label)
+    {
+        if (!IsDeskTitle(label)) return label;
+        for (int n = 2; n < 1000; n++)
+        {
+            string s = label + n;
+            bool taken = false;
+            foreach (GridCfg g in AppData.Grids)
+            {
+                if (!g.Enabled || IsResident(g)) continue;
+                if (string.Equals(TagTitle(g), s, StringComparison.OrdinalIgnoreCase)) { taken = true; break; }
+            }
+            if (!taken) return s;
+        }
+        return label;
+    }
+
     public static GridCfg NewTag(string label)
     {
         label = SafeLabel(label);
         if (label.Length == 0) label = I18n.T("islandTagNew");
+        label = FreeTagLabel(label);
         string name = label;
         int n = 2;
         while (NameTaken(name)) { name = label + n; n++; }
@@ -888,9 +913,10 @@ static class IslandGrids
 
     public static void RenameTag(GridCfg g, string label)
     {
-        if (g == null) return;
+        if (g == null || IsResident(g)) return;
         string s = SafeLabel(label);
         if (s.Length == 0 || s == (g.Label ?? "")) return;
+        if (IsDeskTitle(s)) return;   // 「文档」是固定标签，自定义标签不可占用同名
         g.Label = s;
         AppData.Save();
     }
@@ -955,9 +981,10 @@ static class IslandGrids
     }
 
     // 删除标签：把里面文件/文件夹移回桌面，再移除配置
+    // 固定「文档」标签是虚拟 desk 标签，不在此集合中；旧版常驻方格（文件夹/桌面文件）也不允许删除
     public static bool DeleteTag(GridCfg g)
     {
-        if (g == null) return false;
+        if (g == null || IsResident(g)) return false;
         try
         {
             string dir = AppData.GridDir(g);
@@ -1203,7 +1230,7 @@ static class IslandGrids
     }
 
     // 退出时把方格成员释放回桌面（原 LayeredGrid.ReleaseToDesktop 的无窗口版）
-    // 覆盖所有已配置标签（包括常驻的「文件夹」「桌面文件」），退出后桌面程序/文件夹/文档都恢复显示
+    // 覆盖所有已配置标签（包括旧配置遗留的常驻「文件夹」「桌面文件」），退出后桌面程序/文件夹/文档都恢复显示
     public static void ReleaseOnExit()
     {
         HashSet<string> done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
