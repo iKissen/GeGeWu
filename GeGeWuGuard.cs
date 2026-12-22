@@ -7,7 +7,7 @@ using System.Text;
 using System.Threading;
 
 // 格格坞桌面守护：随主进程启动，隐藏运行；主进程正常退出、崩溃或被强杀后，
-// 静默把方格里的程序/文件夹/文档移回桌面，并取消桌面文件夹的隐藏属性。不弹任何提示。
+// 静默把方格里的程序/文件夹/文档移回桌面，并取消桌面文件夹和文件的隐藏属性。不弹任何提示。
 static class GeGeWuGuard
 {
     const string GuardMutexName = "GeGeWu_DesktopGuard";
@@ -66,14 +66,14 @@ static class GeGeWuGuard
             string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             if (!Directory.Exists(desktop)) return;
 
-            RestoreHiddenFolders(data);
+            RestoreHiddenItems(data);
             ReleaseGridDirs(data, desktop);
             try { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); } catch { }
         }
         catch { }
     }
 
-    static void RestoreHiddenFolders(string data)
+    static void RestoreHiddenItems(string data)
     {
         try
         {
@@ -81,12 +81,13 @@ static class GeGeWuGuard
             if (!File.Exists(hf)) return;
             foreach (string raw in File.ReadAllLines(hf, Encoding.UTF8))
             {
-                string d = (raw ?? "").Trim();
-                if (d.Length == 0 || !Directory.Exists(d)) continue;
+                string p = (raw ?? "").Trim();
+                if (p.Length == 0) continue;
                 try
                 {
-                    FileAttributes a = File.GetAttributes(d);
-                    if ((a & FileAttributes.Hidden) != 0) File.SetAttributes(d, a & ~FileAttributes.Hidden);
+                    if (!Directory.Exists(p) && !File.Exists(p)) continue;
+                    FileAttributes a = File.GetAttributes(p);
+                    if ((a & FileAttributes.Hidden) != 0) File.SetAttributes(p, a & ~FileAttributes.Hidden);
                 }
                 catch { }
             }

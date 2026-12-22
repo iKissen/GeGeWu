@@ -734,6 +734,7 @@ static class IslandGrids
                     if (Path.GetFileName(d).Length == 0) continue;
                     l.Add(MakeItem(d, true));
                 }
+                HashSet<string> managed = AppData.LoadHiddenPaths();
                 List<string> files = new List<string>(Directory.GetFiles(AppData.Desktop));
                 files.Sort(delegate(string a, string b)
                 {
@@ -744,10 +745,12 @@ static class IslandGrids
                 {
                     string nm = Path.GetFileName(f);
                     if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (HiddenPath(f)) continue;
+                    if (nm.StartsWith("~$")) continue;
                     // 文档标签只收文件和文件夹，快捷方式（程序入口）不显示
                     string ext = Path.GetExtension(f).ToLowerInvariant();
                     if (ext == ".lnk" || ext == ".url" || ext == ".appref-ms") continue;
+                    // 启动/刷新收纳时被我们隐藏的文件仍要在文档标签显示；用户自己的隐藏/系统文件不混入
+                    if (HiddenPath(f) && !managed.Contains(f.TrimEnd('\\', '/'))) continue;
                     l.Add(MakeItem(f, false));
                 }
             }
@@ -2334,10 +2337,10 @@ class IslandForm : HubForm
         cm.Show(this, PointToClient(Cursor.Position));
     }
 
-    // 文档标签一键刷新：重新扫描桌面新增的文件/文件夹；新文件夹一并纳入隐藏与退出恢复管理
+    // 文档标签一键刷新：重新扫描桌面全部文件/文件夹并收进灵动岛文档；新增项一并纳入隐藏与退出恢复管理
     void RefreshDeskTag()
     {
-        try { AppData.CollectDesktopFolders(); } catch { }
+        try { AppData.CollectDesktopItems(); } catch { }
         tagsAt = DateTime.MinValue;
         itemsAt = DateTime.MinValue;
         RefreshAll(true);
@@ -3269,7 +3272,7 @@ void ShowItemMenu(HitItem h)
             x += tagH + gap;
         }
 
-        // 文档标签：右侧固定刷新按钮，一键同步桌面新增文件/文件夹
+        // 文档标签：右侧固定刷新按钮，一键把桌面文件/文件夹收进灵动岛文档
         if (deskActive)
         {
             Rectangle rr = new Rectangle(availRight - tagH, tagY, tagH, tagH);

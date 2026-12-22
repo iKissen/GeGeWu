@@ -878,9 +878,16 @@ namespace DesktopGrids
             return d;
         }
 
+        public static string DesktopOverride = "";   // 仅自测：非空时把桌面重定向到临时目录，避免影响真实桌面
+
         public static string Desktop
         {
-            get { return Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory); }
+            get
+            {
+                return !string.IsNullOrEmpty(DesktopOverride)
+                    ? DesktopOverride
+                    : Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            }
         }
 
         public static void EnsureDefaults()
@@ -980,6 +987,7 @@ namespace DesktopGrids
             try { Save(); SaveSettings(); } catch { }
         }
 
+        // 被收纳进文档标签的桌面文件/文件夹路径清单（沿用旧文件名，兼容已有配置与守护进程）
         static string HiddenFile { get { return Path.Combine(DataRoot, "hidden_folders.txt"); } }
 
         [System.Runtime.InteropServices.DllImport("shell32.dll")]
@@ -991,34 +999,89 @@ namespace DesktopGrids
             try { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); } catch { }
         }
 
-        // 把桌面顶层目录收进文档标签：给它们加隐藏属性，桌面不再重复显示图标（标签仍按真实路径读取）；
-        // 所有纳入管理的目录都记入 hidden_folders.txt（包括之前已隐藏的），退出/异常恢复时才能全部取消隐藏。
-        public static void CollectDesktopFolders()
+        static bool HiddenListContains(List<string> hidden, string full)
+        {
+            for (int i = 0; i < hidden.Count; i++)
+                if (string.Equals((hidden[i] ?? "").Trim(), full, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        public static HashSet<string> LoadHiddenPaths()
+        {
+            HashSet<string> set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (!File.Exists(HiddenFile)) return set;
+                foreach (string raw in File.ReadAllLines(HiddenFile, Encoding.UTF8))
+                {
+                    string s = (raw ?? "").Trim().TrimEnd('\\', '/');
+                    if (s.Length > 0) set.Add(s);
+                }
+            }
+            catch { }
+            return set;
+        }
+
+        // 把桌面顶层文件夹和普通文件（不含快捷方式、临时文件）统一收进文档标签：
+        // 给它们加隐藏属性，桌面不再显示图标（标签仍按真实路径读取，文件位置不变）；
+        // 所有纳入管理的路径都记入 hidden_folders.txt（文件名沿用旧名），退出/异常恢复时全部取消隐藏。
+        public static void CollectDesktopItems()
         {
             List<string> hidden = new List<string>();
             try { if (File.Exists(HiddenFile)) hidden.AddRange(File.ReadAllLines(HiddenFile, Encoding.UTF8)); } catch { }
             try
             {
+                string desktop = Desktop;
+                if (!Directory.Exists(desktop)) return;
                 bool changed = false;
-                foreach (string d in Directory.GetDirectories(Desktop))
+                foreach (string d in Directory.GetDirectories(desktop))
                 {
                     string full = d.TrimEnd('\\', '/');
-                    FileAttributes attr = File.GetAttributes(full);
-                    if ((attr & FileAttributes.Hidden) == 0)
+                    try
                     {
-                        File.SetAttributes(full, attr | FileAttributes.Hidden);
-                        changed = true;
+                        bool listed = HiddenListContains(hidden, full);
+                        FileAttributes attr = File.GetAttributes(full);
+                        if ((attr & (FileAttributes.Hidden | FileAttributes.System)) != 0 && !listed) continue;
+                        if ((attr & FileAttributes.Hidden) == 0)
+                        {
+                            File.SetAttributes(full, attr | FileAttributes.Hidden);
+                            changed = true;
+                        }
+                        if (!listed) hidden.Add(full);
                     }
-                    bool exists = false;
-                    for (int i = 0; i < hidden.Count; i++)
-                        if (string.Equals((hidden[i] ?? "").Trim(), full, StringComparison.OrdinalIgnoreCase)) { exists = true; break; }
-                    if (!exists) hidden.Add(full);
+                    catch (Exception ex) { Log("收纳桌面文件夹失败：" + full + " " + ex.Message); }
                 }
-                File.WriteAllLines(HiddenFile, hidden.ToArray(), Encoding.UTF8);
+                foreach (string f in Directory.GetFiles(desktop))
+                {
+                    string nm = Path.GetFileName(f);
+                    if (nm.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (nm.Equals("Thumbs.db", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (nm.StartsWith("~$")) continue;
+                    string ext = Path.GetExtension(nm).ToLowerInvariant();
+                    if (ext == ".lnk" || ext == ".url" || ext == ".appref-ms") continue;
+                    string full = f.TrimEnd('\\', '/');
+                    try
+                    {
+                        bool listed = HiddenListContains(hidden, full);
+                        FileAttributes attr = File.GetAttributes(full);
+                        if ((attr & (FileAttributes.Hidden | FileAttributes.System)) != 0 && !listed) continue;
+                        if ((attr & FileAttributes.Hidden) == 0)
+                        {
+                            File.SetAttributes(full, attr | FileAttributes.Hidden);
+                            changed = true;
+                        }
+                        if (!listed) hidden.Add(full);
+                    }
+                    catch (Exception ex) { Log("收纳桌面文件失败：" + full + " " + ex.Message); }
+                }
+                try { File.WriteAllLines(HiddenFile, hidden.ToArray(), Encoding.UTF8); } catch { }
                 if (changed || hidden.Count > 0) RefreshDesktop();
             }
-            catch (Exception ex) { Log("收集文件夹失败：" + ex.Message); }
+            catch (Exception ex) { Log("收集桌面文件和文件夹失败：" + ex.Message); }
         }
+
+        // 兼容旧调用名：现已同时收纳桌面文件和文件夹
+        public static void CollectDesktopFolders() { CollectDesktopItems(); }
 
         public static void NotifyDesktopChanged() { RefreshDesktop(); }
 
@@ -1072,19 +1135,26 @@ namespace DesktopGrids
             catch (Exception ex) { Log("取消隐藏桌面文件夹失败：" + ex.Message); }
         }
 
-        // 卸载/还原时取消隐藏我们处理过的文件夹
+        // 卸载/还原时取消隐藏我们处理过的文件夹和文件
         public static void RestoreDesktopFolders()
         {
             try
             {
                 if (!File.Exists(HiddenFile)) return;
-                foreach (string d in File.ReadAllLines(HiddenFile, Encoding.UTF8))
+                foreach (string raw in File.ReadAllLines(HiddenFile, Encoding.UTF8))
                 {
-                    if (Directory.Exists(d))
+                    string p = (raw ?? "").Trim();
+                    if (p.Length == 0) continue;
+                    try
                     {
-                        FileAttributes attr = File.GetAttributes(d);
-                        File.SetAttributes(d, attr & ~FileAttributes.Hidden);
+                        if (Directory.Exists(p) || File.Exists(p))
+                        {
+                            FileAttributes attr = File.GetAttributes(p);
+                            if ((attr & FileAttributes.Hidden) != 0)
+                                File.SetAttributes(p, attr & ~FileAttributes.Hidden);
+                        }
                     }
+                    catch { }
                 }
                 File.Delete(HiddenFile);
                 RefreshDesktop();
@@ -5577,7 +5647,7 @@ namespace DesktopGrids
             { "islandTagDeleteConfirm", "删除标签「{0}」？\n其中的文件会移回桌面。", "Delete tag \"{0}\"?\nIts files will be moved back to the desktop." },
             { "islandTagShowInExplorer", "在资源管理器中显示", "Show in Explorer" },
             { "islandDeskRefresh", "刷新文档", "Refresh documents" },
-            { "islandDeskRefreshTip", "刷新文档 · 同步桌面新增文件和文件夹", "Refresh documents · sync new desktop files & folders" },
+            { "islandDeskRefreshTip", "刷新文档 · 收纳桌面全部文件和文件夹", "Refresh documents · collect desktop files & folders" },
             { "islandItemOpen", "打开", "Open" },
             { "islandItemLocate", "打开所在位置", "Open file location" },
             { "islandItemRemove", "从标签移除", "Remove from tag" },
@@ -10198,7 +10268,7 @@ namespace DesktopGrids
             AppData.EnsureFileGrid();
             AppData.MigrateGridSlim();   // 去背景图/边框/标题色：一次性迁移旧配置
             SetDesktopShortcut(AppData.DesktopShortcut);   // 按设置对齐桌面快捷方式
-            AppData.CollectDesktopFolders();
+            AppData.CollectDesktopItems();                 // 启动/重启时把桌面文件和文件夹全部收进灵动岛文档，保持桌面整洁
             RegisterShellMenu();
             CsShellMenu.Unregister();   // 清理上次异常退出残留的右键菜单；面板打开时再由 ChuanShu.Open() 注册
             newGridEvent = newEv;

@@ -124,7 +124,7 @@ namespace GeGeWuUninstall
             catch { }
         }
 
-        // 卸载前把被收进文件夹格的桌面目录取消隐藏，恢复到桌面
+        // 卸载前把被收进文档标签的桌面文件和文件夹取消隐藏，恢复到桌面
         public static void RestoreFolders()
         {
             try
@@ -133,13 +133,19 @@ namespace GeGeWuUninstall
                 string root = Path.Combine(Path.Combine(local, "GeGeWu"), "data");
                 string hf = Path.Combine(root, "hidden_folders.txt");
                 if (!File.Exists(hf)) return;
-                foreach (string line in File.ReadAllLines(hf, Encoding.UTF8))
+                foreach (string raw in File.ReadAllLines(hf, Encoding.UTF8))
                 {
-                    if (Directory.Exists(line))
+                    string p = (raw ?? "").Trim();
+                    if (p.Length == 0) continue;
+                    try
                     {
-                        FileAttributes a = File.GetAttributes(line);
-                        File.SetAttributes(line, a & ~FileAttributes.Hidden);
+                        if (Directory.Exists(p) || File.Exists(p))
+                        {
+                            FileAttributes a = File.GetAttributes(p);
+                            if ((a & FileAttributes.Hidden) != 0) File.SetAttributes(p, a & ~FileAttributes.Hidden);
+                        }
                     }
+                    catch { }
                 }
                 File.Delete(hf);
                 SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
