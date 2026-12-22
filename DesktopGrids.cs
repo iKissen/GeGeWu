@@ -1135,6 +1135,29 @@ namespace DesktopGrids
             catch (Exception ex) { Log("取消隐藏桌面文件夹失败：" + ex.Message); }
         }
 
+        // 从标签退回桌面的项目：清除隐藏属性并移出受管隐藏名单，确保桌面立即可见
+        public static void UnhideMovedToDesktop(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try
+            {
+                string full = Path.GetFullPath(path).TrimEnd('\\', '/');
+                if (File.Exists(full) || Directory.Exists(full))
+                {
+                    FileAttributes attr = File.GetAttributes(full);
+                    if ((attr & FileAttributes.Hidden) != 0)
+                        File.SetAttributes(full, attr & ~FileAttributes.Hidden);
+                }
+                if (File.Exists(HiddenFile))
+                {
+                    List<string> hidden = new List<string>(File.ReadAllLines(HiddenFile, Encoding.UTF8));
+                    int n = hidden.RemoveAll(delegate(string x) { return string.Equals((x ?? "").Trim().TrimEnd('\\', '/'), full, StringComparison.OrdinalIgnoreCase); });
+                    if (n > 0) File.WriteAllLines(HiddenFile, hidden.ToArray(), Encoding.UTF8);
+                }
+            }
+            catch { }
+        }
+
         // 卸载/还原时取消隐藏我们处理过的文件夹和文件
         public static void RestoreDesktopFolders()
         {
@@ -5560,20 +5583,20 @@ namespace DesktopGrids
             { "islandRailGridSub", "桌面文件与文件夹", "Desktop files & folders" },
             { "islandTagIconTitle", "更换图标…", "Change icon…" },
             { "islandTagAddProgram", "添加程序…", "Add programs…" },
-            { "islandTagRemoveProgram", "移除程序", "Remove program" },
-            { "islandTagRemoveProgramEmpty", "（本页暂无内容）", "(Empty)" },
+            { "islandTagRemoveProgram", "退回桌面", "Move to desktop" },
+            { "islandTagRemoveProgramEmpty", "（暂无可退回项目）", "(Nothing to move back)" },
             { "islandTagAddProgramTitle", "选择要添加到「{0}」的程序或快捷方式", "Choose programs or shortcuts for \"{0}\"" },
             { "islandTagAddProgramFilter", "程序与快捷方式 (*.exe;*.lnk;*.url;*.appref-ms)|*.exe;*.lnk;*.url;*.appref-ms|所有文件 (*.*)|*.*", "Programs & shortcuts (*.exe;*.lnk;*.url;*.appref-ms)|*.exe;*.lnk;*.url;*.appref-ms|All files (*.*)|*.*" },
             { "islandProgAddTip", "批量添加程序或快捷方式", "Add programs or shortcuts" },
-            { "islandProgDeleteTip", "批量移除图标", "Remove icons in bulk" },
-            { "islandProgDeleteEmptyTip", "暂无可移除的图标", "Nothing to remove" },
+            { "islandProgDeleteTip", "批量退回桌面", "Move back to desktop" },
+            { "islandProgDeleteEmptyTip", "暂无可退回的项目", "Nothing to move back" },
             { "islandProgDeleteHint", "点选图标", "Select icons" },
             { "islandProgDeleteSelFmt", "已选 {0} 项", "{0} selected" },
-            { "islandProgDeleteOkTipFmt", "确认移除已选 {0} 项", "Remove {0} selected" },
-            { "islandProgDeleteOkEmptyTip", "先点选要移除的图标", "Select icons first" },
-            { "islandProgDeleteCancelTip", "取消批量移除", "Cancel" },
-            { "islandProgDeleteTitle", "批量移除图标", "Remove icons" },
-            { "islandProgDeleteConfirmFmt", "从「{0}」移除选中的 {1} 个图标？\n文件将移回桌面。", "Remove {1} selected icons from \"{0}\"?\nFiles will be moved back to the desktop." },
+            { "islandProgDeleteOkTipFmt", "确认退回桌面（{0} 项）", "Move {0} back to desktop" },
+            { "islandProgDeleteOkEmptyTip", "先点选要退回桌面的图标", "Select icons first" },
+            { "islandProgDeleteCancelTip", "取消", "Cancel" },
+            { "islandProgDeleteTitle", "退回桌面", "Move back to desktop" },
+            { "islandProgDeleteConfirmFmt", "将选中的 {1} 项退回桌面显示？\n程序、文件夹和文件仅移回桌面，原文件保留。", "Move {1} selected items back to the desktop?\nPrograms, folders and files are moved back only; originals are kept." },
             { "islandTagIconPick", "选择标签图标", "Pick tag icon" },
             { "islandTagCountFmt", "{0} 项", "{0} items" },
             { "islandPageMusicSub", "本地播放", "Local playback" },
@@ -5715,13 +5738,13 @@ namespace DesktopGrids
             { "islandTagUp", "上移", "Move up" },
             { "islandTagDown", "下移", "Move down" },
             { "islandTagDelete", "删除标签", "Delete tag" },
-            { "islandTagDeleteConfirm", "删除标签「{0}」？\n其中的文件会移回桌面。", "Delete tag \"{0}\"?\nIts files will be moved back to the desktop." },
+            { "islandTagDeleteConfirm", "删除标签「{0}」？\n其中的程序、文件夹和文件都会退回桌面。", "Delete tag \"{0}\"?\nIts programs, folders and files will be moved back to the desktop." },
             { "islandTagShowInExplorer", "在资源管理器中显示", "Show in Explorer" },
             { "islandDeskRefresh", "刷新文档", "Refresh documents" },
             { "islandDeskRefreshTip", "刷新文档 · 收纳桌面全部文件和文件夹", "Refresh documents · collect desktop files & folders" },
             { "islandItemOpen", "打开", "Open" },
             { "islandItemLocate", "打开所在位置", "Open file location" },
-            { "islandItemRemove", "从标签移除", "Remove from tag" },
+            { "islandItemRemove", "退回桌面（原文件保留）", "Move to desktop (keep file)" },
             { "islandRowOne", "一排", "1 row" },
             { "islandRowTwo", "两排", "2 rows" },
             { "islandMenuMsgTitle", "消息与组件来源", "Messages & widgets" },

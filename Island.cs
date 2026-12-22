@@ -927,20 +927,31 @@ static class IslandGrids
         return Path.Combine(dir, name);
     }
 
-    static void MoveFileTo(string f, string dir)
+    // 退回桌面（程序 / 文件夹 / 文件统一走这里，绝不物理删除）
+    static string MoveFileTo(string f, string dir)
     {
-        try { File.Move(f, UniquePath(dir, Path.GetFileName(f))); } catch { }
+        try
+        {
+            string dst = UniquePath(dir, Path.GetFileName(f));
+            File.Move(f, dst);
+            AppData.UnhideMovedToDesktop(dst);
+            return dst;
+        }
+        catch { return null; }
     }
 
-    static void MoveDirTo(string d, string dir)
+    static string MoveDirTo(string d, string dir)
     {
         try
         {
             string nm = Path.GetFileName(d);
             try { FileAttributes a = File.GetAttributes(d); if ((a & FileAttributes.Hidden) != 0) File.SetAttributes(d, a & ~FileAttributes.Hidden); } catch { }
-            Directory.Move(d, UniquePath(dir, nm));
+            string dst = UniquePath(dir, nm);
+            Directory.Move(d, dst);
+            AppData.UnhideMovedToDesktop(dst);
+            return dst;
         }
-        catch { }
+        catch { return null; }
     }
 
     // 删除标签：把里面文件/文件夹移回桌面，再移除配置
@@ -988,13 +999,18 @@ static class IslandGrids
             bool dup = false;
             foreach (string x in removedNames) if (string.Equals(x, removedName, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
             if (dup) continue;
-            removedNames.Add(removedName);
+            string dst = null;
+            bool missing = !File.Exists(path) && !Directory.Exists(path);
             try
             {
-                if (File.Exists(path)) { MoveFileTo(path, AppData.Desktop); moved++; }
-                else if (Directory.Exists(path)) { MoveDirTo(path, AppData.Desktop); moved++; }
+                if (File.Exists(path)) dst = MoveFileTo(path, AppData.Desktop);
+                else if (Directory.Exists(path)) dst = MoveDirTo(path, AppData.Desktop);
             }
             catch { }
+            // 退回失败（如文件被占用）时保留 order.txt 与条目，不把失败当成功
+            if (!missing && dst == null) continue;
+            removedNames.Add(removedName);
+            if (dst != null) moved++;
         }
         if (removedNames.Count == 0) return 0;
         try
@@ -3166,7 +3182,7 @@ void ShowItemMenu(HitItem h)
         finally { g.SmoothingMode = old; }
     }
 
-    // 批量删除模式：顶栏右侧显示「点选图标 / 已选 N 项」状态胶囊
+    // 批量退回桌面模式：顶栏右侧显示「点选图标 / 已选 N 项」状态胶囊
     void DrawProgramDeletePill(Graphics g, int right, int top, int maxW, IslandPalette.Spec pal)
     {
         int sel = ProgramDeleteSelectedCount();
@@ -3690,7 +3706,7 @@ void ShowItemMenu(HitItem h)
             x += tagH + gap;
         }
 
-        // 右侧：删除模式显示状态胶囊；否则消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
+        // 右侧：退回桌面模式显示状态胶囊；否则消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
         if (delMode) DrawProgramDeletePill(g, infoRight, top, infoRight - infoLeft, pal);
         else if (ms.Count > 0) DrawMsgEntry(g, ms, infoRight, top, pal);
         else DrawWeatherTime(g, infoRight, top, pal);
@@ -3858,7 +3874,7 @@ void ShowItemMenu(HitItem h)
             AddHit(refreshSlot, "refreshdesk", delegate { RefreshDeskTag(); });
         }
 
-        // 程序页签右侧：上 +（批量添加程序）/ 下 -（进入批量删除模式）；删除模式下变为 ✓ 确认 / × 取消
+        // 程序页签右侧：上 +（批量添加程序）/ 下 -（进入批量退回桌面模式）；退回模式下变为 ✓ 确认 / × 取消
         if (programTag)
         {
             int selN = ProgramDeleteSelectedCount();
