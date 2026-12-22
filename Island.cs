@@ -3135,10 +3135,19 @@ void ShowItemMenu(HitItem h)
         if (key == "wechat") bg = Color.FromArgb(7, 193, 96);
         else if (key == "ding") bg = Color.FromArgb(0, 137, 255);
         else if (key == "feishu") bg = Color.FromArgb(51, 112, 255);
-        else if (key == "qq") bg = Color.FromArgb(18, 183, 245);
+        else if (key == "qq") bg = Color.FromArgb(250, 252, 255);
         else if (key == "todo") bg = Color.FromArgb(255, 158, 10);
         using (GraphicsPath gp = HubForm.RoundedPath(Rectangle.Round(r), rad))
-        using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+        {
+            using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+            if (key == "qq")
+            {
+                SmoothingMode oldB = g.SmoothingMode;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (Pen ol = new Pen(Color.FromArgb(90, 130, 165, 190), Math.Max(1f, r.Width * 0.045f))) g.DrawPath(ol, gp);
+                g.SmoothingMode = oldB;
+            }
+        }
         SmoothingMode old = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float x = r.X, y = r.Y, w = r.Width, h = r.Height;
@@ -3175,13 +3184,7 @@ void ShowItemMenu(HitItem h)
         }
         else if (key == "qq")
         {
-            using (Font fq = new Font("Arial", h * 0.62f, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (StringFormat sf = new StringFormat())
-            using (SolidBrush b = new SolidBrush(wh))
-            {
-                sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
-                g.DrawString("Q", fq, b, new RectangleF(x, y - h * 0.04f, w, h), sf);
-            }
+            DrawQqPenguin(g, r);
         }
         else if (key == "todo")
         {
@@ -3203,6 +3206,58 @@ void ShowItemMenu(HitItem h)
             }
         }
         g.SmoothingMode = old;
+    }
+
+    // QQ 企鹅头像：白底圆角方块 + 黑身白肚、红围巾、橙黄嘴脚，小尺寸也能认出是 QQ
+    void DrawQqPenguin(Graphics g, RectangleF r)
+    {
+        float x = r.X, y = r.Y, w = r.Width, h = r.Height;
+        Color black = Color.FromArgb(20, 22, 26);
+        Color orange = Color.FromArgb(255, 168, 0);
+        Color red = Color.FromArgb(238, 36, 42);
+        using (SolidBrush bb = new SolidBrush(black))
+        using (SolidBrush bw = new SolidBrush(Color.FromArgb(252, 253, 255)))
+        using (SolidBrush bo = new SolidBrush(orange))
+        using (SolidBrush br = new SolidBrush(red))
+        {
+            // 脚（在身体后面，露出底部）
+            g.FillEllipse(bo, x + w * 0.20f, y + h * 0.865f, w * 0.28f, h * 0.085f);
+            g.FillEllipse(bo, x + w * 0.52f, y + h * 0.865f, w * 0.28f, h * 0.085f);
+            // 左右翅膀
+            using (GraphicsPath lw = new GraphicsPath())
+            {
+                lw.AddBezier(x + w * 0.25f, y + h * 0.45f, x + w * 0.16f, y + h * 0.50f, x + w * 0.10f, y + h * 0.60f, x + w * 0.085f, y + h * 0.72f);
+                lw.AddBezier(x + w * 0.085f, y + h * 0.72f, x + w * 0.09f, y + h * 0.76f, x + w * 0.15f, y + h * 0.73f, x + w * 0.21f, y + h * 0.62f);
+                lw.CloseFigure();
+                g.FillPath(bb, lw);
+                using (GraphicsPath rw = new GraphicsPath())
+                {
+                    rw.AddBezier(x + w * 0.75f, y + h * 0.45f, x + w * 0.84f, y + h * 0.50f, x + w * 0.90f, y + h * 0.60f, x + w * 0.915f, y + h * 0.72f);
+                    rw.AddBezier(x + w * 0.915f, y + h * 0.72f, x + w * 0.91f, y + h * 0.76f, x + w * 0.85f, y + h * 0.73f, x + w * 0.79f, y + h * 0.62f);
+                    rw.CloseFigure();
+                    g.FillPath(bb, rw);
+                }
+            }
+            // 头和身体
+            g.FillEllipse(bb, x + w * 0.19f, y + h * 0.32f, w * 0.62f, h * 0.57f);
+            g.FillEllipse(bb, x + w * 0.30f, y + h * 0.075f, w * 0.40f, h * 0.42f);
+            // 白肚皮
+            g.FillEllipse(bw, x + w * 0.385f, y + h * 0.475f, w * 0.36f, h * 0.395f);
+            // 眼睛（白眼白 + 黑眼珠）
+            g.FillEllipse(bw, x + w * 0.345f, y + h * 0.185f, w * 0.105f, h * 0.135f);
+            g.FillEllipse(bw, x + w * 0.55f, y + h * 0.185f, w * 0.105f, h * 0.135f);
+            g.FillEllipse(bb, x + w * 0.393f, y + h * 0.245f, w * 0.05f, h * 0.065f);
+            g.FillEllipse(bb, x + w * 0.558f, y + h * 0.245f, w * 0.05f, h * 0.065f);
+            // 橙黄嘴
+            g.FillEllipse(bo, x + w * 0.405f, y + h * 0.325f, w * 0.19f, h * 0.082f);
+            using (SolidBrush bl = new SolidBrush(Color.FromArgb(255, 205, 70)))
+                g.FillEllipse(bl, x + w * 0.44f, y + h * 0.336f, w * 0.12f, h * 0.03f);
+            // 红围巾 + 垂下的围巾尾
+            RectangleF band = new RectangleF(x + w * 0.225f, y + h * 0.408f, w * 0.55f, h * 0.105f);
+            using (GraphicsPath bp = HubForm.RoundedPath(Rectangle.Round(band), Math.Max(1, (int)Math.Round(band.Height * 0.5f)))) g.FillPath(br, bp);
+            RectangleF tail = new RectangleF(x + w * 0.315f, y + h * 0.475f, w * 0.115f, h * 0.235f);
+            using (GraphicsPath tp = HubForm.RoundedPath(Rectangle.Round(tail), Math.Max(1, (int)Math.Round(tail.Width * 0.35f)))) g.FillPath(br, tp);
+        }
     }
 
     // 活动 / 喝水提醒小图标（强调色圆角块 + 对比色符号），r 为图标方框
