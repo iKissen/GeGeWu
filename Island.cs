@@ -720,6 +720,27 @@ static class IslandGrids
 
     static int CompareName(string a, string b) { return string.Compare(a, b, StringComparison.OrdinalIgnoreCase); }
 
+    static readonly string[] ExtImage = { "jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "ico", "tif", "tiff" };
+    static readonly string[] ExtDoc = { "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "txt", "rtf", "md", "csv", "wps", "et", "dps" };
+    static readonly string[] ExtVideo = { "mp4", "avi", "mkv", "mov", "wmv", "flv", "webm", "mpeg", "mpg", "m4v" };
+    static readonly string[] ExtAudio = { "mp3", "wav", "flac", "aac", "ogg", "wma", "m4a", "ape" };
+    static readonly string[] ExtArchive = { "zip", "rar", "7z", "tar", "gz", "bz2", "iso", "cab" };
+    static readonly string[] ExtProgram = { "exe", "msi", "dll", "bat", "cmd", "com" };
+
+    // 文档标签文件类型筛选分类（与格格搜索同一套扩展名规则；未知类型归 file，仅在「全部」中显示）
+    public static string CategoryOf(string path, bool isDir)
+    {
+        if (isDir) return "folder";
+        string e = (Path.GetExtension(path ?? "") ?? "").TrimStart('.').ToLowerInvariant();
+        if (Array.IndexOf(ExtImage, e) >= 0) return "image";
+        if (Array.IndexOf(ExtDoc, e) >= 0) return "doc";
+        if (Array.IndexOf(ExtVideo, e) >= 0) return "video";
+        if (Array.IndexOf(ExtAudio, e) >= 0) return "audio";
+        if (Array.IndexOf(ExtArchive, e) >= 0) return "archive";
+        if (Array.IndexOf(ExtProgram, e) >= 0) return "program";
+        return "file";
+    }
+
     public static List<Item> Items(string key)
     {
         List<Item> l = new List<Item>();
@@ -1308,6 +1329,8 @@ class IslandForm : HubForm
     const int RailViewSlots = 4;
     const int Cols = 10, IconSz = 44, ItemH = 68, RowGap = 10;
     const int TagIconSz = 28, TagIconGap = 13;
+    const int DeskTypeSz = 22, DeskTypeGap = 3, DeskSearchSz = 24, DeskToolGap = 6;
+    static readonly string[] DeskTypeKeys = { "all", "folder", "doc", "image", "video", "audio", "archive", "program" };
 
     // 状态
     bool expanded, thin, pinned, avoidHold, hoverPill, sliderDrag;
@@ -1320,6 +1343,9 @@ class IslandForm : HubForm
     readonly Dictionary<string, Rectangle> railSlots = new Dictionary<string, Rectangle>();
     Rectangle railBarRect;
     readonly Dictionary<string, Rectangle> tagSlots = new Dictionary<string, Rectangle>();
+    readonly Dictionary<string, Rectangle> deskTypeSlots = new Dictionary<string, Rectangle>();
+    Rectangle deskSearchSlot = Rectangle.Empty;
+    string deskTypeFilter = "all";     // 文档标签类型筛选：all / folder / doc / image / video / audio / archive / program
 
     // 数据
     List<IslandGrids.Tag> tagsCache;
@@ -1396,6 +1422,7 @@ class IslandForm : HubForm
     public bool ProgramDeleteModeForProbe { get { return progDeleteMode; } }
     public int ProgramDeleteSelectedForProbe { get { return ProgramDeleteSelectedCount(); } }
     public Func<GridCfg, int, bool> ProgramDeleteConfirmForProbe;
+    public Action DeskSearchJumpForProbe;
     public bool TriggerItemPathForProbe(string path)
     {
         foreach (HitItem h in hits)
@@ -1465,6 +1492,19 @@ class IslandForm : HubForm
     public int WeatherDaySelForProbe { get { return weatherDaySel; } }
     public int GridPagesForProbe() { return PageCount(); }
     public int GridPageForProbe() { return PageIndex() + 1; }
+    public int GridItemCountForProbe { get { return items != null ? items.Count : 0; } }
+    public string DeskTypeFilterForProbe { get { return deskTypeFilter; } }
+    public Rectangle DeskFilterRectForProbe(string cat)
+    {
+        Rectangle r;
+        return cat != null && deskTypeSlots.TryGetValue(cat, out r) ? r : Rectangle.Empty;
+    }
+    public bool SetDeskTypeFilterForProbe(string cat)
+    {
+        if (cat == deskTypeFilter) return false;
+        SetDeskTypeFilter(cat);
+        return deskTypeFilter == cat;
+    }
 
     public string TagIconForProbe(string tagKey)
     {
@@ -1571,8 +1611,17 @@ class IslandForm : HubForm
         string key = AppData.IslandActiveTag;
         if (!force && itemsKey == key && (DateTime.Now - itemsAt).TotalMilliseconds < 2500) return;
         if (itemsKey != key) scrollCols = 0;
+        if (key != IslandGrids.DeskKey) deskTypeFilter = "all";
         itemsKey = key;
-        items = IslandGrids.Items(key);
+        List<IslandGrids.Item> all = IslandGrids.Items(key);
+        if (key == IslandGrids.DeskKey && deskTypeFilter != "all")
+        {
+            List<IslandGrids.Item> filtered = new List<IslandGrids.Item>();
+            foreach (IslandGrids.Item it in all)
+                if (it != null && IslandGrids.CategoryOf(it.Path, it.IsDir) == deskTypeFilter) filtered.Add(it);
+            items = filtered;
+        }
+        else items = all;
         itemsAt = DateTime.Now;
         rowsCur = IslandGrids.RowsOf(key);
         int rows = EffectiveRows();
@@ -1580,6 +1629,34 @@ class IslandForm : HubForm
         int maxS = Math.Max(0, totalCols - Cols);
         if (scrollCols > maxS) scrollCols = maxS;
         if (scrollCols < 0) scrollCols = 0;
+    }
+
+    void SetDeskTypeFilter(string cat)
+    {
+        if (cat == null) cat = "all";
+        if (cat != "all" && Array.IndexOf(DeskTypeKeys, cat) < 0) cat = "all";
+        if (cat == deskTypeFilter && cat != "all") cat = "all";   // 再次点击当前类型回到全部
+        deskTypeFilter = cat;
+        scrollCols = 0;
+        LoadItems(true);
+        UpdateTargets();
+        if (!animTimer.Enabled) animTimer.Start();
+        Invalidate();
+    }
+
+    static string DeskTypeLabelKey(string cat)
+    {
+        switch (cat)
+        {
+            case "folder": return "islandDeskFilterFolder";
+            case "doc": return "islandDeskFilterDoc";
+            case "image": return "islandDeskFilterImage";
+            case "video": return "islandDeskFilterVideo";
+            case "audio": return "islandDeskFilterAudio";
+            case "archive": return "islandDeskFilterArchive";
+            case "program": return "islandDeskFilterProgram";
+            default: return "islandDeskFilterAll";
+        }
     }
 
     public void RefreshMsgs() { Invalidate(); }
@@ -2130,11 +2207,12 @@ class IslandForm : HubForm
     {
         if (AutoCollapseForProbe && !pinned && !down && !dragging) collapseTimer.Start();
     }
-    public void SetActiveTagForProbe(string key) { ClearProgramDelete(); hoverTagKey = ""; AppData.IslandActiveTag = key; scrollCols = 0; LoadItems(true); UpdateTargets(); curW = targetW; curH = targetH; ApplySize(); }
+    public void SetActiveTagForProbe(string key) { ClearProgramDelete(); hoverTagKey = ""; deskTypeFilter = "all"; AppData.IslandActiveTag = key; scrollCols = 0; LoadItems(true); UpdateTargets(); curW = targetW; curH = targetH; ApplySize(); }
     void ActivateTag(string key)
     {
         if (string.IsNullOrEmpty(key) || key == AppData.IslandActiveTag) return;
         ClearProgramDelete(); hoverTagKey = "";
+        deskTypeFilter = "all";
         AppData.IslandActiveTag = key;
         AppData.SaveSettings();
         scrollCols = 0;
@@ -2383,6 +2461,12 @@ class IslandForm : HubForm
             if (hk.Length == 0 && refreshSlot.Width > 0 && refreshSlot.Contains(e.Location)) hk = "@refresh";
             if (hk.Length == 0 && progAddSlot.Width > 0 && progAddSlot.Contains(e.Location)) hk = "@progadd";
             if (hk.Length == 0 && progDelSlot.Width > 0 && progDelSlot.Contains(e.Location)) hk = "@progdel";
+            if (hk.Length == 0 && deskSearchSlot.Width > 0 && deskSearchSlot.Contains(e.Location)) hk = "@desksearch";
+            if (hk.Length == 0)
+            {
+                foreach (KeyValuePair<string, Rectangle> kv in deskTypeSlots)
+                    if (kv.Value.Contains(e.Location)) { hk = "@type:" + kv.Key; break; }
+            }
             if (hk != hoverTagKey) { hoverTagKey = hk; hoverTagAt = DateTime.Now; }
         }
         else { hoverTagKey = ""; }
@@ -3106,6 +3190,182 @@ void ShowItemMenu(HitItem h)
         }
     }
 
+    // 文档标签顶栏工具：8 个文件类型小图标（单选，再次点击当前类型回「全部」）+ 打开格格搜索
+    void DrawDeskTools(Graphics g, int x, int top, int tagH, IslandPalette.Spec pal, Point mp)
+    {
+        int chipsW = DeskTypeKeys.Length * S(DeskTypeSz) + (DeskTypeKeys.Length - 1) * S(DeskTypeGap);
+        int fy = top + (tagH - S(DeskTypeSz)) / 2;
+        int cx = x;
+        for (int i = 0; i < DeskTypeKeys.Length; i++)
+        {
+            string cat = DeskTypeKeys[i];
+            Rectangle cr = new Rectangle(cx, fy, S(DeskTypeSz), S(DeskTypeSz));
+            bool on = deskTypeFilter == cat;
+            bool hov = cr.Contains(mp);
+            DrawDeskTypeChip(g, cat, cr, on, hov, pal);
+            deskTypeSlots[cat] = cr;
+            string c2 = cat;
+            AddHit(Rectangle.Inflate(cr, S(1), S(1)), "desktype:" + cat, delegate { SetDeskTypeFilter(c2); });
+            cx += S(DeskTypeSz) + S(DeskTypeGap);
+        }
+        int sx = x + chipsW + S(DeskToolGap);
+        int sz = S(DeskSearchSz);
+        Rectangle sr = new Rectangle(sx, top + (tagH - sz) / 2, sz, sz);
+        DrawDeskSearchButton(g, sr, pal, sr.Contains(mp));
+        deskSearchSlot = sr;
+        AddHit(Rectangle.Inflate(sr, S(1), S(1)), "desksearch", delegate
+        {
+            try
+            {
+                if (DeskSearchJumpForProbe != null) DeskSearchJumpForProbe();
+                else if (TrayApp.Current != null) TrayApp.Current.Search();
+            }
+            catch { }
+        });
+    }
+
+    void DrawDeskTypeChip(Graphics g, string cat, Rectangle r, bool on, bool hov, IslandPalette.Spec pal)
+    {
+        bool light = IsLightColor(pal.Bg1);
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            Color bg, bd, fg;
+            if (on) { bg = pal.Accent; bd = pal.Accent; fg = pal.OnAccent; }
+            else if (hov) { bg = pal.TileH; bd = Color.FromArgb(light ? 125 : 140, pal.Accent); fg = pal.Text; }
+            else { bg = Color.FromArgb(light ? 18 : 16, pal.Text); bd = Color.FromArgb(light ? 34 : 32, pal.Text); fg = pal.Sub; }
+            using (GraphicsPath gp = HubForm.RoundedPath(r, S(7)))
+            {
+                using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
+                using (Pen p = new Pen(bd, Math.Max(1f, Sf(1f)))) g.DrawPath(p, gp);
+            }
+            float pad = r.Width * 0.235f;
+            RectangleF gr = new RectangleF(r.X + pad, r.Y + pad, r.Width - pad * 2f, r.Height - pad * 2f);
+            DrawDeskTypeGlyph(g, cat, gr, fg, Math.Max(1.2f, Sf(1.45f)));
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    void DrawDeskSearchButton(Graphics g, Rectangle r, IslandPalette.Spec pal, bool hov)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            using (GraphicsPath gp = HubForm.RoundedPath(r, S(8)))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(hov ? 40 : 22, pal.Accent))) g.FillPath(b, gp);
+                using (Pen p = new Pen(Color.FromArgb(hov ? 185 : 95, pal.Accent), Math.Max(1f, Sf(1.1f)))) g.DrawPath(p, gp);
+            }
+            float pad = r.Width * 0.245f;
+            RectangleF gr = new RectangleF(r.X + pad, r.Y + pad, r.Width - pad * 2f, r.Height - pad * 2f);
+            DrawDeskTypeGlyph(g, "search", gr, hov ? MixColor(pal.Accent, pal.Text, lightMix(pal)) : pal.Accent, Math.Max(1.3f, Sf(1.65f)));
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    static float lightMix(IslandPalette.Spec pal) { return IsLightColor(pal.Bg1) ? 0.35f : 0.12f; }
+
+    void DrawDeskTypeGlyph(Graphics g, string cat, RectangleF r, Color col, float sw)
+    {
+        float x = r.X, y = r.Y, w = r.Width, h = r.Height;
+        using (Pen p = new Pen(col, sw))
+        using (SolidBrush b = new SolidBrush(col))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+            if (cat == "all")
+            {
+                float q = w * 0.36f, gp = w * 0.20f;
+                float ox = x + (w - (q * 2f + gp)) / 2f, oy = y + (h - (q * 2f + gp)) / 2f;
+                for (int i = 0; i < 2; i++)
+                    for (int j = 0; j < 2; j++)
+                    {
+                        RectangleF qr = new RectangleF(ox + i * (q + gp), oy + j * (q + gp), q, q);
+                        using (GraphicsPath qp = HubForm.RoundedPath(Rectangle.Round(qr), Math.Max(1, S(1)))) g.FillPath(b, qp);
+                    }
+            }
+            else if (cat == "folder")
+            {
+                using (GraphicsPath fp = new GraphicsPath())
+                {
+                    fp.AddLines(new PointF[] {
+                        new PointF(x + w * 0.06f, y + h * 0.24f), new PointF(x + w * 0.36f, y + h * 0.24f),
+                        new PointF(x + w * 0.47f, y + h * 0.38f), new PointF(x + w * 0.94f, y + h * 0.38f),
+                        new PointF(x + w * 0.94f, y + h * 0.88f), new PointF(x + w * 0.06f, y + h * 0.88f) });
+                    fp.CloseFigure();
+                    g.FillPath(b, fp);
+                }
+            }
+            else if (cat == "doc")
+            {
+                g.DrawPolygon(p, new PointF[] {
+                    new PointF(x + w * 0.18f, y + h * 0.06f), new PointF(x + w * 0.58f, y + h * 0.06f),
+                    new PointF(x + w * 0.84f, y + h * 0.32f), new PointF(x + w * 0.84f, y + h * 0.94f),
+                    new PointF(x + w * 0.18f, y + h * 0.94f) });
+                g.DrawLines(p, new PointF[] {
+                    new PointF(x + w * 0.58f, y + h * 0.06f), new PointF(x + w * 0.58f, y + h * 0.32f),
+                    new PointF(x + w * 0.84f, y + h * 0.32f) });
+                g.DrawLine(p, x + w * 0.34f, y + h * 0.56f, x + w * 0.68f, y + h * 0.56f);
+                g.DrawLine(p, x + w * 0.34f, y + h * 0.72f, x + w * 0.62f, y + h * 0.72f);
+            }
+            else if (cat == "image")
+            {
+                using (GraphicsPath ip = HubForm.RoundedPath(Rectangle.Round(new RectangleF(x + w * 0.06f, y + h * 0.14f, w * 0.88f, h * 0.72f)), Math.Max(1, S(2))))
+                    g.DrawPath(p, ip);
+                float d = w * 0.16f;
+                g.FillEllipse(b, x + w * 0.64f, y + h * 0.27f, d, d);
+                g.DrawLines(p, new PointF[] {
+                    new PointF(x + w * 0.16f, y + h * 0.76f), new PointF(x + w * 0.38f, y + h * 0.48f),
+                    new PointF(x + w * 0.54f, y + h * 0.67f), new PointF(x + w * 0.66f, y + h * 0.57f),
+                    new PointF(x + w * 0.85f, y + h * 0.76f) });
+            }
+            else if (cat == "video")
+            {
+                using (GraphicsPath vp = HubForm.RoundedPath(Rectangle.Round(new RectangleF(x + w * 0.05f, y + h * 0.18f, w * 0.90f, h * 0.64f)), Math.Max(1, S(2))))
+                    g.DrawPath(p, vp);
+                g.FillPolygon(b, new PointF[] {
+                    new PointF(x + w * 0.41f, y + h * 0.34f), new PointF(x + w * 0.41f, y + h * 0.66f),
+                    new PointF(x + w * 0.68f, y + h * 0.50f) });
+            }
+            else if (cat == "audio")
+            {
+                float hw = w * 0.28f, hh = h * 0.19f;
+                g.FillEllipse(b, x + w * 0.14f, y + h * 0.68f, hw, hh);
+                g.FillEllipse(b, x + w * 0.54f, y + h * 0.56f, hw, hh);
+                g.DrawLine(p, x + w * 0.41f, y + h * 0.76f, x + w * 0.41f, y + h * 0.18f);
+                g.DrawLine(p, x + w * 0.81f, y + h * 0.64f, x + w * 0.81f, y + h * 0.08f);
+                g.DrawLine(p, x + w * 0.41f, y + h * 0.18f, x + w * 0.81f, y + h * 0.08f);
+            }
+            else if (cat == "archive")
+            {
+                using (GraphicsPath ap = HubForm.RoundedPath(Rectangle.Round(new RectangleF(x + w * 0.10f, y + h * 0.32f, w * 0.80f, h * 0.58f)), Math.Max(1, S(2))))
+                    g.DrawPath(p, ap);
+                g.DrawLine(p, x + w * 0.04f, y + h * 0.24f, x + w * 0.96f, y + h * 0.24f);
+                g.DrawLine(p, x + w * 0.50f, y + h * 0.32f, x + w * 0.50f, y + h * 0.52f);
+            }
+            else if (cat == "program")
+            {
+                float cx = x + w * 0.5f, cy = y + h * 0.5f, r0 = w * 0.21f, r1 = w * 0.44f;
+                g.DrawEllipse(p, cx - r0, cy - r0, r0 * 2f, r0 * 2f);
+                for (int i = 0; i < 8; i++)
+                {
+                    double a = i * Math.PI / 4.0;
+                    float cs = (float)Math.Cos(a), sn = (float)Math.Sin(a);
+                    g.DrawLine(p, cx + cs * r0, cy + sn * r0, cx + cs * r1, cy + sn * r1);
+                }
+                float d = w * 0.16f;
+                g.FillEllipse(b, cx - d / 2f, cy - d / 2f, d, d);
+            }
+            else
+            {
+                float cx = x + w * 0.42f, cy = y + h * 0.42f, rad = w * 0.28f;
+                g.DrawEllipse(p, cx - rad, cy - rad, rad * 2f, rad * 2f);
+                g.DrawLine(p, cx + rad * 0.74f, cy + rad * 0.74f, x + w * 0.93f, y + h * 0.93f);
+            }
+        }
+    }
+
     // 文档页签右下角刷新按钮：小号轻量圆形按钮（强调色调淡 + 细线图标），不再用厚重实心圆
     void DrawDeskRefreshButton(Graphics g, Rectangle r, IslandPalette.Spec pal, bool hov)
     {
@@ -3649,6 +3909,7 @@ void ShowItemMenu(HitItem h)
     void PaintGridPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top, Point mp)
     {
         int tagH = S(TagIconSz), tagY = top;
+        deskTypeSlots.Clear(); deskSearchSlot = Rectangle.Empty;
         int swW = S(66), swH = S(28);
         // 右上角最外侧预留给「快速收起」按钮，排数切换移到它左边
         Rectangle sw = new Rectangle(right - S(26) - S(6) - swW, top, swW, swH);
@@ -3669,6 +3930,9 @@ void ShowItemMenu(HitItem h)
         GridCfg activeCfg = IslandGrids.FindByKey(activeKey);
         bool programTag = activeCfg != null;
         bool delMode = programTag && progDeleteMode;
+        int deskChipsW = DeskTypeKeys.Length * S(DeskTypeSz) + (DeskTypeKeys.Length - 1) * S(DeskTypeGap);
+        int deskToolsW = deskActive ? deskChipsW + S(DeskToolGap) + S(DeskSearchSz) : 0;
+        int deskToolsX = availRight - deskToolsW;
         bool light = IsLightColor(pal.Bg1);
         int areaBottom = r.Bottom - S(15);
         // 右侧竖列：文档页签底部放刷新；程序页签底部放 + / -（删除模式变 ✓ / ×）；页码与它们同列
@@ -3687,7 +3951,7 @@ void ShowItemMenu(HitItem h)
         Rectangle progAddRect = programTag
             ? new Rectangle(progDelRect.X, progDelRect.Y - S(4) - rb, rb, rb)
             : Rectangle.Empty;
-        int tagLimit = availRight;
+        int tagLimit = deskActive ? deskToolsX - S(8) : availRight;
         int gap = S(TagIconGap);
         int x = left + S(4);
         int activeIdx = -1;
@@ -3714,7 +3978,7 @@ void ShowItemMenu(HitItem h)
             HitItem h = new HitItem();
             h.R = Rectangle.Inflate(tr, S(3), S(3)); h.Kind = "tag"; h.TagKey = t.Key;
             hits.Add(h);
-            if (activeFits || !on) x = tx + tagH + gap;
+            x = tx + tagH + gap;
         }
 
         // 新建标签：虚线加号方块
@@ -3732,6 +3996,9 @@ void ShowItemMenu(HitItem h)
             });
             x += tagH + gap;
         }
+
+        // 文档标签：文件类型小图标筛选 + 打开格格搜索（占顶栏右侧，位于天气/消息与标签之间）
+        if (deskActive) DrawDeskTools(g, deskToolsX, tagY, tagH, pal, mp);
 
         // 右侧：退回桌面模式显示状态胶囊；否则消息优先，无消息显示 天气⇄时间 轮播；最右排数切换
         if (delMode) DrawProgramDeletePill(g, infoRight, top, infoRight - infoLeft, pal);
@@ -3756,7 +4023,9 @@ void ShowItemMenu(HitItem h)
             {
                 using (Font f = F(11.5f, FontStyle.Regular))
                 {
-                    string es = En ? "No files in this tag" : "此标签暂无文件";
+                    string es = deskActive && deskTypeFilter != "all"
+                        ? I18n.T("islandDeskTypeEmpty")
+                        : (En ? "No files in this tag" : "此标签暂无文件");
                     float ew = MW(g, es, f);
                     Txt(g, es, f, pal.Sub, left + (gridRight - left - ew) / 2f, gridTop + S(48));
                 }
@@ -3956,6 +4225,15 @@ void ShowItemMenu(HitItem h)
                 else if (items == null || items.Count == 0) tipText = I18n.T("islandProgDeleteEmptyTip");
                 else tipText = I18n.T("islandProgDeleteTip");
                 DrawTipBox(g, tipText, progDelSlot, pal);
+            }
+            else if (hoverTagKey == "@desksearch" && !deskSearchSlot.IsEmpty)
+                DrawTipBox(g, I18n.T("islandDeskSearchJump"), deskSearchSlot, pal);
+            else if (hoverTagKey.StartsWith("@type:"))
+            {
+                string ck = hoverTagKey.Substring(6);
+                Rectangle tr;
+                if (deskTypeSlots.TryGetValue(ck, out tr))
+                    DrawTipBox(g, I18n.T(DeskTypeLabelKey(ck)), tr, pal);
             }
             else if (tagSlots.ContainsKey(hoverTagKey))
             {
