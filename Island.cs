@@ -20,7 +20,7 @@ using DesktopGrids;
 //   + 右侧标签行（文档固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
 //   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条；1/2 排统一高 210，单排网格垂直居中；文件夹和普通文件常显名称，程序项默认只显示图标、悬停才出名称）
 // · 标签即方格（继续读写 grids.ini 的 GridCfg）：右键标签 重命名 / 上移 / 下移 / 新建 / 删除，文档固定不可改
-// 文件多选 / 发送到聊天软件的桌面集成：标准 CF_HDROP 剪贴板 + 激活目标软件窗口
+// 文件多选 / 右键复制：标准 CF_HDROP 剪贴板，复制后可在任意支持文件粘贴的软件中粘贴
 static class IslandShare
 {
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
@@ -36,7 +36,7 @@ static class IslandShare
     const int SW_RESTORE = 9;
     const int SW_MINIMIZE = 6;
 
-    public static Action<IList<string>> SendHookForProbe;   // 探针用：拦截真实切窗/剪贴板
+    public static Action<IList<string>> CopyHookForProbe;   // 探针用：拦截真实剪贴板
 
     public static string[] TargetKeys()
     {
@@ -3150,7 +3150,7 @@ class IslandForm : HubForm
         Invalidate();
     }
 
-    void SendFilesToTarget(List<string> raw, string targetKey)
+    void CopyFilesForPaste(List<string> raw)
     {
         List<string> valid = new List<string>();
         if (raw != null)
@@ -3163,19 +3163,15 @@ class IslandForm : HubForm
             }
         }
         if (valid.Count == 0) return;
-        if (IslandShare.SendHookForProbe != null)
+        if (IslandShare.CopyHookForProbe != null)
         {
-            try { IslandShare.SendHookForProbe(valid); } catch { }
+            try { IslandShare.CopyHookForProbe(valid); } catch { }
             return;
         }
         bool copied = IslandShare.CopyFilesToClipboard(valid);
-        int act = copied ? IslandShare.BringTargetToFront(targetKey) : 0;
-        string appName = IslandShare.TargetName(targetKey);
-        string title = I18n.F("islandItemSendToTitleFmt", appName);
-        string msg = !copied ? I18n.T("islandItemSendFail")
-            : act >= 2 ? I18n.F("islandItemSendReadyFmt", valid.Count, appName)
-            : act == 1 ? I18n.F("islandItemSendCopiedFmt", valid.Count, appName)
-            : I18n.F("islandItemSendNotFoundFmt", valid.Count, appName);
+        string title = I18n.T("islandItemCopyTitle");
+        string msg = !copied ? I18n.T("islandItemCopyFail")
+            : I18n.F("islandItemCopyDoneFmt", valid.Count);
         try
         {
             if (TrayApp.Current != null)
@@ -4401,22 +4397,15 @@ ContextMenuStrip BuildItemMenu(HitItem h)
         {
             List<string> captured = new List<string>(sendPaths);
             string label = captured.Count > 1
-                ? I18n.F("islandItemSendFmt", captured.Count)
-                : I18n.T("islandItemSend");
-            ToolStripMenuItem sendMenu = new ToolStripMenuItem(label);
-            string[] targets = IslandShare.TargetKeys();
-            for (int ti = 0; ti < targets.Length; ti++)
+                ? I18n.F("islandItemCopyFmt", captured.Count)
+                : I18n.T("islandItemCopy");
+            cm.Items.Add(new ToolStripMenuItem(label, null, delegate
             {
-                string targetKey = targets[ti];
-                sendMenu.DropDownItems.Add(new ToolStripMenuItem(IslandShare.TargetName(targetKey), null, delegate
-                {
-                    List<string> now = new List<string>(captured);
-                    ClearItemSelection();
-                    Invalidate();
-                    SendFilesToTarget(now, targetKey);
-                }));
-            }
-            cm.Items.Add(sendMenu);
+                List<string> now = new List<string>(captured);
+                ClearItemSelection();
+                Invalidate();
+                CopyFilesForPaste(now);
+            }));
             if (itemMultiMode || (itemSel.Contains(path) && ItemSelCount() > 1))
                 cm.Items.Add(new ToolStripMenuItem(I18n.T("islandItemCancelMulti"), null, delegate { ClearItemSelection(); Invalidate(); }));
             else
@@ -4488,24 +4477,7 @@ ContextMenuStrip BuildItemMenu(HitItem h)
         return l.ToArray();
     }
 
-    public string[] SendTargetMenuTextsForProbe(string path)
-    {
-        List<string> l = new List<string>();
-        HitItem h = HitItemForPath(path);
-        if (h == null) return l.ToArray();
-        using (ContextMenuStrip cm = BuildItemMenu(h))
-        {
-            foreach (ToolStripItem it in cm.Items)
-            {
-                ToolStripMenuItem mi = it as ToolStripMenuItem;
-                if (mi == null || mi.DropDownItems.Count == 0) continue;
-                foreach (ToolStripItem sub in mi.DropDownItems) l.Add(sub.Text ?? "");
-                break;
-            }
-        }
-        return l.ToArray();
-    }
-
+    
     public bool TriggerItemMenuForProbe(string path, string textContains)
     {
         HitItem h = HitItemForPath(path);
