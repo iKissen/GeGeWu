@@ -78,7 +78,7 @@ namespace DesktopGrids
         public string Message = "";
         public long Size = 0;
         public long Done = 0;
-        public int Connections = 8;
+        public int Connections = 16;
         public string Parts = "";            // HTTP：各分片已完成字节数；eD2K：分片号:MD4,...（逗号分隔），用于断点续传
         public bool AutoPaused = false;      // 由计划任务自动暂停
         public string Kind = "http";         // http / bt（磁力、种子）/ hls / ed2k
@@ -183,7 +183,7 @@ namespace DesktopGrids
     {
         public static List<DmTask> Tasks = new List<DmTask>();
         public static string SaveDir = "";
-        public static int Connections = 8;      // 每个任务的分片连接数
+        public static int Connections = 16;      // 每个任务的分片连接数
         public static int MaxTasks = 3;         // 同时下载的任务数
         public static int LimitKBs = 0;         // 全局限速，0 = 不限
         public static bool QueueOn = true;      // 队列自动调度开关
@@ -298,7 +298,7 @@ namespace DesktopGrids
                         if (section == "[settings]")
                         {
                             if (k == "saveDir") SaveDir = v;
-                            else if (k == "connections") Connections = ClampInt(v, 1, 16, 8);
+                            else if (k == "connections") Connections = ClampInt(v, 1, 32, 16);
                             else if (k == "maxTasks") MaxTasks = ClampInt(v, 1, 8, 3);
                             else if (k == "limitKBs") LimitKBs = ClampInt(v, 0, 102400, 0);
                             else if (k == "queueOn") QueueOn = v == "1";
@@ -389,7 +389,7 @@ namespace DesktopGrids
             else if (k == "message") t.Message = v;
             else if (k == "size") { long x; if (long.TryParse(v, out x)) t.Size = x; }
             else if (k == "done") { long x; if (long.TryParse(v, out x)) t.Done = x; }
-            else if (k == "connections") t.Connections = ClampInt(v, 1, 16, 8);
+            else if (k == "connections") t.Connections = ClampInt(v, 1, 32, 16);
             else if (k == "parts") t.Parts = v;
             else if (k == "kind") t.Kind = (v == "bt" || v == "hls" || v == "ed2k") ? v : "http";
             else if (k == "referer") t.Referer = v;
@@ -1481,6 +1481,10 @@ namespace DesktopGrids
             int parts = 1;
             long total = 0;
             object fileLock = new object();
+            volatile bool fatalError = false;
+            volatile string lastError = "";
+            const int PartMaxRetries = 6;
+            const int ExtraPartRounds = 2;
 
             public DmWorker(DmTask task) { t = task; }
 
@@ -1621,7 +1625,7 @@ namespace DesktopGrids
                     catch { }
                 }
 
-                parts = (rangeOk && total > 64 * 1024) ? Math.Max(1, Math.Min(16, t.Connections)) : 1;
+                parts = (rangeOk && total > 64 * 1024) ? Math.Max(1, Math.Min(32, t.Connections)) : 1;
                 partDone = new long[parts];
 
                 // 临时文件按任务独立命名（FullPath + "." + Id + ".ggwdl"）；旧版本遗留的共享 .ggwdl 在安全条件下接管
@@ -1682,32 +1686,60 @@ namespace DesktopGrids
                 }
                 else { t.Done = 0; t.SpeedBase = 0; }
 
-                Thread[] ths = new Thread[parts];
-                for (int i = 0; i < parts; i++)
-                {
-                    int idx = i;
-                    ths[i] = new Thread(delegate() { Part(idx, temp, downloadUrl); });
-                    ths[i].IsBackground = true;
-                    ths[i].Start();
-                }
-                foreach (Thread th in ths) if (th != null) th.Join();
-
-                SaveParts();
-                if (stop) return;
-
+                // 分片下载自带重试；如果一轮结束后仍有分片缺失（比如启动瞬间网络不稳定），自动补下剩余分片，不再直接显示出错
                 long got = 0;
-                foreach (long v in partDone) got += v;
+                for (int round = 0; round <= ExtraPartRounds; round++)
+                {
+                    if (round > 0)
+                    {
+                        if (stop) return;
+                        int wait = 1500 * round;
+                        int slept = 0;
+                        while (!stop && slept < wait) { Thread.Sleep(100); slept += 100; }
+                        if (stop) return;
+                    }
+                    Thread[] ths = new Thread[parts];
+                    for (int i = 0; i < parts; i++)
+                    {
+                        int idx = i;
+                        ths[i] = new Thread(delegate() { Part(idx, temp, downloadUrl); });
+                        ths[i].IsBackground = true;
+                        ths[i].Start();
+                    }
+                    foreach (Thread th in ths) if (th != null) th.Join();
+
+                    SaveParts();
+                    if (stop) return;
+
+                    got = 0;
+                    foreach (long v in partDone) got += v;
+                    if (total <= 0 || got >= total) break;
+                    if (fatalError) break;
+                    if (round < ExtraPartRounds)
+                    {
+                        t.Message = "部分分片未完成，正在自动重试（" + (round + 1) + "/" + ExtraPartRounds + "）...";
+                        DmData.Save();
+                    }
+                }
                 // 探测失败（HEAD 与 Range 都拿不到长度）且一个字节都没收到时，不能把 0 字节文件当成下载完成
                 if (got <= 0)
                 {
                     t.EndTiming();
                     t.Status = "error";
-                    t.Message = string.IsNullOrEmpty(t.Message)
-                        ? I18n.T("dmNetFail") : t.Message;
+                    t.Message = !string.IsNullOrEmpty(lastError) ? lastError
+                        : (string.IsNullOrEmpty(t.Message) ? I18n.T("dmNetFail") : t.Message);
                     DmData.Save();
                     return;
                 }
-                if (total > 0 && got < total) { t.EndTiming(); t.Status = "error"; t.Message = "数据不完整，可继续下载补齐"; DmData.Save(); return; }
+                if (total > 0 && got < total)
+                {
+                    t.EndTiming();
+                    t.Status = "error";
+                    t.Message = string.IsNullOrEmpty(lastError) ? "数据不完整，可继续下载补齐"
+                        : "数据不完整，可继续下载补齐（" + lastError + "）";
+                    DmData.Save();
+                    return;
+                }
 
                 try
                 {
@@ -1742,6 +1774,24 @@ namespace DesktopGrids
                 catch (Exception ex) { throw new Exception("下载已完成，但保存文件失败（文件可能被其他程序占用）：" + ex.Message + "；请关闭占用它的程序后点「继续」重试保存"); }
             }
 
+            static bool IsRetryableHttpError(Exception ex)
+            {
+                WebException we = ex as WebException;
+                if (we == null) return ex is IOException || ex is SocketException || ex is TimeoutException;
+                if (we.Status == WebExceptionStatus.ProtocolError)
+                {
+                    HttpWebResponse resp = we.Response as HttpWebResponse;
+                    if (resp != null)
+                    {
+                        int code = (int)resp.StatusCode;
+                        // 超时、限流、服务端临时错误可重试；400/401/403/404/416 等永久错误不自动重试
+                        return code == 408 || code == 429 || code >= 500;
+                    }
+                }
+                if (we.Status == WebExceptionStatus.TrustFailure || we.Status == WebExceptionStatus.SecureChannelFailure) return false;
+                return true;
+            }
+
             void Part(int idx, string temp, string url)
             {
                 long start = 0, end = total > 0 ? total - 1 : 0;
@@ -1760,45 +1810,95 @@ namespace DesktopGrids
                 try
                 {
                     fs = new FileStream(temp, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
-                    fs.Seek(pos, SeekOrigin.Begin);
-                    HttpWebRequest rq = Req(url);
-                    bool askedRange = parts > 1 || pos > 0;
-                    if (askedRange)
+                    int attempts = 0;
+                    while (!stop)
                     {
-                        long to = total > 0 ? end : pos + 1024 * 1024 - 1;
-                        SetByteRange(rq, pos, to);
-                    }
-                    using (HttpWebResponse rs = (HttpWebResponse)rq.GetResponse())
-                    using (Stream st = rs.GetResponseStream())
-                    {
-                        // 请求了分片范围但服务器返回 200 全量内容：从偏移写入会错位，不能当成成功
-                        if (askedRange && total > 0 && (int)rs.StatusCode != 206)
+                        string err = "";
+                        bool retryable = true;
+                        try
                         {
-                            if (!stop) t.Message = "分片 " + (idx + 1) + "：服务器不支持断点续传（HTTP " + (int)rs.StatusCode + "）";
+                            HttpWebRequest rq = Req(url);
+                            bool askedRange = parts > 1 || pos > 0;
+                            if (askedRange)
+                            {
+                                long to = total > 0 ? end : pos + 1024 * 1024 - 1;
+                                SetByteRange(rq, pos, to);
+                            }
+                            using (HttpWebResponse rs = (HttpWebResponse)rq.GetResponse())
+                            using (Stream st = rs.GetResponseStream())
+                            {
+                                // 请求了分片范围但服务器返回 200 全量内容：从偏移写入会错位，不能当成成功
+                                if (askedRange && total > 0 && (int)rs.StatusCode != 206)
+                                {
+                                    fatalError = true;
+                                    err = "分片 " + (idx + 1) + "：服务器不支持断点续传（HTTP " + (int)rs.StatusCode + "）";
+                                    lastError = err;
+                                    if (!stop) t.Message = err;
+                                    return;
+                                }
+                                byte[] buf = new byte[64 * 1024];
+                                int n;
+                                while (!stop && (n = st.Read(buf, 0, buf.Length)) > 0)
+                                {
+                                    if (total > 0 && pos + n - 1 > end) n = (int)(end - pos + 1);
+                                    if (n <= 0) break;
+                                    Throttle(n);
+                                    lock (fileLock)
+                                    {
+                                        fs.Seek(pos, SeekOrigin.Begin);
+                                        fs.Write(buf, 0, n);
+                                    }
+                                    partDone[idx] += n;
+                                    Interlocked.Add(ref t.Done, n);
+                                    pos += n;
+                                    if (total > 0 && pos > end) break;
+                                }
+                            }
+                            if (stop) return;
+                            if (total > 0 && pos <= end)
+                            {
+                                // 连接提前断开/读到 EOF 但分片还没收满，从当前 pos 继续自动重试
+                                err = "分片 " + (idx + 1) + "：连接提前结束";
+                                retryable = true;
+                            }
+                            else
+                            {
+                                return;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            if (stop) return;
+                            retryable = IsRetryableHttpError(ex);
+                            err = "分片 " + (idx + 1) + "：" + ex.Message;
+                            if (!retryable)
+                            {
+                                fatalError = true;
+                                lastError = err;
+                                t.Message = err;
+                                return;
+                            }
+                        }
+
+                        attempts++;
+                        if (attempts > PartMaxRetries)
+                        {
+                            lastError = err;
+                            if (!stop) t.Message = err;
                             return;
                         }
-                        byte[] buf = new byte[16 * 1024];
-                        int n;
-                        while (!stop && (n = st.Read(buf, 0, buf.Length)) > 0)
+                        if (!stop)
                         {
-                            if (total > 0 && pos + n - 1 > end) n = (int)(end - pos + 1);
-                            if (n <= 0) break;
-                            Throttle(n);
-                            lock (fileLock)
-                            {
-                                fs.Seek(pos, SeekOrigin.Begin);
-                                fs.Write(buf, 0, n);
-                            }
-                            partDone[idx] += n;
-                            Interlocked.Add(ref t.Done, n);
-                            pos += n;
-                            if (total > 0 && pos > end) break;
+                            t.Message = "分片 " + (idx + 1) + "下载中断，正在自动重试（" + attempts + "/" + PartMaxRetries + "）...";
+                            int wait = Math.Min(4000, 800 * attempts);
+                            int slept = 0;
+                            while (!stop && slept < wait) { Thread.Sleep(100); slept += 100; }
                         }
                     }
                 }
                 catch (Exception ex)
                 {
-                    if (!stop) t.Message = "分片 " + (idx + 1) + "：" + ex.Message;
+                    if (!stop) { lastError = "分片 " + (idx + 1) + "：" + ex.Message; t.Message = lastError; }
                 }
                 finally { if (fs != null) { try { fs.Flush(); } catch { } fs.Close(); } }
             }
@@ -2873,7 +2973,7 @@ namespace DesktopGrids
             ok.Click += delegate
             {
                 DmData.SaveDir = dirBox.Text.Trim();
-                DmData.Connections = Int(connBox.Text, 1, 16, 8);
+                DmData.Connections = Int(connBox.Text, 1, 32, 16);
                 DmData.MaxTasks = Int(taskBox.Text, 1, 8, 3);
                 DmData.LimitKBs = Int(limitBox.Text, 0, 102400, 0);
                 DmData.EnsureDirs();
