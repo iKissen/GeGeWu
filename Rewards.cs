@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -1627,22 +1627,27 @@ namespace DesktopGrids
             search.TextChanged += delegate
             {
                 UpdateSearchHint();
-                Render();
+                // 搜索命中全部章节，左侧目录同步高亮「全部章节」，避免仍停在旧章节造成结果范围误解
+                if (search.Text.Trim().Length > 0 && nav != null && nav.SelectedIndex != 0)
+                    nav.SelectedIndex = 0;
+                else
+                    Render();
             };
 
             int bodyTop = Dpi.S(74);
             int bodyH = ClientSize.Height - Dpi.S(128);
             nav = new ManualNav();
-            nav.SetBounds(Dpi.S(22), bodyTop, Dpi.S(224), bodyH);
             List<string> navItems = new List<string>();
             navItems.Add(L("全部章节", "All chapters"));
             foreach (ManualChapter c in chapters) navItems.Add(c.Title);
             nav.SetItems(navItems);
-            nav.SetBounds(Dpi.S(22), bodyTop, Dpi.S(224), bodyH);
+            int navX = Dpi.S(22), navW = Dpi.S(172), navGap = Dpi.S(14);
+            int navH = Math.Min(bodyH, Dpi.S(44 + navItems.Count * 50 + 86));
+            nav.SetBounds(navX, bodyTop, navW, navH);
             Controls.Add(nav);
 
             canvas = new ManualCanvas();
-            canvas.SetBounds(Dpi.S(260), bodyTop, ClientSize.Width - Dpi.S(282), bodyH);
+            canvas.SetBounds(navX + navW + navGap, bodyTop, ClientSize.Width - (navX + navW + navGap) - navX, bodyH);
             Controls.Add(canvas);
 
             nav.SelectionChanged += delegate { Render(); };
@@ -1695,14 +1700,15 @@ namespace DesktopGrids
                 .Add("右键与刷新", "右键灵动岛可显隐组件、进偏好设置；页签右键可改名/删除，或一键刷新重新收桌面图标。", "refresh", "右键 刷新 偏好设置 隐藏 显示 重命名 删除 组件"));
 
             chapters.Add(new ManualChapter("2 · 灵动岛技巧", "消息、天气、提醒、分页与个人形象")
-                .Add("双色胶囊", "左段看时间/日期，右段聚合消息；支持格格提醒、微信、钉钉、飞书、QQ、格格传书等来源。", "messages", "双色 胶囊 消息 来源 微信 钉钉 飞书 QQ 格格传书 聚合")
+                .Add("双色胶囊", "收起态 168×38：左段看天气，右段聚合提醒 / 消息 / 时间；支持格格提醒、微信、钉钉、飞书、QQ、企业微信、格格传书等来源。单击展开 720 宽面板，图钉保持。", "messages", "双色 胶囊 形态 168 38 720 天气 消息 来源 微信 钉钉 飞书 QQ 企业微信 格格传书 聚合 图钉 展开")
+                .Add("胶囊配色与细线", "被窗口挡住先自动避让，无处可避收成 6px 细线；8 套双色配色（曜石黑·暖橙 / 珍珠白 / 樱花粉 / 薄荷绿 / 天青蓝 / 琥珀橙 / 星空紫 / 可可棕）右键切换，大小支持 80% / 100% / 140%。", "palette", "胶囊 配色 8 套 曜石黑 珍珠白 樱花粉 薄荷绿 天青蓝 琥珀橙 星空紫 可可棕 细线 避让 尺寸 80 100 140")
                 .Add("消息角标", "在偏好设置 → 通用调整来源与顺序；角标可切数字（1–9，超过显示 9+）或圆点。", "badge", "角标 数字 圆点 9+ 消息 顺序 通用 偏好设置 未读")
                 .Add("天气与着装", "天气页显示温度、空气质量、紫外线，并给出图形化穿搭建议；内网模式自动停用外网天气。", "weather", "天气 温度 空气质量 紫外线 着装 穿搭 内网 停用")
                 .Add("分页与滑条", "页面切换采用右侧竖列分页，不占正文；滑条只负责切换，去掉地图入口避免误触。", "pages", "分页 滑条 竖列 地图 误触 切换 页面 天气 待办")
                 .Add("格格提醒", "日历 + 待办双视图，可建一次性或重复提醒；到点通过桌面通知与灵动岛角标提示。", "reminders", "提醒 日历 待办 重复 通知 角标 新建 一次性")
                 .Add("音乐歌词", "格格音乐支持本地与在线歌词；播放时灵动岛音乐页会滚动显示歌词。", "music", "音乐 歌词 灵动岛 本地 在线 播放 滚动")
                 .Add("个人形象", "传书个人形象只能选内置四季男女立绘（春/夏/秋/冬），不允许自定义上传；头像可另换。", "person", "个人形象 四季 立绘 春 夏 秋 冬 头像 自定义 上传")
-                .Add("QQ 未读", "新增 QQ 消息来源，扫描 QQ 窗口标题里的未读数，聚合到灵动岛角标。", "qq", "QQ 未读 消息 角标 扫描 窗口 标题 聚合"));
+                .Add("QQ 与企业微信", "QQ 读取会话列表未读角标，企业微信读取左侧消息角标，聚合到灵动岛角标。", "qq", "QQ 企业微信 未读 消息 角标 扫描 角标 聚合"));
 
             chapters.Add(new ManualChapter("3 · 格格传书技巧", "内网聊天、大文件、隐私与兼容")
                 .Add("局域网直连", "同一局域网自动发现好友；文字、表情、截图、文件、文件夹、群聊、抖一抖都点对点直连。", "chuanshu", "局域网 传书 好友 聊天 表情 截图 文件 文件夹 群聊 抖一抖 点对点 内网 服务器")
@@ -1729,7 +1735,7 @@ namespace DesktopGrids
                 .Add("加速规则", "D 类可多次兑换、待激活、顺延使用；倍率取最高且封顶 2×，另记 bonus.ggdat 账本。", "boost", "加速 倍率 2x 2× 封顶 顺延 激活 bonus.ggdat 等级 待激活")
                 .Add("加密奖励包 .ggwr", "联系作者拿对应档位的 .ggwr 包，关于 → 高级导入；导入时自动扣分兑换并生效，积分不足会失败并提示原因、不扣分。", "ggwr", "ggwr 加密 奖励包 导入 高级 关于 自动兑换 扣分 积分不足 档位 uidHash AES HMAC 256 CBC SHA 指纹")
                 .Add("奖励包安全规则", "拒绝改后缀、普通 ZIP/JSON、过期、非本机、档位不匹配和重复核销；导入后表情/皮肤/铭牌立即生效。", "shield", "ggwr 安全 ZIP JSON 改后缀 过期 非本机 重复 核销 档位 表情 皮肤 铭牌 佩戴")
-                .Add("默认表情包", "内置十二生肖 48 枚 + 双旦 8 枚，不占积分、无需导入；聊天表情面板直接切换。", "emoji", "表情包 默认 十二生肖 48 双旦 8 免费 聊天 表情 面板 瑞兽")
+                .Add("默认表情包", "内置十二生肖 48 枚 + 双旦呈祥 30 枚动态表情包，不占积分、无需导入；聊天表情面板直接切换，悬停看文案。", "emoji", "表情包 默认 十二生肖 48 双旦 双旦呈祥 30 78 免费 聊天 表情 面板 瑞兽")
                 .Add("常见问题", "等级看签名 level.ggdat；搜不到好友先查同网段、防火墙和兼容模式；换电脑需重签 ggwr。", "faq", "常见问题 FAQ 等级 level.ggdat 搜不到好友 防火墙 兼容 换电脑 重签 ggwr 不丢 退回桌面"));
         }
 
@@ -1868,7 +1874,7 @@ namespace DesktopGrids
                 }
 
                 float cy = rr.Y + rr.Height / 2f;
-                float bx = rr.X + Dpi.S(15);
+                float bx = rr.X + Dpi.S(12);
                 RectangleF badge = new RectangleF(bx, cy - Dpi.S(10), Dpi.S(20), Dpi.S(20));
                 using (GraphicsPath gp = ManualArt.RoundPath(badge.X, badge.Y, badge.Width, badge.Height, badge.Width / 2f))
                 {
@@ -1889,7 +1895,7 @@ namespace DesktopGrids
                 {
                     sf.Alignment = StringAlignment.Near; sf.LineAlignment = StringAlignment.Center;
                     sf.Trimming = StringTrimming.EllipsisCharacter; sf.FormatFlags = StringFormatFlags.NoWrap;
-                    g.DrawString(txt, tf, tb, new RectangleF(bx + Dpi.S(28), rr.Y, rr.Right - (bx + Dpi.S(28)) - Dpi.S(6), rr.Height), sf);
+                    g.DrawString(txt, tf, tb, new RectangleF(bx + Dpi.S(25), rr.Y, rr.Right - (bx + Dpi.S(25)) - Dpi.S(4), rr.Height), sf);
                 }
                 y += rowH;
             }

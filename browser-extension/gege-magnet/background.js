@@ -42,7 +42,45 @@ async function badge(text, color) {
   }
 }
 
-chrome.downloads.onCreated.addListener(async function (item) {
+// 读取某个 URL 适用的浏览器 Cookie（含 HttpOnly），拼成 Cookie 请求头。
+// 仅用于把当前下载原样转交本机格格极磁，解决需要登录态的下载（如飞书、内网系统）在应用里 401 的问题。
+function cookiesForUrl(url) {
+  return new Promise(function (resolve) {
+    try {
+      if (!url || !chrome.cookies || !chrome.cookies.getAll) { resolve(""); return; }
+      chrome.cookies.getAll({ url: url }, function (list) {
+        try {
+          if (chrome.runtime.lastError || !list || !list.length) { resolve(""); return; }
+          var parts = [];
+          for (var i = 0; i < list.length; i++) parts.push(list[i].name + "=" + list[i].value);
+          resolve(parts.join("; "));
+        } catch (e) { resolve(""); }
+      });
+    } catch (e) { resolve(""); }
+  });
+}
+
+async function cookieHeaderFor(url, referer) {
+  var all = [];
+  var seen = {};
+  var urls = [url];
+  if (referer && /^https?:\/\//i.test(referer) && referer !== url) urls.push(referer);
+  for (var i = 0; i < urls.length; i++) {
+    var h = await cookiesForUrl(urls[i]);
+    if (!h) continue;
+    h.split(/;\s*/).forEach(function (kv) {
+      var eq = kv.indexOf("=");
+      if (eq <= 0) return;
+      var name = kv.substring(0, eq);
+      if (seen[name]) return;
+      seen[name] = true;
+      all.push(kv);
+    });
+  }
+  return all.join("; ");
+}
+
+async function handleDownloadCreated(item) {
   if (!item || handled.has(item.id)) return;
   const cfg = await getCfg();
   if (!cfg.enabled || !cfg.code) return;              // 默认关闭：未同意则完全放行
@@ -54,24 +92,51 @@ chrome.downloads.onCreated.addListener(async function (item) {
   if (!info || !info.enabled) return;                 // 本地服务没开或应用侧未同意：放行
 
   handled.add(item.id);
+  setTimeout(function () { handled.delete(item.id); }, 60000);
+
+  // 先暂停浏览器下载（可恢复），避免请求失败却已取消导致文件丢失
+  let paused = false;
+  try { await chrome.downloads.pause(item.id); paused = true; } catch (e) {}
+  let name = (item.filename || "").split(/[\\/]/).pop() || "";
   try {
-    await chrome.downloads.cancel(item.id);
-    const name = (item.filename || "").split(/[\\/]/).pop() || "";
+    const cur = await chrome.downloads.search({ id: item.id });
+    if (cur && cur[0]) {
+      if (cur[0].state === "complete") return;        // 小文件已下完，不重复接管
+      if (!name && cur[0].filename) name = (cur[0].filename.split(/[\\/]/).pop() || "");
+    }
+  } catch (e) {}
+
+  try {
+    const cookie = await cookieHeaderFor(url, item.referrer || "");
     const r = await fetchTimeout(base(cfg.port) + "/add", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-GGW-Key": cfg.code },
-      body: JSON.stringify({ url: url, filename: name, referer: item.referrer || "", ua: navigator.userAgent || "" })
+      body: JSON.stringify({
+        url: url,
+        filename: name,
+        referer: item.referrer || "",
+        ua: navigator.userAgent || "",
+        cookie: cookie
+      })
     }, 3000);
     if (!r.ok) {
-      // 转发失败时尽量恢复浏览器下载，避免丢文件
-      try { await chrome.downloads.resume(item.id); } catch (e) {}
+      // 转发失败：恢复浏览器下载，避免丢文件
+      if (paused) { try { await chrome.downloads.resume(item.id); } catch (e) {} }
       badge("!", "#d9534f");
     } else {
+      // 应用已接收任务，再取消浏览器里的重复下载
+      try { await chrome.downloads.cancel(item.id); } catch (e) {}
+      try { await chrome.downloads.removeFile(item.id); } catch (e) {}
       badge("↓", "#2f7de1");
     }
   } catch (e) {
-    try { await chrome.downloads.resume(item.id); } catch (e2) {}
+    if (paused) { try { await chrome.downloads.resume(item.id); } catch (e2) {} }
+    badge("!", "#d9534f");
   }
+}
+
+chrome.downloads.onCreated.addListener(function (item) {
+  handleDownloadCreated(item).catch(function () {});
 });
 
 chrome.runtime.onInstalled.addListener(function (details) {
@@ -133,10 +198,11 @@ async function forwardVideo(url, name, referer) {
   const info = await ping(cfg.port);
   if (!info || !info.enabled) return { ok: false, msg: "应用侧未开启接管" };
   try {
+    const cookie = await cookieHeaderFor(url, referer || "");
     const r = await fetchTimeout(base(cfg.port) + "/add", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-GGW-Key": cfg.code },
-      body: JSON.stringify({ url: url, filename: name || "", referer: referer || "", ua: navigator.userAgent || "", kind: "video" })
+      body: JSON.stringify({ url: url, filename: name || "", referer: referer || "", ua: navigator.userAgent || "", cookie: cookie, kind: "video" })
     }, 3000);
     return { ok: r.ok, msg: r.ok ? "已转发" : "转发失败" };
   } catch (e) {

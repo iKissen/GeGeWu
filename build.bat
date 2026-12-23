@@ -2,6 +2,8 @@
 setlocal
 set CSC=%WINDIR%\Microsoft.NET\Framework64\v3.5\csc.exe
 if not exist "%CSC%" set CSC=%WINDIR%\Microsoft.NET\Framework\v3.5\csc.exe
+set CSC4=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+if not exist "%CSC4%" set CSC4=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe
 set UIA=%ProgramFiles(x86)%\Reference Assemblies\Microsoft\Framework\v3.0
 if not exist "%UIA%\UIAutomationClient.dll" set UIA=%ProgramFiles%\Reference Assemblies\Microsoft\Framework\v3.0
 if not exist "%UIA%\UIAutomationClient.dll" (
@@ -202,6 +204,7 @@ echo [1/4] GeGeWu.exe
 /resource:res\share_todo.png,share_todo.png ^
 /resource:res\share_cs_users.png,share_cs_users.png ^
 /resource:res\share_cs_chat.png,share_cs_chat.png ^
+/resource:res\share_poster.png,share_poster.png ^
 /resource:skins\zodiac_emoji\zd_00.png,zd_00.png ^
 /resource:skins\zodiac_emoji\zd_01.png,zd_01.png ^
 /resource:skins\zodiac_emoji\zd_02.png,zd_02.png ^
@@ -250,7 +253,51 @@ echo [1/4] GeGeWu.exe
 /resource:skins\zodiac_emoji\zd_45.png,zd_45.png ^
 /resource:skins\zodiac_emoji\zd_46.png,zd_46.png ^
 /resource:skins\zodiac_emoji\zd_47.png,zd_47.png ^
-ChuanShu.cs DesktopGrids.cs Rewards.cs DownloadManager.cs BtEngine.cs Ed2kEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
+/resource:skins\festive_emoji\fd_00.png,fd_00.png ^
+/resource:skins\festive_emoji\fd_01.png,fd_01.png ^
+/resource:skins\festive_emoji\fd_02.png,fd_02.png ^
+/resource:skins\festive_emoji\fd_03.png,fd_03.png ^
+/resource:skins\festive_emoji\fd_04.png,fd_04.png ^
+/resource:skins\festive_emoji\fd_05.png,fd_05.png ^
+/resource:skins\festive_emoji\fd_06.png,fd_06.png ^
+/resource:skins\festive_emoji\fd_07.png,fd_07.png ^
+/resource:skins\festive_emoji\fd_08.png,fd_08.png ^
+/resource:skins\festive_emoji\fd_09.png,fd_09.png ^
+/resource:skins\festive_emoji\fd_10.png,fd_10.png ^
+/resource:skins\festive_emoji\fd_11.png,fd_11.png ^
+/resource:skins\festive_emoji\fd_12.png,fd_12.png ^
+/resource:skins\festive_emoji\fd_13.png,fd_13.png ^
+/resource:skins\festive_emoji\fd_14.png,fd_14.png ^
+/resource:skins\festive_emoji\fd_15.png,fd_15.png ^
+/resource:skins\festive_emoji\fd_16.png,fd_16.png ^
+/resource:skins\festive_emoji\fd_17.png,fd_17.png ^
+/resource:skins\festive_emoji\fd_18.png,fd_18.png ^
+/resource:skins\festive_emoji\fd_19.png,fd_19.png ^
+/resource:skins\festive_emoji\fd_20.png,fd_20.png ^
+/resource:skins\festive_emoji\fd_21.png,fd_21.png ^
+/resource:skins\festive_emoji\fd_22.png,fd_22.png ^
+/resource:skins\festive_emoji\fd_23.png,fd_23.png ^
+/resource:skins\festive_emoji\fd_24.png,fd_24.png ^
+/resource:skins\festive_emoji\fd_25.png,fd_25.png ^
+/resource:skins\festive_emoji\fd_26.png,fd_26.png ^
+/resource:skins\festive_emoji\fd_27.png,fd_27.png ^
+/resource:skins\festive_emoji\fd_28.png,fd_28.png ^
+/resource:skins\festive_emoji\fd_29.png,fd_29.png ^
+/resource:skins\festive_emoji\fd_04_closed.png,fd_04_closed.png ^
+/resource:skins\festive_emoji\fd_04_openempty.png,fd_04_openempty.png ^
+/resource:skins\festive_emoji\fd_04_apple.png,fd_04_apple.png ^
+/resource:skins\festive_emoji\fd_09_empty.png,fd_09_empty.png ^
+/resource:skins\festive_emoji\fd_09_gifts.png,fd_09_gifts.png ^
+/resource:skins\festive_emoji\fd_04_front.png,fd_04_front.png ^
+/resource:skins\festive_emoji\fd_09_front.png,fd_09_front.png ^
+/resource:skins\festive_emoji\fd_00_base.png,fd_00_base.png ^
+/resource:skins\festive_emoji\fd_00_arm.png,fd_00_arm.png ^
+/resource:skins\festive_emoji\fd_29_base.png,fd_29_base.png ^
+/resource:skins\festive_emoji\fd_29_burst1.png,fd_29_burst1.png ^
+/resource:skins\festive_emoji\fd_29_burst2.png,fd_29_burst2.png ^
+/resource:skins\festive_emoji\fd_03_base.png,fd_03_base.png ^
+/resource:skins\festive_emoji\fd_03_steam.png,fd_03_steam.png ^
+UserDataCodec.cs ConstAvatar.cs ChuanShu.cs DesktopGrids.cs Rewards.cs DownloadManager.cs BtEngine.cs Ed2kEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
 if errorlevel 1 goto err
 echo [2/4] GeGeWuGuard.exe
 "%CSC%" /nologo /target:winexe /codepage:65001 /out:GeGeWuGuard.exe /r:System.dll GeGeWuGuard.cs
@@ -259,9 +306,19 @@ echo [3/4] Uninstall.exe
 "%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /resource:app.ico,app.ico /out:Uninstall.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll Uninstall.cs
 if errorlevel 1 goto err
 echo [4/4] Setup.exe
-"%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /out:Setup.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll /resource:GeGeWu.exe,GeGeWu.exe /resource:GeGeWuGuard.exe,GeGeWuGuard.exe /resource:Uninstall.exe,Uninstall.exe /resource:app.ico,app.ico /resource:GeGeWu.exe.config,GeGeWu.exe.config /resource:Uninstall.exe.config,Uninstall.exe.config /resource:eula.txt,eula.txt /resource:browser-extension\gege-magnet\manifest.json,ext_manifest.json /resource:browser-extension\gege-magnet\background.js,ext_background.js /resource:browser-extension\gege-magnet\popup.html,ext_popup.html /resource:browser-extension\gege-magnet\popup.js,ext_popup.js /resource:browser-extension\gege-magnet\welcome.html,ext_welcome.html /resource:browser-extension\gege-magnet\README.md,ext_README.md /resource:browser-extension\gege-magnet\icons\icon16.png,ext_icon16.png /resource:browser-extension\gege-magnet\icons\icon48.png,ext_icon48.png /resource:browser-extension\gege-magnet\icons\icon128.png,ext_icon128.png Logo.cs Setup.cs
+"%CSC4%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /out:Setup.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll /resource:GeGeWu.exe,GeGeWu.exe /resource:GeGeWuGuard.exe,GeGeWuGuard.exe /resource:Uninstall.exe,Uninstall.exe /resource:app.ico,app.ico /resource:GeGeWu.exe.config,GeGeWu.exe.config /resource:GeGeWuGuard.exe.config,GeGeWuGuard.exe.config /resource:Uninstall.exe.config,Uninstall.exe.config /resource:eula.txt,eula.txt /resource:browser-extension\gege-magnet\manifest.json,ext_manifest.json /resource:browser-extension\gege-magnet\background.js,ext_background.js /resource:browser-extension\gege-magnet\popup.html,ext_popup.html /resource:browser-extension\gege-magnet\popup.js,ext_popup.js /resource:browser-extension\gege-magnet\welcome.html,ext_welcome.html /resource:browser-extension\gege-magnet\README.md,ext_README.md /resource:browser-extension\gege-magnet\icons\icon16.png,ext_icon16.png /resource:browser-extension\gege-magnet\icons\icon48.png,ext_icon48.png /resource:browser-extension\gege-magnet\icons\icon128.png,ext_icon128.png Logo.cs Setup.cs UserDataCodec.cs
+if errorlevel 1 goto err
+if not exist release mkdir release
+copy /Y Setup.exe release\GeGeWu.exe >nul
+if errorlevel 1 goto err
+echo [Win7] Setup35.exe
+"%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /out:Setup35.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll /resource:GeGeWu.exe,GeGeWu.exe /resource:GeGeWuGuard.exe,GeGeWuGuard.exe /resource:Uninstall.exe,Uninstall.exe /resource:app.ico,app.ico /resource:GeGeWu.exe.config,GeGeWu.exe.config /resource:GeGeWuGuard.exe.config,GeGeWuGuard.exe.config /resource:Uninstall.exe.config,Uninstall.exe.config /resource:eula.txt,eula.txt /resource:browser-extension\gege-magnet\manifest.json,ext_manifest.json /resource:browser-extension\gege-magnet\background.js,ext_background.js /resource:browser-extension\gege-magnet\popup.html,ext_popup.html /resource:browser-extension\gege-magnet\popup.js,ext_popup.js /resource:browser-extension\gege-magnet\welcome.html,ext_welcome.html /resource:browser-extension\gege-magnet\README.md,ext_README.md /resource:browser-extension\gege-magnet\icons\icon16.png,ext_icon16.png /resource:browser-extension\gege-magnet\icons\icon48.png,ext_icon48.png /resource:browser-extension\gege-magnet\icons\icon128.png,ext_icon128.png Logo.cs Setup.cs UserDataCodec.cs
+if errorlevel 1 goto err
+copy /Y Setup35.exe release\GeGeWu-Win7.exe >nul
 if errorlevel 1 goto err
 echo.
+echo Release: release\GeGeWu.exe (Win10/11, .NET 4.x built in)
+echo Release: release\GeGeWu-Win7.exe (Win7 SP1, .NET 3.5 built in)
 echo Build OK
 exit /b 0
 :err

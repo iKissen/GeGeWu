@@ -24,6 +24,18 @@ static class Music
     public static string LrcPrev = "", LrcNow = "", LrcNext = "";
     public static string[] PlaylistNames = new string[0];
     public static Action Toggle, Next, Prev;
+    public static int PlayMode { get { return ((AppData.MusicPlayMode % 3) + 3) % 3; } }
+
+    public static void CyclePlayMode()
+    {
+        EnsureEngine();
+        if (form != null) form.CyclePlayModePublic();
+        else
+        {
+            AppData.MusicPlayMode = (PlayMode + 1) % 3;
+            AppData.SaveSettings();
+        }
+    }
 
     // 隐藏实例：灵动岛内嵌音乐页直接使用引擎，不再弹出独立播放器窗口
     public static void EnsureEngine()
@@ -100,12 +112,14 @@ class MusicForm : Form
     readonly List<string> playlist = new List<string>();
     ComboBox combo, skinCombo;
     Label now, artist, lrcPrev, lrcNow, lrcNext, time;
-    GlassButton playBtn, prevBtn, stopBtn, nextBtn, menuBtn;
+    GlassButton playBtn, prevBtn, stopBtn, nextBtn, modeBtn, menuBtn;
+    ToolTip modeTip;
     GlassSlider seek, vol;
     WidgetPalette pal;
     readonly string[] skinKeys = { "lilac", "vermilion", "cloud", "blue", "sand", "night" };
     Timer tick;
     bool opened, playing, paused, dragging, suppressCombo;
+    readonly Random rng = new Random();
     int index = -1;
     long lengthMs;
     List<LrcLine> lrc = new List<LrcLine>();
@@ -206,14 +220,19 @@ class MusicForm : Form
         playBtn.Font = new Font("Microsoft YaHei", 12f, FontStyle.Bold);
         stopBtn = Transport("■");
         nextBtn = Transport("⏭");
-        prevBtn.Click += delegate { PlayAt(index - 1); };
+        modeBtn = Transport("→");
+        modeBtn.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+        prevBtn.Click += delegate { PlayPrev(); };
         playBtn.Click += delegate { TogglePlay(); };
         stopBtn.Click += delegate { Stop(); };
-        nextBtn.Click += delegate { PlayAt(index + 1); };
+        nextBtn.Click += delegate { PlayNext(); };
+        modeBtn.Click += delegate { CyclePlayModePublic(); };
         Music.Toggle = delegate { TogglePlay(); };
-        Music.Next = delegate { PlayAt(index + 1); };
-        Music.Prev = delegate { PlayAt(index - 1); };
-        Controls.Add(prevBtn); Controls.Add(playBtn); Controls.Add(stopBtn); Controls.Add(nextBtn);
+        Music.Next = delegate { PlayNext(); };
+        Music.Prev = delegate { PlayPrev(); };
+        modeTip = new ToolTip();
+        Controls.Add(prevBtn); Controls.Add(playBtn); Controls.Add(stopBtn); Controls.Add(nextBtn); Controls.Add(modeBtn);
+        UpdateModeButton();
 
         combo = new ComboBox();
         combo.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -288,6 +307,67 @@ class MusicForm : Form
     public void AddFilesPublic() { AddFiles(); }
     public void AddFolderPublic() { AddFolder(); }
     public void PlayIndexPublic(int i) { PlayAt(i); }
+
+    public void CyclePlayModePublic()
+    {
+        AppData.MusicPlayMode = (Music.PlayMode + 1) % 3;
+        AppData.SaveSettings();
+        UpdateModeButton();
+        Invalidate();
+    }
+
+    void UpdateModeButton()
+    {
+        if (modeBtn == null) return;
+        int m = Music.PlayMode;
+        modeBtn.Text = m == 0 ? "→" : (m == 1 ? "⇄" : "↻");
+        if (modeTip != null)
+        {
+            string key = m == 0 ? "islandMusicTipModeSeq" : (m == 1 ? "islandMusicTipModeShuffle" : "islandMusicTipModeRepeat");
+            modeTip.SetToolTip(modeBtn, I18n.T(key));
+        }
+    }
+
+    int RandomIndex(int count)
+    {
+        if (count <= 1) return 0;
+        if (index < 0 || index >= count) return rng.Next(count);
+        int r = rng.Next(count - 1);
+        if (r >= index) r++;
+        return r;
+    }
+
+    int NextIndex(bool fromEnd)
+    {
+        int n = playlist.Count;
+        if (n <= 0) return -1;
+        int m = Music.PlayMode;
+        if (fromEnd && m == 2) return index >= 0 && index < n ? index : 0;
+        if (m == 1) return RandomIndex(n);
+        if (index < 0) return 0;
+        return (index + 1) % n;
+    }
+
+    int PrevIndex()
+    {
+        int n = playlist.Count;
+        if (n <= 0) return -1;
+        if (Music.PlayMode == 1) return RandomIndex(n);
+        if (index < 0) return 0;
+        return (index - 1 + n) % n;
+    }
+
+    void PlayNext()
+    {
+        if (playlist.Count == 0) return;
+        PlayAt(NextIndex(false));
+    }
+
+    void PlayPrev()
+    {
+        if (playlist.Count == 0) return;
+        PlayAt(PrevIndex());
+    }
     public void SeekRatioPublic(float ratio)
     {
         if (!opened || lengthMs <= 0) return;
@@ -346,6 +426,7 @@ class MusicForm : Form
         playBtn.SetBounds(x, by - Dpi.S(2), Dpi.S(52), Dpi.S(38)); x += Dpi.S(52) + bgap;
         stopBtn.SetBounds(x, by, Dpi.S(34), bh); x += Dpi.S(34) + bgap;
         nextBtn.SetBounds(x, by, Dpi.S(38), bh); x += Dpi.S(38) + bgap + Dpi.S(6);
+        modeBtn.SetBounds(x, by, Dpi.S(34), bh); x += Dpi.S(34) + bgap + Dpi.S(6);
         vol.SetBounds(x, by + Dpi.S(6), Math.Max(Dpi.S(60), w - x - pad), Dpi.S(22));
 
         int cy = oy + Dpi.S(202);
@@ -360,14 +441,25 @@ class MusicForm : Form
 
     void AddFiles()
     {
-        using (OpenFileDialog d = new OpenFileDialog())
+        // 被灵动岛文档收纳的桌面文件带隐藏属性，默认不会出现在系统文件选择框里；
+        // 打开选择框期间临时放出桌面上的音频文件，选完立即恢复隐藏并默认定位到桌面。
+        string[] audioExts = { ".mp3", ".wav", ".wma", ".m4a", ".aac", ".flac" };
+        List<string> revealed = AppData.TempRevealHiddenDesktopFiles(audioExts);
+        try
         {
-            d.Title = I18n.T("musicAdd");
-            d.Filter = "音频|*.mp3;*.wav;*.wma;*.m4a;*.aac;*.flac";
-            d.Multiselect = true;
-            if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
-            AddPaths(d.FileNames, true);
+            using (OpenFileDialog d = new OpenFileDialog())
+            {
+                d.Title = I18n.T("musicAdd");
+                d.Filter = "音频|*.mp3;*.wav;*.wma;*.m4a;*.aac;*.flac";
+                d.Multiselect = true;
+                try { d.InitialDirectory = AppData.Desktop; } catch { }
+                if (d.ShowDialog(Visible ? this : null) != DialogResult.OK) return;
+                AppData.ReHideTempRevealedFiles(revealed);
+                revealed = null;
+                AddPaths(d.FileNames, true);
+            }
         }
+        finally { if (revealed != null) AppData.ReHideTempRevealedFiles(revealed); }
     }
 
     void AddFolder()
@@ -945,7 +1037,7 @@ class MusicForm : Form
             time.Text = Fmt(pos) + " / " + Fmt(lengthMs);
             UpdateLrc(pos);
             bool ended = (UseWmp && wmp.IsEnded) || pos >= lengthMs - 250;
-            if (playing && !paused && ended) PlayAt(index + 1);
+            if (playing && !paused && ended) PlayAt(NextIndex(true));
         }
     }
 

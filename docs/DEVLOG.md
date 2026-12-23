@@ -756,3 +756,13 @@ I18n 新增 `csNickRank`（中英文）。部署 `%LOCALAPPDATA%\GeGeWu\格格�
 - 改法（`Island.cs`）：窗体加 `WS_EX_LAYERED`，新增 `EnsureDib / Present / Snapshot / Render`：每帧画进 32bpp DIB（`CreateDIBSection`）再 `UpdateLayeredWindow`（ULW_ALPHA）整窗贴出；删掉 `ApplyRegion` 与 `SetRoundRegion` 调用，圆角/描边由 GDI+ 抗锯齿 + 每像素 alpha 决定；文字在分层窗上改用 `TextRenderingHint.AntiAlias`；透明区域点击自动穿透，点击/拖拽/悬停逻辑不变；DIB 缓存只在尺寸变化时重建，`Dispose` 时释放。
 - 探针（`IslandProbe`）：`Shot` 对 `IslandForm` 改走 `Snapshot()`（ULW 窗 PrintWindow 不可靠，Palette 截图现为带 alpha 的 PNG）；新增第 12 节 9 项断言（无 Region、四角 alpha=0、中心 alpha=255、展开圆角 59 / 胶囊圆角 41 个半透明过渡像素）→ **70 PASS / 0 FAIL**；`_layout_probe/island_corner_fix.png` 为放大前后对比图（`make_corner_fix.ps1` 生成）。
 - 回归：`build.bat` OK（GeGeWu.exe 10,932,224 字节，MD5 FA5A8DE44B0E716741C31183AEE0B44F）；DockProbe 87/0、DockGridViewProbe 27/0、SearchBoxProbe 6/0；已安装版已同步同 MD5。
+## 2026-12-22 移机用户数据包 v2：口令加密 + 防重放 + 头像迁移 + 安装器导入
+
+- 方案 1+2+3+5（按用户要求“有密码但不繁琐”）：新增公共源码 `UserDataCodec.cs`，同时编译进 `GeGeWu.exe` 与 `Setup.exe`。
+  - ① 导出时单输入框设置迁移口令（4~64 位，可勾选显示，不要求重复输入 / 二次确认）：PBKDF2-HMAC-SHA256（50,000 次）派生 32B 加密密钥 + 32B MAC 密钥，AES-256-CBC（随机 16B salt/IV）+ HMAC-SHA256（Encrypt-then-MAC）；外壳 `GGWU-DATA2` 仅含算法头、salt、iv、密文、mac，内层 `GGWU-PAY1` 明文清单含随机 32 位包 ID、导出时间、逐文件 SHA1。
+  - ② 导入时单输入框输入口令；错口令 / 篡改 / 非合法包统一提示「口令错误或数据包无效」（不区分原因）；旧版无口令明文 `GGWU-DATA1` 明确停用并提示旧机升级后重新导出。
+  - ③ 导入成功后把包 ID 写入 `%LOCALAPPDATA%\GeGeWu\imported_packs.txt`（在 `data` 外，不会被下次导出带走）；同机重复导入直接拒绝（主程序与安装器共用同一记录文件）。
+  - ⑤ 自定义头像（`Root\avatars\avatar.png` 或历史安装目录头像）以 `profile/avatar.png` 收进包内；导入落地到新机 `Root\avatars\avatar.png` 并改写 `settings.ini` 的 `csAvatar` 路径；`Setup.exe` 安装完成页新增「导入旧机数据」按钮（与「立即体验」并排，选 `.ggwu` → 输口令 → 恢复，备份与校验逻辑共用 `UserDataCodec.cs`）。
+- 迁移包仍是 24MB/文件上限，跳过 `.bak/.log/.tmp/~$`；`level.ggdat` 仍由 `LevelVault.ValidateBlob` 二次验签后才落地；导入前仍自动备份 `data_backup_<时间戳>`。
+- 探针 `_test/UserDataProbe.cs`：**41 PASS / 0 FAIL**（PBKDF2-SHA256 标准向量、无明文泄漏、短口令拒绝、错口令/空口令/改密文/改 MAC/改迭代次数全拒、旧明文包识别并拒绝、正确口令解析、头像与中文子目录恢复、settings.ini 路径改写、备份、包 ID 防重放、二次导出不带 imported_packs、连续点号文件名保留、路径穿越仍拒绝、安装器共用 helper、口令框可实例化）；`_test/SetupProbe.cs` 渲染完成页与口令框并断言「立即体验」488px + 「导入旧机数据」176px 并排不重叠、取消按钮隐藏。
+- 文档同步：`README.md`、`ARCHITECTURE.md`、`使用说明.txt`、`docs/DEVLOG.md`；`build.bat` 与 `_test/pack.py` 源文件清单加入 `UserDataCodec.cs`。

@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using DesktopGrids;
 
 namespace GeGeWuSetup
 {
@@ -72,10 +73,13 @@ namespace GeGeWuSetup
 
         public static void KillApp()
         {
+            // 发布包可能改名为 GeGeWu.exe，进程名与主程序候选名相同；先排除安装包自身，避免静默退出
+            int selfPid = Process.GetCurrentProcess().Id;
             foreach (string n in new string[] { "GeGeWu", "格格坞" })
             {
                 foreach (Process p in Process.GetProcessesByName(n))
                 {
+                    if (p.Id == selfPid) continue;
                     try { p.Kill(); p.WaitForExit(3000); } catch { }
                 }
             }
@@ -120,6 +124,82 @@ namespace GeGeWuSetup
             try { cb(percent, message); } catch { }
         }
 
+        static bool HasNetFx4()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full"))
+                {
+                    if (k != null)
+                    {
+                        object v = k.GetValue("Release");
+                        if (v != null && Convert.ToInt32(v) >= 378389) return true;
+                    }
+                }
+            }
+            catch { }
+            try { if (Environment.Version.Major >= 4) return true; } catch { }
+            return false;
+        }
+
+        static bool HasNetFx35()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5"))
+                {
+                    if (k != null)
+                    {
+                        object v = k.GetValue("Install");
+                        if (v != null && Convert.ToInt32(v) == 1) return true;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v2.0.50727"))
+                {
+                    if (k != null)
+                    {
+                        object v = k.GetValue("Install");
+                        if (v != null && Convert.ToInt32(v) == 1) return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        static bool TryAutoEnableNetFx35()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo("dism.exe", "/Online /Enable-Feature /FeatureName:NetFx3 /All /NoRestart");
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    p.WaitForExit();
+                    return p.ExitCode == 0 || p.ExitCode == 3010;
+                }
+            }
+            catch { return false; }
+        }
+
+        static bool EnsureRuntime(ProgressHandler progress, out string err)
+        {
+            err = "";
+            if (HasNetFx4() || HasNetFx35()) return true;
+            Report(progress, 2, "正在自动安装 .NET Framework 3.5…");
+            try { File.AppendAllText(LogPath, DateTime.Now + " 未检测到 .NET 4.x/3.5，尝试自动启用 NetFx3\r\n", Encoding.UTF8); } catch { }
+            if (TryAutoEnableNetFx35()) return true;
+            err = "未检测到 .NET Framework 4.x 或 3.5，自动安装失败。请安装 .NET Framework 4.8 后重试。";
+            return false;
+        }
+
         public static string Install(string dir, bool autostart, bool desktop, out string msg)
         {
             return Install(dir, autostart, desktop, out msg, null);
@@ -130,6 +210,9 @@ namespace GeGeWuSetup
             msg = "";
             try
             {
+                Report(progress, 2, "正在检查 .NET 运行环境…");
+                string rtErr;
+                if (!EnsureRuntime(progress, out rtErr)) { msg = rtErr; return "fail"; }
                 Report(progress, 3, "正在准备安装环境…");
                 KillApp();
                 Report(progress, 12, "正在创建安装目录…");
@@ -138,9 +221,10 @@ namespace GeGeWuSetup
                 Report(progress, 24, "正在释放主程序…");
                 if (!Extract("GeGeWu.exe", mainPath)) { msg = "安装包缺少主程序资源"; return "fail"; }
                 Extract("GeGeWuGuard.exe", Path.Combine(dir, "GeGeWuGuard.exe"));
+                Extract("GeGeWuGuard.exe.config", Path.Combine(dir, "GeGeWuGuard.exe.config"));
                 Extract("Uninstall.exe", Path.Combine(dir, "Uninstall.exe"));
                 Extract("app.ico", Path.Combine(dir, "app.ico"));
-                // .NET 运行配置：Win7 用自带的 3.5，只有 4.x 的机器自动滚到 4.x
+                // .NET 运行配置：优先使用 Win10/11 自带的 4.x，Win7 未装 4.x 时回落自带的 2.0/3.5
                 Extract("GeGeWu.exe.config", Path.Combine(dir, MainConfig));
                 Extract("Uninstall.exe.config", Path.Combine(dir, "Uninstall.exe.config"));
                 Extract("eula.txt", Path.Combine(dir, "使用协议.txt"));
@@ -318,15 +402,37 @@ namespace GeGeWuSetup
         }
     }
 
-    // 完全自绘按钮：屏蔽 Button 默认的边框与焦点虚线，只走 Painted 回调
-    class CleanButton : Button
+    // 完全自绘按钮：不继承原生 Button，避免系统在圆角外再画一圈方角边框
+    class CleanButton : Control
     {
         public PaintEventHandler Painted;
+
+        public CleanButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw
+                | ControlStyles.Selectable | ControlStyles.StandardClick, true);
+            TabStop = true;
+            Cursor = Cursors.Hand;
+        }
+
         protected override bool ShowFocusCues { get { return false; } }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             if (Painted != null) Painted(this, e);
             else base.OnPaint(e);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (Enabled && (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space))
+            {
+                e.Handled = true;
+                OnClick(EventArgs.Empty);
+                return;
+            }
+            base.OnKeyDown(e);
         }
     }
 
@@ -488,7 +594,7 @@ namespace GeGeWuSetup
 
         TextBox path;
         Panel pathBox;
-        CleanButton browse, install, cancel;
+        CleanButton browse, install, cancel, importOld;
         NiceCheck auto, desk, agree;
         Label status, pctLabel, lblPath;
         LinkLabel link;
@@ -831,8 +937,6 @@ namespace GeGeWuSetup
             install.Text = "立即安装";
             install.Location = new Point(40, 556);
             install.Size = new Size(488, 48);
-            install.FlatStyle = FlatStyle.Flat;
-            install.FlatAppearance.BorderSize = 0;
             install.BackColor = Surface;
             install.Font = new Font("Microsoft YaHei", 12f, FontStyle.Bold);
             install.ForeColor = PrimaryText;
@@ -875,6 +979,13 @@ namespace GeGeWuSetup
             cancel.Click += delegate { Close(); };
             Controls.Add(cancel);
 
+            importOld = MakeGhostButton("导入旧机数据", 10.5f);
+            importOld.Location = new Point(544, 556);
+            importOld.Size = new Size(176, 48);
+            importOld.Visible = false;
+            importOld.Click += delegate { ImportOldData(); };
+            Controls.Add(importOld);
+
             animTimer = new System.Windows.Forms.Timer();
             animTimer.Interval = 33;
             animTimer.Tick += delegate { OnAnimTick(); };
@@ -898,8 +1009,6 @@ namespace GeGeWuSetup
         {
             CleanButton b = new CleanButton();
             b.Text = text;
-            b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderSize = 0;
             b.BackColor = Surface;
             b.ForeColor = GhostText;
             b.Font = new Font("Microsoft YaHei", fontSize);
@@ -944,8 +1053,8 @@ namespace GeGeWuSetup
             if (status != null) { status.BackColor = Surface; status.ForeColor = Hint; }
             if (pctLabel != null) { pctLabel.BackColor = Surface; pctLabel.ForeColor = Primary2; }
             if (progressPanel != null) { progressPanel.BackColor = Surface; progressPanel.Invalidate(); }
-            Button[] bs = new Button[] { browse, install, cancel };
-            foreach (Button b in bs) { if (b == null) continue; b.BackColor = Surface; b.ForeColor = TextColor; b.Invalidate(); }
+            CleanButton[] bs = new CleanButton[] { browse, install, cancel, importOld };
+            foreach (CleanButton b in bs) { if (b == null) continue; b.BackColor = Surface; b.ForeColor = TextColor; b.Invalidate(); }
             Refresh();
         }
 
@@ -1054,6 +1163,7 @@ namespace GeGeWuSetup
             SetInputsEnabled(false);
             cancel.Enabled = false;
             cancel.Invalidate();
+            if (importOld != null) { importOld.Visible = false; importOld.Enabled = true; }
             install.Enabled = false;
             install.Tag = false;
             install.Text = "安装中 0%";
@@ -1091,10 +1201,19 @@ namespace GeGeWuSetup
                 install.Enabled = true;
                 install.Text = "立即体验";
                 install.Location = new Point(40, 556);
-                install.Size = new Size(680, 48);
+                install.Size = new Size(488, 48);
                 install.Tag = false;
                 install.Invalidate();
                 cancel.Visible = false;
+                if (importOld != null)
+                {
+                    importOld.Text = "导入旧机数据";
+                    importOld.Enabled = true;
+                    importOld.Visible = true;
+                    importOld.Tag = false;
+                    importOld.Invalidate();
+                }
+                status.Text = "安装完成，点击「立即体验」启动格格坞；换机可先导入旧机数据包";
                 progressPanel.Invalidate();
             }
             else
@@ -1110,10 +1229,102 @@ namespace GeGeWuSetup
                 SetInputsEnabled(true);
                 cancel.Enabled = true;
                 cancel.Invalidate();
+                if (importOld != null) importOld.Visible = false;
                 status.Text = "安装失败：" + workerError;
                 MessageBox.Show("安装失败：" + workerError, Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             Refresh();
+        }
+
+        // 安装完成页：从旧机导出的加密数据包（.ggwu）恢复用户数据与自定义头像
+        void ImportOldData()
+        {
+            if (phase != Phase.Done) return;
+            string file = "";
+            using (OpenFileDialog d = new OpenFileDialog())
+            {
+                d.Title = "选择旧机导出的用户数据包";
+                d.Filter = "GeGeWu user data (*.ggwu)|*.ggwu|All files (*.*)|*.*";
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                file = d.FileName;
+            }
+            try
+            {
+                string head = "";
+                using (StreamReader sr = new StreamReader(file, Encoding.UTF8, true))
+                {
+                    char[] buf = new char[32];
+                    int n = sr.Read(buf, 0, buf.Length);
+                    head = new string(buf, 0, n);
+                }
+                if (head.Replace("\r\n", "\n").TrimStart('\uFEFF').StartsWith(UserDataCrypto.LegacyMagic))
+                {
+                    MessageBox.Show("旧版明文数据包已停用，请在旧机升级格格坞后重新导出加密数据包。", Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                string pwd;
+                using (DataPackPassForm pf = new DataPackPassForm(
+                    "导入旧机数据", "请输入旧机导出数据包时设置的迁移口令。", "下一步", !dark))
+                {
+                    if (pf.ShowDialog(this) != DialogResult.OK) return;
+                    pwd = pf.Password;
+                }
+                UserDataPackage pkg = null;
+                Cursor oldCur = Cursor;
+                Cursor = Cursors.WaitCursor;
+                try
+                {
+                    string text = File.ReadAllText(file, Encoding.UTF8);
+                    if (UserDataCrypto.LooksLegacy(text))
+                    {
+                        MessageBox.Show("旧版明文数据包已停用，请在旧机升级格格坞后重新导出加密数据包。", Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    string err;
+                    string plain = UserDataCrypto.DecryptPackage(pwd, text, out err);
+                    if (plain != null) pkg = UserDataPackage.Parse(plain, out err);
+                    if (pkg == null)
+                    {
+                        MessageBox.Show(UserDataCrypto.BadMessage, Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                }
+                finally { Cursor = oldCur; }
+
+                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GeGeWu");
+                if (UserDataApply.IsUsed(root, pkg.Id))
+                {
+                    MessageBox.Show("该数据包已在本机导入过，不能重复导入。", Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                string dataRoot = Path.Combine(root, "data");
+                int failed; bool avatar;
+                Cursor = Cursors.WaitCursor;
+                try
+                {
+                    UserDataApply.Backup(root, dataRoot);
+                    UserDataApply.ApplyFiles(pkg, root, dataRoot, out failed, out avatar);
+                    if (failed == 0) UserDataApply.MarkUsed(root, pkg.Id);
+                }
+                finally { Cursor = oldCur; }
+                if (failed > 0)
+                {
+                    MessageBox.Show("导入未完成：" + failed + " 个文件写入失败，请检查磁盘权限后重试。", Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                status.Text = "已导入旧机数据 " + pkg.Files.Count + " 个文件" + (avatar ? "（含自定义头像）" : "") + "，点击「立即体验」启动";
+                importOld.Text = "已导入旧机数据";
+                importOld.Enabled = false;
+                importOld.Tag = false;
+                importOld.Invalidate();
+                Refresh();
+                MessageBox.Show("导入成功：已恢复 " + pkg.Files.Count + " 个文件" + (avatar ? "（含自定义头像）" : "") + "。\n点击「立即体验」启动格格坞。",
+                    Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("导入失败：" + ex.Message, Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
         }
 
         // ---------------- 轮播动画 ----------------
@@ -1183,7 +1394,7 @@ namespace GeGeWuSetup
         }
 
         // ---------------- 按钮与进度条绘制 ----------------
-        void PaintPrimaryButton(Button b, PaintEventArgs e)
+        void PaintPrimaryButton(CleanButton b, PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -1214,7 +1425,7 @@ namespace GeGeWuSetup
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
 
-        void PaintGhostButton(Button b, PaintEventArgs e)
+        void PaintGhostButton(CleanButton b, PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -1781,7 +1992,7 @@ namespace GeGeWuSetup
             }
             catch (Exception ex)
             {
-                File.AppendAllText(Inst.LogPath, DateTime.Now + " setup crash: " + ex + "\r\n", Encoding.UTF8);
+                try { File.AppendAllText(Inst.LogPath, DateTime.Now + " setup crash: " + ex + "\r\n", Encoding.UTF8); } catch { }
                 MessageBox.Show(ex.ToString(), Inst.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }

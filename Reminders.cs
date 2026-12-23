@@ -192,8 +192,10 @@ class WallCalendar : Control
     HashSet<DateTime> marks = new HashSet<DateTime>();
     HashSet<DateTime> festivals = new HashSet<DateTime>();
     Dictionary<DateTime, string> festTags = new Dictionary<DateTime, string>();
+    Dictionary<DateTime, CsDay> cellWeather = new Dictionary<DateTime, CsDay>();
     Rectangle prevR, nextR, modeMonthR, modeWeekR, yearPrevR, yearNextR;
     bool hotPrev, hotNext;
+    readonly List<KeyValuePair<Rectangle, DateTime>> weekHits = new List<KeyValuePair<Rectangle, DateTime>>();
     public int ViewMode;         // 0 月视图 / 1 周视图
     public DateTime DisplayMonth { get { return month; } }
     public DateTime WeekOf { get { return WeekStart(selected); } }
@@ -218,6 +220,21 @@ class WallCalendar : Control
         Invalidate();
     }
 
+    public void SetWeather(CsWeatherInfo w)
+    {
+        cellWeather = new Dictionary<DateTime, CsDay>();
+        if (w != null && w.Daily != null)
+        {
+            DateTime t0 = DateTime.Today;
+            foreach (CsDay d in w.Daily)
+            {
+                DateTime dd = d.Date.Date;
+                if (dd >= t0 && dd <= t0.AddDays(7)) cellWeather[dd] = d;
+            }
+        }
+        Invalidate();
+    }
+
     public void SetFestivals(IEnumerable<DateTime> days)
     {
         festivals = new HashSet<DateTime>();
@@ -225,9 +242,12 @@ class WallCalendar : Control
         if (days != null)
             foreach (DateTime d in days)
             {
-                festivals.Add(d.Date);
                 List<CalEvent> evs = CalendarData.ForDate(d.Date);
-                if (evs.Count > 0) festTags[d.Date] = ShortTag(evs[0].Name);
+                if (evs.Count > 0)
+                {
+                    festivals.Add(d.Date);
+                    festTags[d.Date] = ShortTag(evs[0].Name);
+                }
             }
         Invalidate();
     }
@@ -332,13 +352,24 @@ class WallCalendar : Control
         int wd = Dpi.S(30);
         Rectangle grid = new Rectangle(paper.X, paper.Y + head + wd, paper.Width, paper.Height - head - wd - Dpi.S(8));
         if (!grid.Contains(p)) return null;
-        int col = (p.X - grid.X) * 7 / Math.Max(1, grid.Width);
         if (ViewMode == 1)
-            return (col >= 0 && col <= 6) ? WeekStart(selected).AddDays(col) : (DateTime?)null;
+        {
+            int chh = Math.Max(1, grid.Height / 6);
+            Rectangle strip = new Rectangle(grid.X, grid.Y, grid.Width, chh);
+            if (strip.Contains(p))
+            {
+                int col = (p.X - grid.X) * 7 / Math.Max(1, grid.Width);
+                return (col >= 0 && col <= 6) ? WeekStart(selected).AddDays(col) : (DateTime?)null;
+            }
+            foreach (KeyValuePair<Rectangle, DateTime> kv in weekHits)
+                if (kv.Key.Contains(p)) return kv.Value;
+            return null;
+        }
+        int col2 = (p.X - grid.X) * 7 / Math.Max(1, grid.Width);
         int row = (p.Y - grid.Y) * 6 / Math.Max(1, grid.Height);
-        if (col < 0 || col > 6 || row < 0 || row > 5) return null;
+        if (col2 < 0 || col2 > 6 || row < 0 || row > 5) return null;
         int lead = (int)month.DayOfWeek;               // 周日开头
-        return month.AddDays(row * 7 + col - lead);
+        return month.AddDays(row * 7 + col2 - lead);
     }
 
     public static bool Memorial;  // 国家公祭日：整历黑白
@@ -454,10 +485,10 @@ class WallCalendar : Control
         if (ViewMode == 1)
         {
             DateTime ws = WeekStart(selected), we = ws.AddDays(6);
-            using (Font rf2 = new Font("SimSun", Dpi.S(15), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font rf2 = new Font("SimSun", Dpi.S(11), FontStyle.Bold, GraphicsUnit.Pixel))
             using (SolidBrush rb2 = new SolidBrush(Color.FromArgb(90, 76, 64)))
-                g.DrawString(ws.ToString("M/d") + " – " + we.ToString("M/d"), rf2, rb2,
-                    paper.X + modeWeekR.Right + Dpi.S(12), paper.Y + Dpi.S(74));
+                g.DrawString(ws.ToString("M/d") + "–" + we.ToString("M/d"), rf2, rb2,
+                    paper.X + modeWeekR.Right + Dpi.S(7), paper.Y + Dpi.S(77));
         }
 
         // 星期行
@@ -500,63 +531,111 @@ class WallCalendar : Control
             {
                 DateTime d = firstCell.AddDays(r * 7 + c);
                 Rectangle cell = new Rectangle(paper.X + c * cw, top + r * chh, cw, chh);
-                bool other = d.Month != month.Month;
-                bool weekend = c == 0 || c == 6;
-                bool sel = d == selected;
-                bool today = d == DateTime.Today;
-                if (sel)
+                DrawDayCell(g, cell, d, d.Month != month.Month, c == 0 || c == 6);
+            }
+        }
+    }
+
+    // 单个日期格：选中/今天用方形徽标；含天气、节日短标签与待办圆点（月视图与周视图共用）
+    void DrawDayCell(Graphics g, Rectangle cell, DateTime d, bool other, bool weekend)
+    {
+        bool sel = d == selected;
+        bool today = d == DateTime.Today;
+        CsDay wd;
+        bool hasWx = cellWeather.TryGetValue(d.Date, out wd) && wd != null;
+        int badgeD, badgeY;
+        if (hasWx)
+        {
+            badgeD = Math.Min(cell.Width - Dpi.S(10), Math.Max(Dpi.S(17), cell.Height - Dpi.S(28)));
+            badgeY = cell.Y + Dpi.S(1) + (Dpi.S(25) - badgeD) / 2;
+        }
+        else
+        {
+            badgeD = Math.Min(cell.Width, cell.Height) - Dpi.S(10);
+            badgeY = cell.Y + (cell.Height - badgeD) / 2;
+        }
+        Rectangle cc = new Rectangle(cell.X + (cell.Width - badgeD) / 2, badgeY, badgeD, badgeD);
+        if (sel)
+        {
+            using (SolidBrush sb2 = new SolidBrush(Color.FromArgb(178, 58, 46)))
+                g.FillRectangle(sb2, cc);
+        }
+        else if (today)
+        {
+            using (Pen tp = new Pen(Color.FromArgb(178, 58, 46), Dpi.S(2)))
+                g.DrawRectangle(tp, cc.X, cc.Y, cc.Width - 1, cc.Height - 1);
+        }
+        Color num = sel ? Color.FromArgb(252, 248, 240)
+            : other ? Color.FromArgb(198, 188, 172)
+            : weekend ? Color.FromArgb(170, 56, 46) : Color.FromArgb(64, 56, 48);
+        int numSize = hasWx
+            ? Math.Max(Dpi.S(11), Math.Min(Dpi.S(15), (int)(badgeD * 0.64f)))
+            : Math.Min(Dpi.S(18), Math.Max(Dpi.S(12), cell.Height / 2));
+        using (Font df = new Font("SimSun", numSize, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (SolidBrush db = new SolidBrush(num))
+        {
+            StringFormat c2 = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            Rectangle tr = hasWx ? cc : new Rectangle(cell.X, cell.Y + Dpi.S(1), cell.Width, cell.Height - Dpi.S(2));
+            g.DrawString(d.Day.ToString(), df, db, tr, c2);
+        }
+        if (hasWx)
+        {
+            int wy2 = cc.Bottom + Dpi.S(1);
+            int wh = Dpi.S(14);
+            string glyph = string.IsNullOrEmpty(wd.Glyph) ? "☀" : wd.Glyph;
+            string hi = Math.Round(wd.Hi).ToString("0") + "°";
+            Color gcol = other ? Color.FromArgb(198, 188, 172) : Color.FromArgb(78, 100, 126);
+            Color tcol = other ? Color.FromArgb(198, 188, 172) : (weekend ? Color.FromArgb(170, 56, 46) : Color.FromArgb(68, 76, 86));
+            using (Font gf = new Font("Segoe UI Symbol", Dpi.S(11), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font tf = new Font("Microsoft YaHei", Dpi.S(10), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (SolidBrush gb = new SolidBrush(gcol))
+            using (SolidBrush tb = new SolidBrush(tcol))
+            {
+                float gw = g.MeasureString(glyph, gf).Width;
+                float tw = g.MeasureString(hi, tf).Width;
+                float total = gw + tw + Dpi.S(1);
+                float sx = cell.X + (cell.Width - total) / 2f;
+                StringFormat sf2 = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+                g.DrawString(glyph, gf, gb, new RectangleF(sx, wy2, gw + 4, wh), sf2);
+                g.DrawString(hi, tf, tb, new RectangleF(sx + gw + Dpi.S(1), wy2, tw + 4, wh), sf2);
+            }
+        }
+        bool hasEv = marks.Contains(d) || Reminders.HasEventOn(d);
+        if (hasEv)
+        {
+            int dr = Dpi.S(4);
+            using (SolidBrush dot = new SolidBrush(hasWx ? Color.FromArgb(178, 58, 46) : (sel ? Color.FromArgb(250, 244, 232) : Color.FromArgb(178, 58, 46))))
+            {
+                if (hasWx) g.FillEllipse(dot, cell.Right - dr - Dpi.S(5), cell.Y + Dpi.S(5), dr, dr);
+                else g.FillEllipse(dot, cell.X + cell.Width / 2 - dr / 2, cell.Bottom - dr - Dpi.S(6), dr, dr);
+            }
+        }
+        if (festivals.Contains(d))
+        {
+            string tag;
+            bool hasTag = festTags.TryGetValue(d, out tag) && cell.Height > Dpi.S(44);
+            if (hasTag)
+            {
+                int th = Dpi.S(12);
+                Rectangle lr = hasWx
+                    ? new Rectangle(cell.X + Dpi.S(2), cell.Bottom - th - Dpi.S(1), cell.Width - Dpi.S(4), th)
+                    : new Rectangle(cell.X + Dpi.S(2), cell.Bottom - th - (hasEv ? Dpi.S(10) : Dpi.S(4)), cell.Width - Dpi.S(4), th);
+                Color lc = hasWx ? (other ? Color.FromArgb(205, 196, 180) : Color.FromArgb(176, 120, 40))
+                    : (sel ? Color.FromArgb(252, 244, 232) : Color.FromArgb(176, 120, 40));
+                using (Font lf = new Font("Microsoft YaHei", Dpi.S(10), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (SolidBrush lb = new SolidBrush(lc))
                 {
-                    int rr = Math.Min(cell.Width, cell.Height) - Dpi.S(10);
-                    Rectangle cc = new Rectangle(cell.X + (cell.Width - rr) / 2, cell.Y + (cell.Height - rr) / 2, rr, rr);
-                    using (SolidBrush sb2 = new SolidBrush(Color.FromArgb(178, 58, 46)))
-                        g.FillEllipse(sb2, cc);
+                    StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                    g.DrawString(tag, lf, lb, lr, sf);
                 }
-                Color num = sel ? Color.FromArgb(252, 248, 240)
-                    : other ? Color.FromArgb(198, 188, 172)
-                    : weekend ? Color.FromArgb(170, 56, 46) : Color.FromArgb(64, 56, 48);
-                using (Font df = new Font("SimSun", Math.Min(Dpi.S(18), Math.Max(Dpi.S(12), chh / 2)), FontStyle.Bold, GraphicsUnit.Pixel))
-                using (SolidBrush db = new SolidBrush(num))
-                {
-                    StringFormat c2 = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                    Rectangle tr = new Rectangle(cell.X, cell.Y + Dpi.S(1), cell.Width, cell.Height - Dpi.S(2));
-                    g.DrawString(d.Day.ToString(), df, db, tr, c2);
-                }
-                if (today && !sel)
-                {
-                    int rr = Math.Min(cell.Width, cell.Height) - Dpi.S(10);
-                    Rectangle cc = new Rectangle(cell.X + (cell.Width - rr) / 2, cell.Y + (cell.Height - rr) / 2, rr, rr);
-                    using (Pen tp = new Pen(Color.FromArgb(178, 58, 46), Dpi.S(2)))
-                        g.DrawEllipse(tp, cc);
-                }
-                bool hasEv = marks.Contains(d) || Reminders.HasEventOn(d);
-                if (hasEv)
-                {
-                    int dr = Dpi.S(4);
-                    using (SolidBrush dot = new SolidBrush(sel ? Color.FromArgb(250, 244, 232) : Color.FromArgb(178, 58, 46)))
-                        g.FillEllipse(dot, cell.X + cell.Width / 2 - dr / 2, cell.Bottom - dr - Dpi.S(6), dr, dr);
-                }
-                if (festivals.Contains(d))
-                {
-                    string tag;
-                    bool hasTag = festTags.TryGetValue(d, out tag) && chh > Dpi.S(44);
-                    if (hasTag)
-                    {
-                        int th = Dpi.S(12);
-                        Rectangle lr = new Rectangle(cell.X + Dpi.S(2), cell.Bottom - th - (hasEv ? Dpi.S(10) : Dpi.S(4)), cell.Width - Dpi.S(4), th);
-                        using (Font lf = new Font("Microsoft YaHei", Dpi.S(10), FontStyle.Regular, GraphicsUnit.Pixel))
-                        using (SolidBrush lb = new SolidBrush(sel ? Color.FromArgb(252, 244, 232) : Color.FromArgb(176, 120, 40)))
-                        {
-                            StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                            g.DrawString(tag, lf, lb, lr, sf);
-                        }
-                    }
-                    else
-                    {
-                        int dr = Dpi.S(4);
-                        using (SolidBrush fb = new SolidBrush(Color.FromArgb(201, 162, 39)))
-                            g.FillEllipse(fb, cell.Right - dr - Dpi.S(6), cell.Y + Dpi.S(6), dr, dr);
-                    }
-                }
+            }
+            else
+            {
+                int dr = Dpi.S(4);
+                int fx = hasWx ? cell.X + Dpi.S(5) : cell.Right - dr - Dpi.S(6);
+                int fy = hasWx ? cell.Y + Dpi.S(5) : cell.Y + Dpi.S(6);
+                using (SolidBrush fb = new SolidBrush(Color.FromArgb(201, 162, 39)))
+                    g.FillEllipse(fb, fx, fy, dr, dr);
             }
         }
     }
@@ -577,45 +656,127 @@ class WallCalendar : Control
         }
     }
 
-    // 周视图：7 列纵向展开，显示当天节日与待办
+    // 周视图：上方一行与月历格子等大的日期格，下方为按日期分组的本周节日与待办
+    class WeekAgendaLine { public string Text; public Color Dot; }
+    class WeekAgendaDay { public DateTime Date; public List<WeekAgendaLine> Lines = new List<WeekAgendaLine>(); }
+
     void DrawWeek(Graphics g, Rectangle paper, int top, int bottom)
     {
+        weekHits.Clear();
         int cw = paper.Width / 7;
-        int h = bottom - top;
+        int gridH = Math.Max(1, bottom - top);
+        int chh = Math.Max(1, gridH / 6);   // 与月历每行等高
+        int stripBottom = top + chh;
         DateTime ws = WeekStart(selected);
+
         using (Pen gl = new Pen(Color.FromArgb(30, 160, 130, 100)))
-            for (int c = 1; c < 7; c++) g.DrawLine(gl, paper.X + c * cw, top, paper.X + c * cw, bottom);
+        {
+            for (int c = 1; c < 7; c++) g.DrawLine(gl, paper.X + c * cw, top, paper.X + c * cw, stripBottom);
+            g.DrawLine(gl, paper.X, stripBottom, paper.Right, stripBottom);
+        }
         for (int c = 0; c < 7; c++)
         {
             DateTime d = ws.AddDays(c);
-            Rectangle cell = new Rectangle(paper.X + c * cw, top, cw, h);
-            bool sel = d == selected, today = d == DateTime.Today;
-            if (sel) using (SolidBrush b = new SolidBrush(Color.FromArgb(22, 178, 58, 46))) g.FillRectangle(b, cell);
-            if (today) using (Pen p = new Pen(Color.FromArgb(178, 58, 46), Dpi.S(1))) g.DrawRectangle(p, cell.X, cell.Y, cell.Width - 1, cell.Height - 1);
-            using (Font df = new Font("SimSun", Dpi.S(24), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (SolidBrush db = new SolidBrush(sel ? Color.FromArgb(178, 58, 46) : (c == 0 || c == 6 ? Color.FromArgb(170, 56, 46) : Color.FromArgb(64, 56, 48))))
-                g.DrawString(d.Day.ToString(), df, db, cell.X + Dpi.S(8), cell.Y + Dpi.S(4));
-            int y = cell.Y + Dpi.S(40);
-            List<CalEvent> evs = CalendarData.ForDate(d);
-            foreach (CalEvent ev in evs)
-            {
-                if (y + Dpi.S(16) > cell.Bottom - Dpi.S(4)) break;
-                using (SolidBrush eb = new SolidBrush(ev.Color))
-                    g.FillEllipse(eb, cell.X + Dpi.S(8), y + Dpi.S(4), Dpi.S(5), Dpi.S(5));
-                using (Font ef = new Font("Microsoft YaHei", Dpi.S(12), FontStyle.Regular, GraphicsUnit.Pixel))
-                using (SolidBrush et = new SolidBrush(Color.FromArgb(84, 72, 62)))
-                    g.DrawString(ev.Name, ef, et, new RectangleF(cell.X + Dpi.S(18), y, cw - Dpi.S(22), Dpi.S(16)));
-                y += Dpi.S(18);
-            }
+            Rectangle cell = new Rectangle(paper.X + c * cw, top, cw, chh);
+            DrawDayCell(g, cell, d, d.Month != month.Month, c == 0 || c == 6);
+        }
+
+        int ax = paper.X + Dpi.S(14);
+        int aw = paper.Right - Dpi.S(14) - ax;
+        int y0 = stripBottom + Dpi.S(10);
+        int ab = bottom - Dpi.S(4);
+        if (y0 >= ab) return;
+
+        List<WeekAgendaDay> days = new List<WeekAgendaDay>();
+        int totalLines = 0;
+        for (int c = 0; c < 7; c++)
+        {
+            DateTime d = ws.AddDays(c);
+            WeekAgendaDay day = new WeekAgendaDay();
+            day.Date = d;
+            foreach (CalEvent ev in CalendarData.ForDate(d))
+                day.Lines.Add(new WeekAgendaLine { Text = ev.Name, Dot = ev.Color });
             foreach (ReminderItem r in Reminders.Items)
             {
-                DateTime t = new DateTime(r.Ticks);
                 if (!Reminders.OccursOn(r, d)) continue;   // 含每天/工作日重复提醒
-                if (y + Dpi.S(16) > cell.Bottom - Dpi.S(4)) break;
-                using (Font tf = new Font("Microsoft YaHei", Dpi.S(12), FontStyle.Regular, GraphicsUnit.Pixel))
-                using (SolidBrush tb = new SolidBrush(Color.FromArgb(60, 110, 150)))
-                    g.DrawString(t.ToString("HH:mm") + " " + r.Title, tf, tb, new RectangleF(cell.X + Dpi.S(8), y, cw - Dpi.S(14), Dpi.S(16)));
-                y += Dpi.S(18);
+                DateTime t = new DateTime(r.Ticks);
+                day.Lines.Add(new WeekAgendaLine { Text = t.ToString("HH:mm") + "  " + r.Title, Dot = Color.FromArgb(60, 110, 150) });
+            }
+            if (day.Lines.Count > 0) { days.Add(day); totalLines += day.Lines.Count; }
+        }
+
+        if (totalLines == 0)
+        {
+            using (Font ef = new Font("Microsoft YaHei", Dpi.S(12), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush eb = new SolidBrush(Color.FromArgb(150, 128, 112, 94)))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(I18n.T("calWeekEmpty"), ef, eb, new RectangleF(paper.X, stripBottom, paper.Width, Math.Max(1, bottom - stripBottom)), sf);
+            return;
+        }
+
+        int gap = Dpi.S(4);
+        int availH = Math.Max(1, ab - y0);
+        int rowH = Math.Min(Dpi.S(18), Math.Max(Dpi.S(10), (availH - gap * 6) / 7));
+        int gaps = Math.Max(0, days.Count - 1) * gap;
+        int maxLines = Math.Max(1, (availH - gaps) / rowH);
+        int[] show = new int[days.Count];
+        int used = 0;
+        for (int i = 0; i < days.Count && used < maxLines; i++) { show[i] = 1; used++; }
+        for (int i = 0; i < days.Count && used < maxLines; i++)
+        {
+            int extra = Math.Min(days[i].Lines.Count - show[i], maxLines - used);
+            if (extra > 0) { show[i] += extra; used += extra; }
+        }
+
+        int dateW = Dpi.S(46);
+        int lineX = ax + dateW;
+        int lineW = Math.Max(10, aw - dateW);
+        int y = y0;
+        bool first = true;
+        using (Font dayF = new Font("SimSun", Dpi.S(12), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (Font itemF = new Font("Microsoft YaHei", Dpi.S(11), FontStyle.Regular, GraphicsUnit.Pixel))
+        {
+            for (int i = 0; i < days.Count && show[i] > 0; i++)
+            {
+                WeekAgendaDay day = days[i];
+                if (!first)
+                {
+                    using (Pen sep = new Pen(Color.FromArgb(24, 160, 130, 100)))
+                        g.DrawLine(sep, ax, y - gap / 2, paper.Right - Dpi.S(14), y - gap / 2);
+                }
+                int blockH = show[i] * rowH;
+                bool selBlock = day.Date == selected;
+                if (selBlock)
+                {
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(16, 178, 58, 46)))
+                        g.FillRectangle(hb, paper.X + 1, y, paper.Width - 2, blockH);
+                    using (SolidBrush bar = new SolidBrush(Color.FromArgb(178, 58, 46)))
+                        g.FillRectangle(bar, paper.X + 1, y, Dpi.S(3), blockH);
+                }
+                bool wknd = day.Date.DayOfWeek == DayOfWeek.Saturday || day.Date.DayOfWeek == DayOfWeek.Sunday;
+                Color dcol = selBlock ? Color.FromArgb(178, 58, 46) : wknd ? Color.FromArgb(156, 74, 52) : Color.FromArgb(110, 92, 74);
+                using (SolidBrush db = new SolidBrush(dcol))
+                using (StringFormat lsf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                    g.DrawString(day.Date.ToString("M/d"), dayF, db, new RectangleF(ax, y, dateW - Dpi.S(4), rowH), lsf);
+                for (int j = 0; j < show[i]; j++)
+                {
+                    int ly = y + j * rowH;
+                    WeekAgendaLine item = day.Lines[j];
+                    int dr = Dpi.S(5);
+                    using (SolidBrush dot = new SolidBrush(item.Dot))
+                        g.FillEllipse(dot, lineX, ly + (rowH - dr) / 2, dr, dr);
+                    using (SolidBrush tb = new SolidBrush(Color.FromArgb(84, 72, 62)))
+                    using (StringFormat isf = new StringFormat
+                    {
+                        Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center,
+                        FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter
+                    })
+                        g.DrawString(item.Text, itemF, tb, new RectangleF(lineX + Dpi.S(12), ly, lineW - Dpi.S(12), rowH), isf);
+                }
+                weekHits.Add(new KeyValuePair<Rectangle, DateTime>(new Rectangle(paper.X, y, paper.Width, blockH), day.Date));
+                y += blockH;
+                if (i + 1 < days.Count && show[i + 1] > 0) y += gap;
+                first = false;
             }
         }
     }
@@ -636,6 +797,9 @@ class ReminderForm : Form
     GlassButton menuBtn;
     Rectangle rightCard;
     WidgetPalette pal;
+    System.Windows.Forms.Timer wxTimer;
+    long wxStamp;
+    CsWeatherInfo wxRef;
     double split = 0.56;
 
     public ReminderForm()
@@ -646,6 +810,7 @@ class ReminderForm : Form
         ClientSize = new Size(Dpi.S(1000), Dpi.S(740));
         MinimumSize = new Size(Dpi.S(940), Dpi.S(660));
         Font = new Font("Microsoft YaHei", 9f);
+        AutoScaleMode = AutoScaleMode.None;   // 所有坐标已由 Dpi.S 换算，禁止 WinForms 再按字体二次缩放
         pal = WidgetTheme.Get(IsMemorialDay() ? "memorial" : AppData.WidgetSkin);
         WallCalendar.Memorial = IsMemorialDay();
         WidgetTheme.Apply(this, pal);
@@ -776,8 +941,12 @@ festLab = new Label();
         Controls.Add(list);
 
         Resize += delegate { LayoutInner(); };
-        Shown += delegate { RefreshBold(); RefreshList(); RefreshFests(); LayoutInner(); };
+        Shown += delegate { RefreshBold(); RefreshList(); RefreshFests(); LayoutInner(); StartWeatherWatch(); };
         Activated += delegate { RefreshBold(); RefreshList(); RefreshFests(); };
+        FormClosed += delegate
+        {
+            if (wxTimer != null) { wxTimer.Stop(); wxTimer.Dispose(); wxTimer = null; }
+        };
     }
 
     void LayoutInner()
@@ -828,9 +997,40 @@ festLab = new Label();
     }
 
     // 节日/节气/纪念日：挂历标记 + 当日列表
+    void StartWeatherWatch()
+    {
+        wxRef = CsWeather.Current;
+        wxStamp = AppData.WeatherStamp;
+        if (cal != null) cal.SetWeather(CsWeather.Current);
+        try { CsWeather.Start(this); } catch { }
+        if (wxTimer == null)
+        {
+            wxTimer = new System.Windows.Forms.Timer();
+            wxTimer.Interval = 1500;
+            wxTimer.Tick += delegate
+            {
+                if (CsWeather.Current != wxRef || AppData.WeatherStamp != wxStamp)
+                {
+                    wxRef = CsWeather.Current;
+                    wxStamp = AppData.WeatherStamp;
+                    RefreshWeather();
+                }
+            };
+        }
+        wxTimer.Start();
+    }
+
+    void RefreshWeather()
+    {
+        if (cal == null) return;
+        cal.SetWeather(CsWeather.Current);
+        ShowDetail(festList == null ? -1 : festList.SelectedIndex);
+    }
+
     void RefreshFests()
     {
         if (cal == null) return;
+        cal.SetWeather(CsWeather.Current);
         HashSet<DateTime> marks = new HashSet<DateTime>();
         if (cal.ViewMode == 1)
         {
@@ -896,7 +1096,8 @@ festLab = new Label();
         List<CalEvent> evs = CalendarData.ForDate(cal.SelectedDate);
         detail.Highlight = i;
         detail.Palette = pal;
-        detail.SetDay(cal.SelectedDate, evs, CalendarData.WeatherNow());
+        DayWeatherInfo wx = CalendarWeather.Build(CsWeather.Current, cal.SelectedDate);
+        detail.SetDay(cal.SelectedDate, evs, wx);
         if (i < 0 || i >= evs.Count) detail.Highlight = -1;
         detail.Refresh2();
     }

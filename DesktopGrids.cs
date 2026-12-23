@@ -125,6 +125,7 @@ namespace DesktopGrids
         public static bool ShowWeather = true;                  // 天气组件开关
         public static bool MusicEnabled = true;                 // 格格音乐开关
         public static int MusicVolume = 70;                     // 播放器音量 0..100
+        public static int MusicPlayMode = 0;                    // 播放模式：0 顺序播放 / 1 随机播放 / 2 单曲循环
         public static bool EventsEnabled = true;                // 待办提醒开关
         public static bool WeatherEnabled = true;               // 格格天气开关
         public static bool IntranetMode = false;                // 网络模式：false 外网模式 / true 内网模式（停用天气、外部消息提醒、检查更新）
@@ -184,7 +185,7 @@ namespace DesktopGrids
         public static int IslandScale = 100;           // 大小：80 / 100 / 140
         public static bool IslandPinned = false;       // 保持展开（图钉）
         public static string IslandBadgeMode = "num";  // 消息角标样式：num 数字（1–9，>9 显 9+） / dot 圆点
-        public static string IslandMsgSources = "todo,wechat,ding,feishu,qq,chuanshu"; // 消息来源（顺序即优先级）
+        public static string IslandMsgSources = "todo,wechat,ding,feishu,qq,wecom,chuanshu"; // 消息来源（顺序即优先级）
         public static string IslandTagRows = "";       // 每个标签的排数记忆："g:研发=2;desk=1"
         public static string IslandTagIcons = "";      // 标签图标覆盖："desk=doc;g:研发工具=code"
         public static string IslandActiveTag = "desk"; // 当前激活标签："desk" 或 "g:"+方格名
@@ -286,6 +287,7 @@ namespace DesktopGrids
             WallMenuHidden = "";
             bool savedWallWidget = true;
             bool sawWallWidgetDefaultOn = false;
+            bool sawMsgSourcesRev = false;
             try
             {
                 if (!File.Exists(SetFile)) return;
@@ -327,6 +329,7 @@ namespace DesktopGrids
                     else if (k == "showWeather") ShowWeather = p[1].Trim() != "0";
                     else if (k == "musicEnabled") MusicEnabled = p[1].Trim() != "0";
                     else if (k == "musicVolume") { int mv; if (int.TryParse(p[1].Trim(), out mv)) MusicVolume = Math.Max(0, Math.Min(100, mv)); }
+                    else if (k == "musicPlayMode") { int mm; if (int.TryParse(p[1].Trim(), out mm)) MusicPlayMode = ((mm % 3) + 3) % 3; }
                     else if (k == "eventsEnabled") EventsEnabled = p[1].Trim() != "0";
                     else if (k == "weatherEnabled") WeatherEnabled = p[1].Trim() != "0";
                     else if (k == "intranetMode") IntranetMode = p[1].Trim() == "1";
@@ -422,6 +425,7 @@ namespace DesktopGrids
                     else if (k == "islandPinned") IslandPinned = p[1].Trim() == "1";
                     else if (k == "islandBadgeMode") { string bv = p[1].Trim(); if (bv == "dot" || bv == "num") IslandBadgeMode = bv; }
                     else if (k == "islandMsgSources") IslandMsgSources = p[1].Trim();
+                    else if (k == "islandMsgSourcesRev") sawMsgSourcesRev = p[1].Trim() == "1";
                     else if (k == "islandTagRows") IslandTagRows = p[1].Trim();
                     else if (k == "islandTagIcons") IslandTagIcons = p[1].Trim();
                     else if (k == "islandActiveTag") IslandActiveTag = p[1].Trim();
@@ -494,7 +498,26 @@ namespace DesktopGrids
             // 旧配置的该键为空串时补上默认快捷短语
             if (CsAutoAway && CsStatus != "away") CsAutoAway = false;
             if (string.IsNullOrEmpty(CsCustomPhrases)) CsCustomPhrases = "我在开会;我在忙;请稍等";
+            // 老版本配置不含企业微信：首次升级时自动补进来源列表（之后尊重用户手动取消）
+            if (!sawMsgSourcesRev && !ConfiguredMsgSource(IslandMsgSources, "wecom"))
+            {
+                List<string> srcList = new List<string>();
+                foreach (string sx in (IslandMsgSources ?? "").Split(','))
+                {
+                    string st = sx.Trim();
+                    if (st.Length > 0 && st != "wecom") srcList.Add(st);
+                }
+                int csPos = srcList.IndexOf("chuanshu");
+                if (csPos >= 0) srcList.Insert(csPos, "wecom"); else srcList.Add("wecom");
+                IslandMsgSources = string.Join(",", srcList.ToArray());
+            }
             if (AppData.Lang == "en" && CsCustomPhrases == "我在开会;我在忙;请稍等") CsCustomPhrases = "In a meeting;Busy;Please wait";
+        }
+
+        static bool ConfiguredMsgSource(string list, string key)
+        {
+            foreach (string x in (list ?? "").Split(',')) if (x.Trim() == key) return true;
+            return false;
         }
 
         public static void SaveSettings()
@@ -520,6 +543,7 @@ namespace DesktopGrids
                 "showWeather=" + (ShowWeather ? "1" : "0") + Environment.NewLine +
                 "musicEnabled=" + (MusicEnabled ? "1" : "0") + Environment.NewLine +
                 "musicVolume=" + MusicVolume + Environment.NewLine +
+                "musicPlayMode=" + MusicPlayMode + Environment.NewLine +
                 "eventsEnabled=" + (EventsEnabled ? "1" : "0") + Environment.NewLine +
                 "weatherEnabled=" + (WeatherEnabled ? "1" : "0") + Environment.NewLine +
                 "intranetMode=" + (IntranetMode ? "1" : "0") + Environment.NewLine +
@@ -597,6 +621,7 @@ namespace DesktopGrids
                 "islandPinned=" + (IslandPinned ? "1" : "0") + Environment.NewLine +
                 "islandBadgeMode=" + IslandBadgeMode + Environment.NewLine +
                 "islandMsgSources=" + IslandMsgSources + Environment.NewLine +
+                "islandMsgSourcesRev=1" + Environment.NewLine +
                 "islandTagRows=" + IslandTagRows + Environment.NewLine +
                 "islandTagIcons=" + IslandTagIcons + Environment.NewLine +
                 "islandActiveTag=" + IslandActiveTag + Environment.NewLine +
@@ -1086,6 +1111,202 @@ namespace DesktopGrids
             catch (Exception ex) { Log("取消隐藏桌面文件夹失败：" + ex.Message); }
         }
 
+        // 文件对话框默认不显示隐藏文件：打开选择框前，临时取消“灵动岛文档”里符合条件的桌面文件隐藏属性，
+        // 让它们能出现在桌面文件选择器中；不写 hidden_folders.txt、不刷新桌面，关闭对话框后立即恢复隐藏。
+        public static List<string> TempRevealHiddenDesktopFiles(string[] exts)
+        {
+            List<string> touched = new List<string>();
+            try
+            {
+                string desk = Path.GetFullPath(Desktop).TrimEnd('\\', '/');
+                foreach (string raw in LoadHiddenPaths())
+                {
+                    string full = (raw ?? "").Trim().TrimEnd('\\', '/');
+                    if (full.Length == 0 || !File.Exists(full)) continue;
+                    string parent = "";
+                    try { parent = Path.GetDirectoryName(full).TrimEnd('\\', '/'); } catch { }
+                    if (!string.Equals(parent, desk, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (exts != null && exts.Length > 0)
+                    {
+                        string ext = Path.GetExtension(full).ToLowerInvariant();
+                        bool ok = false;
+                        foreach (string e in exts)
+                        {
+                            string ee = (e ?? "").Trim().ToLowerInvariant();
+                            if (ee.Length > 0 && ee[0] != '.') ee = "." + ee;
+                            if (ext == ee) { ok = true; break; }
+                        }
+                        if (!ok) continue;
+                    }
+                    try
+                    {
+                        FileAttributes a = File.GetAttributes(full);
+                        if ((a & FileAttributes.Hidden) != 0)
+                        {
+                            File.SetAttributes(full, a & ~FileAttributes.Hidden);
+                            touched.Add(full);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return touched;
+        }
+
+        public static void ReHideTempRevealedFiles(List<string> touched)
+        {
+            if (touched == null) return;
+            foreach (string full in touched)
+            {
+                try
+                {
+                    if (!File.Exists(full) && !Directory.Exists(full)) continue;
+                    FileAttributes a = File.GetAttributes(full);
+                    if ((a & FileAttributes.Hidden) == 0) File.SetAttributes(full, a | FileAttributes.Hidden);
+                }
+                catch { }
+            }
+        }
+
+        // ---- 文件资源管理器/系统文件对话框临时可见 ----
+        // 隐藏属性会让被收纳的桌面文件在资源管理器里也消失。前台是资源管理器或系统文件选择框时，
+        // 临时取消受管项的隐藏属性；回到格格坞/桌面/其它程序后立即恢复隐藏，桌面依旧保持整洁。
+        [DllImport("user32.dll")]
+        static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [DllImport("shell32.dll", EntryPoint = "SHChangeNotify", CharSet = CharSet.Unicode)]
+        static extern void SHChangeNotifyPath(int wEventId, uint uFlags, string dwItem1, string dwItem2);
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+        [DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        static extern bool IsIconic(IntPtr hWnd);
+
+        static List<string> browseRevealed;
+        static bool browseShown;
+
+        // 只要还存在未最小化的文件资源管理器窗口（包括放在副屏/后台），就算正在使用文件管理器，
+        // 不能只判断前台窗口，否则切成别的窗口后资源管理器里的受管项又消失。
+        static bool HasVisibleExplorerWindow()
+        {
+            bool found = false;
+            try
+            {
+                EnumWindows(delegate(IntPtr h, IntPtr l)
+                {
+                    try
+                    {
+                        if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                        StringBuilder cb = new StringBuilder(64);
+                        GetClassName(h, cb, cb.Capacity);
+                        string cls = cb.ToString();
+                        if (cls == "CabinetWClass" || cls == "ExploreWClass") { found = true; return false; }
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return found;
+        }
+
+        static bool IsFileBrowsingForeground()
+        {
+            try
+            {
+                if (HasVisibleExplorerWindow()) return true;
+                IntPtr h = GetForegroundWindow();
+                if (h == IntPtr.Zero) return false;
+                StringBuilder cb = new StringBuilder(128);
+                GetClassName(h, cb, cb.Capacity);
+                string cls = cb.ToString();
+                // 打开/另存为/选择文件夹等系统文件对话框（含中文标题与 DUI/经典控件兜底）
+                if (cls == "#32770")
+                {
+                    StringBuilder tb = new StringBuilder(256);
+                    GetWindowText(h, tb, tb.Capacity);
+                    string title = (tb.ToString() ?? "").ToLowerInvariant();
+                    if (title.Contains("打开") || title.Contains("另存为") || title.Contains("选择") || title.Contains("浏览")
+                        || title.Contains("open") || title.Contains("save") || title.Contains("select") || title.Contains("browse"))
+                        return true;
+                    if (FindWindowEx(h, IntPtr.Zero, "DUIViewWndClassName", null) != IntPtr.Zero) return true;
+                    if (FindWindowEx(h, IntPtr.Zero, "ComboBoxEx32", null) != IntPtr.Zero) return true;
+                    if (FindWindowEx(h, IntPtr.Zero, "SysTreeView32", null) != IntPtr.Zero) return true;
+                }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        static void NotifyDesktopDirectoryChanged()
+        {
+            try { SHChangeNotifyPath(0x00001000, 0x0005, Desktop, null); } catch { }
+        }
+
+        public static List<string> RevealAllManagedDesktopItems()
+        {
+            List<string> touched = new List<string>();
+            try
+            {
+                foreach (string raw in LoadHiddenPaths())
+                {
+                    string full = (raw ?? "").Trim().TrimEnd('\\', '/');
+                    if (full.Length == 0) continue;
+                    try
+                    {
+                        if (!File.Exists(full) && !Directory.Exists(full)) continue;
+                        FileAttributes a = File.GetAttributes(full);
+                        if ((a & FileAttributes.Hidden) != 0)
+                        {
+                            File.SetAttributes(full, a & ~FileAttributes.Hidden);
+                            touched.Add(full);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            if (touched.Count > 0) NotifyDesktopDirectoryChanged();
+            return touched;
+        }
+
+        // 由主界面 300ms 定时器驱动：仅在用户正在文件管理器/系统文件框里找东西时放出受管桌面项
+        public static void PollManagedDesktopReveal()
+        {
+            try
+            {
+                if (!File.Exists(HiddenFile)) { browseRevealed = null; browseShown = false; return; }
+                bool want = IsFileBrowsingForeground();
+                if (want)
+                {
+                    if (!browseShown)
+                    {
+                        browseShown = true;
+                        browseRevealed = RevealAllManagedDesktopItems();
+                    }
+                }
+                else if (browseShown)
+                {
+                    browseShown = false;
+                    if (browseRevealed != null)
+                    {
+                        ReHideTempRevealedFiles(browseRevealed);
+                        if (browseRevealed.Count > 0) NotifyDesktopDirectoryChanged();
+                    }
+                    browseRevealed = null;
+                }
+            }
+            catch { }
+        }
+
         // 从标签退回桌面的项目：清除隐藏属性并移出受管隐藏名单，确保桌面立即可见
         public static void UnhideMovedToDesktop(string path)
         {
@@ -1131,6 +1352,8 @@ namespace DesktopGrids
                     catch { }
                 }
                 File.Delete(HiddenFile);
+                browseRevealed = null;
+                browseShown = false;
                 RefreshDesktop();
             }
             catch { }
@@ -2409,18 +2632,12 @@ namespace DesktopGrids
         }
     }
 
-    // 用户数据导出包：把 data 目录连同签名账本打成一个 .ggwu 文本包，换机 / 重装可整包恢复。
-    // 包内每条记录带 SHA1，整包带 HMAC 签名；等级只认包里的 level.ggdat（且再次验签）。
+    // 用户数据导出包 v2：data 目录 + 自定义头像 + 签名账本，口令加密（PBKDF2-HMAC-SHA256 → AES-256-CBC + HMAC-SHA256）
+    // 包内每文件带 SHA1；导入必须输入导出时的口令，口令错误/篡改统一提示「口令错误或数据包无效」；
+    // 导入成功后记录包 ID（Root\imported_packs.txt），同一数据包在本机不能重复导入。
     static class UserDataPack
     {
-        const string Magic = "GGWU-DATA1";
         const long MaxFile = 24L * 1024 * 1024;
-
-        public class Item
-        {
-            public string Name;
-            public string Base64;
-        }
 
         static bool Skip(string rel)
         {
@@ -2430,162 +2647,163 @@ namespace DesktopGrids
             return false;
         }
 
-        static List<Item> Collect(out int skipped)
+        static UserDataFile MakeItem(string name, byte[] bytes)
         {
-            List<Item> r = new List<Item>();
+            UserDataFile it = new UserDataFile();
+            it.Name = name;
+            it.Base64 = Convert.ToBase64String(bytes);
+            it.Sha1 = UserDataPackage.Sha1Hex(it.Base64);
+            return it;
+        }
+
+        static List<UserDataFile> Collect(out int skipped)
+        {
+            List<UserDataFile> r = new List<UserDataFile>();
             skipped = 0;
             string root = AppData.DataRoot;
-            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return r;
-            string[] all = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
-            Array.Sort(all, StringComparer.OrdinalIgnoreCase);
-            foreach (string full in all)
+            if (!string.IsNullOrEmpty(root) && Directory.Exists(root))
             {
-                string rel = full.Substring(root.Length).TrimStart('\\', '/').Replace('\\', '/');
-                if (Skip(rel)) { skipped++; continue; }
-                try
+                string[] all = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
+                Array.Sort(all, StringComparer.OrdinalIgnoreCase);
+                foreach (string full in all)
                 {
-                    FileInfo fi = new FileInfo(full);
-                    if (fi.Length > MaxFile) { skipped++; continue; }
-                    byte[] b = File.ReadAllBytes(full);
-                    Item it = new Item();
-                    it.Name = rel;
-                    it.Base64 = Convert.ToBase64String(b);
-                    r.Add(it);
+                    string rel = full.Substring(root.Length).TrimStart('\\', '/').Replace('\\', '/');
+                    if (Skip(rel) || !UserDataPackage.SafeName(rel)) { skipped++; continue; }
+                    try
+                    {
+                        FileInfo fi = new FileInfo(full);
+                        if (fi.Length > MaxFile) { skipped++; continue; }
+                        r.Add(MakeItem(rel, File.ReadAllBytes(full)));
+                    }
+                    catch { skipped++; }
                 }
-                catch { skipped++; }
             }
             // 账本必须来自运行时权威数据，避免导出到一半被并发改写
             bool hasLedger = false;
-            for (int i = 0; i < r.Count; i++) if (r[i].Name == "level.ggdat") { r[i].Base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(LevelVault.CurrentBlob())); hasLedger = true; break; }
-            if (!hasLedger)
+            byte[] ledger = Encoding.UTF8.GetBytes(LevelVault.CurrentBlob());
+            for (int i = 0; i < r.Count; i++)
+                if (r[i].Name == "level.ggdat") { r[i] = MakeItem("level.ggdat", ledger); hasLedger = true; break; }
+            if (!hasLedger) r.Add(MakeItem("level.ggdat", ledger));
+
+            // 自定义头像保存在安装目录或 Root\avatars，不在 data 里：导出为包内独立条目 profile/avatar.png
+            try
             {
-                Item it = new Item();
-                it.Name = "level.ggdat";
-                it.Base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(LevelVault.CurrentBlob()));
-                r.Add(it);
+                string av = AppData.CsAvatar;
+                if (!string.IsNullOrEmpty(av) && File.Exists(av))
+                {
+                    FileInfo afi = new FileInfo(av);
+                    if (afi.Length <= MaxFile)
+                    {
+                        for (int i = r.Count - 1; i >= 0; i--) if (r[i].Name == UserDataApply.AvatarName) r.RemoveAt(i);
+                        r.Add(MakeItem(UserDataApply.AvatarName, File.ReadAllBytes(av)));
+                    }
+                }
             }
+            catch { skipped++; }
             return r;
         }
 
-        static string Canonical(string ts, List<Item> items)
+        public static string Export(string path, string password, out string summary)
         {
-            StringBuilder sb = new StringBuilder();
-            sb.Append(Magic).Append('\n').Append("ts=").Append(ts).Append('\n');
-            for (int i = 0; i < items.Count; i++)
-                sb.Append("file=").Append(items[i].Name).Append('\t').Append(items[i].Base64).Append('\t')
-                  .Append(LevelVault.Sha(items[i].Base64)).Append('\n');
-            return sb.ToString();
-        }
-
-        public static string Export(string path, out string summary)
-        {
+            if (string.IsNullOrEmpty(password) || password.Trim().Length < 4) throw new ArgumentException("迁移口令至少 4 位");
             int skipped;
-            List<Item> items = Collect(out skipped);
+            List<UserDataFile> items = Collect(out skipped);
+            string id = UserDataPackage.NewId();
             string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-            string body = Canonical(ts, items);
-            string text = body + "sig=" + LevelVault.Mac(body);
+            string plain = UserDataPackage.Build(id, ts, items);
+            string err;
+            string text = UserDataCrypto.EncryptPackage(password.Trim(), plain, out err);
+            if (text == null) throw new Exception("加密失败：" + err);
             File.WriteAllText(path, text, Encoding.UTF8);
-            summary = (AppData.Lang == "en" ? "Files: " : "文件数：") + items.Count
-                    + (AppData.Lang == "en" ? " · Days: " : " · 实际使用天数：") + AppData.LevelDays
-                    + (skipped > 0 ? (AppData.Lang == "en" ? " · Skipped: " : " · 跳过：") + skipped : "");
+            bool en = AppData.Lang == "en";
+            summary = (en ? "Files: " : "文件数：") + items.Count
+                    + (en ? " · Actual usage days: " : " · 实际使用天数：") + AppData.LevelDays
+                    + (en ? " · Password encrypted" : " · 已启用迁移口令加密")
+                    + (skipped > 0 ? (en ? " · Skipped: " : " · 跳过：") + skipped : "");
             return text;
         }
 
         public class Preview
         {
+            public string Id = "";
             public string Time = "";
             public int Files = 0;
             public long Bytes = 0;
             public int Days = 0;
-            public List<Item> Items = new List<Item>();
+            public bool HasAvatar = false;
+            public UserDataPackage Package;
         }
 
-        // 校验整包签名与每条记录哈希，返回待落地文件列表
-        public static Preview Parse(string path, out string error)
+        public static bool IsLegacyFile(string path)
         {
-            error = "";
-            Preview pv = new Preview();
             try
             {
-                string text = File.ReadAllText(path, Encoding.UTF8).Replace("\r\n", "\n");
-                string[] lines = text.Split('\n');
-                if (lines.Length == 0 || lines[0] != Magic) { error = "bad magic"; return null; }
-                int sigAt = -1;
-                for (int i = lines.Length - 1; i >= 1; i--) if (lines[i].StartsWith("sig=")) { sigAt = i; break; }
-                if (sigAt < 0) { error = "no signature"; return null; }
-                StringBuilder sb = new StringBuilder();
-                for (int i = 0; i < sigAt; i++) sb.Append(lines[i]).Append('\n');
-                if (LevelVault.Mac(sb.ToString()) != lines[sigAt].Substring(4)) { error = "signature mismatch"; return null; }
-                for (int i = 1; i < sigAt; i++)
+                string head = "";
+                using (StreamReader sr = new StreamReader(path, Encoding.UTF8, true))
                 {
-                    string ln = lines[i];
-                    if (ln.StartsWith("ts=")) { pv.Time = ln.Substring(3); continue; }
-                    if (!ln.StartsWith("file=")) continue;
-                    string[] p = ln.Substring(5).Split('\t');
-                    if (p.Length != 3 || LevelVault.Sha(p[1]) != p[2]) { error = "file checksum mismatch: " + (p.Length > 0 ? p[0] : "?"); return null; }
-                    string name = p[0];
-                    if (name.Length == 0 || name.StartsWith("/") || name.Contains("..") || name.Contains(":") || name.Contains("\\")) { error = "unsafe path"; return null; }
-                    Item it = new Item(); it.Name = name; it.Base64 = p[1];
-                    pv.Items.Add(it);
-                    try { pv.Bytes += Convert.FromBase64String(p[1]).Length; } catch { }
-                    if (name == "level.ggdat")
+                    char[] buf = new char[32];
+                    int n = sr.Read(buf, 0, buf.Length);
+                    head = new string(buf, 0, n);
+                }
+                return head.Replace("\r\n", "\n").TrimStart('\uFEFF').StartsWith(UserDataCrypto.LegacyMagic);
+            }
+            catch { return false; }
+        }
+
+        // 口令解密并校验整包：错误/篡改统一返回「口令错误或数据包无效」
+        public static Preview Parse(string path, string password, out string error)
+        {
+            error = "";
+            try
+            {
+                string text = File.ReadAllText(path, Encoding.UTF8);
+                if (UserDataCrypto.LooksLegacy(text)) { error = "旧版明文数据包已停用"; return null; }
+                string derr;
+                string plain = UserDataCrypto.DecryptPackage(password, text, out derr);
+                if (plain == null) { error = UserDataCrypto.BadMessage; return null; }
+                string perr;
+                UserDataPackage pkg = UserDataPackage.Parse(plain, out perr);
+                if (pkg == null) { error = UserDataCrypto.BadMessage; return null; }
+                Preview pv = new Preview();
+                pv.Id = pkg.Id; pv.Time = pkg.Time; pv.Package = pkg; pv.Files = pkg.Files.Count;
+                bool hasLedger = false;
+                foreach (UserDataFile f in pkg.Files)
+                {
+                    try { pv.Bytes += Convert.FromBase64String(f.Base64).Length; } catch { }
+                    if (f.Name == UserDataApply.AvatarName) pv.HasAvatar = true;
+                    if (f.Name == "level.ggdat")
                     {
-                        string blob = Encoding.UTF8.GetString(Convert.FromBase64String(p[1]));
+                        string blob = Encoding.UTF8.GetString(Convert.FromBase64String(f.Base64));
                         int d;
-                        if (!LevelVault.ValidateBlob(blob, out d)) { error = "level ledger invalid"; return null; }
+                        if (!LevelVault.ValidateBlob(blob, out d)) { error = UserDataCrypto.BadMessage; return null; }
                         pv.Days = d;
+                        hasLedger = true;
                     }
                 }
-                if (pv.Items.Count == 0) { error = "empty package"; return null; }
-                pv.Files = pv.Items.Count;
+                if (!hasLedger) { error = UserDataCrypto.BadMessage; return null; }
                 return pv;
             }
-            catch (Exception ex) { error = ex.Message; return null; }
+            catch { error = UserDataCrypto.BadMessage; return null; }
         }
+
+        public static bool IsUsed(Preview pv) { return pv != null && UserDataApply.IsUsed(AppData.Root, pv.Id); }
 
         public static void Apply(Preview pv, out string note)
         {
-            string root = AppData.DataRoot;
-            string stamp = DateTime.Now.ToString("yyyyMMddHHmmss");
-            string backup = Path.Combine(AppData.Root, "data_backup_" + stamp);
-            try
-            {
-                if (Directory.Exists(root)) CopyDir(backup, root);
-            }
-            catch { }
-            int failed = 0;
-            foreach (Item it in pv.Items)
-            {
-                try
-                {
-                    string dst = Path.Combine(root, it.Name.Replace('/', Path.DirectorySeparatorChar));
-                    string dir = Path.GetDirectoryName(dst);
-                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                    File.WriteAllBytes(dst, Convert.FromBase64String(it.Base64));
-                }
-                catch { failed++; }
-            }
+            bool en = AppData.Lang == "en";
+            string backup = UserDataApply.Backup(AppData.Root, AppData.DataRoot);
+            int failed; bool avatar;
+            UserDataApply.ApplyFiles(pv.Package, AppData.Root, AppData.DataRoot, out failed, out avatar);
+            if (failed == 0) UserDataApply.MarkUsed(AppData.Root, pv.Id);
             LevelVault.Reload();
             try { GgDb.Reload(); } catch { }
             try { AppData.LoadSettings(); } catch { }
-            note = (AppData.Lang == "en" ? "Restored " : "已恢复 ") + pv.Files
-                 + (AppData.Lang == "en" ? " files · " : " 个文件 · ")
-                 + (AppData.Lang == "en" ? "Actual usage days: " : "实际使用天数：") + AppData.LevelDays;
-            if (failed > 0) note += (AppData.Lang == "en" ? " · Failed: " : " · 失败：") + failed;
-            note += (AppData.Lang == "en" ? "\nBackup: " : "\n原数据备份：") + backup;
-        }
-
-        static void CopyDir(string dst, string src)
-        {
-            Directory.CreateDirectory(dst);
-            foreach (string f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
-            {
-                string rel = f.Substring(src.Length).TrimStart('\\', '/');
-                string t = Path.Combine(dst, rel);
-                string d = Path.GetDirectoryName(t);
-                if (!string.IsNullOrEmpty(d)) Directory.CreateDirectory(d);
-                File.Copy(f, t, true);
-            }
+            note = (en ? "Restored " : "已恢复 ") + pv.Files
+                 + (en ? " files" : " 个文件")
+                 + (en ? " · Actual usage days: " : " · 实际使用天数：") + AppData.LevelDays
+                 + (avatar ? (en ? " · Custom avatar restored" : " · 自定义头像已恢复") : "");
+            if (failed > 0) note += (en ? " · Failed: " : " · 失败：") + failed;
+            if (!string.IsNullOrEmpty(backup)) note += (en ? "\nBackup: " : "\n原数据备份：") + backup;
         }
     }
 
@@ -5506,6 +5724,7 @@ namespace DesktopGrids
             { "islandSrc_ding", "钉钉", "DingTalk" },
             { "islandSrc_feishu", "飞书", "Feishu" },
             { "islandSrc_qq", "QQ", "QQ" },
+            { "islandSrc_wecom", "企业微信", "WeCom" },
             { "islandSrc_chuanshu", "格格传书", "GeGe Chat" },
             { "islandMsgCenter", "消息中心", "Messages" },
             { "islandMsgCenterSubFmt", "共 {0} 个来源 · {1} 条未读", "{0} sources · {1} unread" },
@@ -5513,14 +5732,17 @@ namespace DesktopGrids
             { "islandMsgNewest", "最新", "Newest" },
             { "islandMsgBack", "返回方格", "Back" },
             { "islandMsgEmpty", "暂无新消息", "No new messages" },
-            { "islandSrcHintIntra", "内网模式：微信 / 钉钉 / 飞书 / QQ 已停用", "Intranet mode: external alerts disabled" },
+            { "islandMsgRunningFmt", "检测到 {0} 个软件运行中", "{0} apps running" },
+            { "islandMsgRunningState", "运行中 · 暂无未读", "Running · No unread" },
+            { "islandMsgRunningShort", "运行中", "Running" },
+            { "islandSrcHintIntra", "内网模式：微信 / 钉钉 / 飞书 / QQ / 企业微信 已停用", "Intranet mode: external alerts disabled" },
             { "netModeTitle", "网络模式", "Network mode" },
             { "netModeExt", "外网模式", "Internet" },
             { "netModeIntra", "内网模式", "Intranet" },
-            { "netModeExtLine1", "外网模式：实时天气、微信 / 钉钉 / 飞书 / QQ 消息提醒、检查更新均可使用。", "Internet mode: live weather, WeChat / DingTalk / Feishu / QQ alerts and update checks are available." },
+            { "netModeExtLine1", "外网模式：实时天气、微信 / 钉钉 / 飞书 / QQ / 企业微信 消息提醒、检查更新均可使用。", "Internet mode: live weather, WeChat / DingTalk / Feishu / QQ / WeCom alerts and update checks are available." },
             { "netModeExtLine2", "切到内网模式将停用所有外网依赖；本地组件与格格传书（局域网）不受影响。", "Intranet mode disables all internet dependencies; local widgets and LAN chat keep working." },
             { "netModeIntraHead", "内网模式已停用外网依赖，以下功能受限：", "Intranet mode: internet features are disabled:" },
-            { "netModeIntraLines", "• 实时天气、今日时段 / 未来 7 天预报、桌面天气组件\n• 微信 / 钉钉 / 飞书 / QQ 消息提醒\n• 检查更新；本地待办、音乐、格格传书（局域网）仍可用", "• Live weather, hourly / 7-day forecast and desktop weather widgets\n• WeChat / DingTalk / Feishu / QQ unread alerts\n• Update checks; local to-do, music and LAN chat still work" },
+            { "netModeIntraLines", "• 实时天气、今日时段 / 未来 7 天预报、桌面天气组件\n• 微信 / 钉钉 / 飞书 / QQ / 企业微信 消息提醒\n• 检查更新；本地待办、音乐、格格传书（局域网）仍可用", "• Live weather, hourly / 7-day forecast and desktop weather widgets\n• WeChat / DingTalk / Feishu / QQ / WeCom unread alerts\n• Update checks; local to-do, music and LAN chat still work" },
             { "netModeCheckUpdateBlocked", "内网模式已停用「检查更新」，请切回外网模式后重试。", "Update checks are disabled in intranet mode. Switch back to Internet mode and try again." },
             { "islandTagDesk", "文档", "Documents" },
             { "islandDeskFilterAll", "全部", "All" },
@@ -5591,6 +5813,9 @@ namespace DesktopGrids
             { "islandMusicTipPlay", "播放", "Play" },
             { "islandMusicTipPause", "暂停", "Pause" },
             { "islandMusicTipNext", "下一首", "Next" },
+            { "islandMusicTipModeSeq", "顺序播放（点击切换）", "Play in order (click to switch)" },
+            { "islandMusicTipModeShuffle", "随机播放（点击切换）", "Shuffle (click to switch)" },
+            { "islandMusicTipModeRepeat", "单曲循环（点击切换）", "Repeat one (click to switch)" },
             { "islandMusicTipAdd", "添加歌曲", "Add songs" },
             { "islandMusicTipFolder", "添加文件夹", "Add folder" },
             { "islandPageTodoTitle", "格格提醒", "GeGe Reminders" },
@@ -5612,6 +5837,7 @@ namespace DesktopGrids
             { "islandPageOff", "已关闭", "Off" },
             { "islandPageOn", "已开启", "On" },
             { "islandPageNoRemind", "未开启任何提醒，可在偏好设置中打开", "No reminders enabled — turn them on in Settings" },
+            { "islandTodoCalendarTip", "打开日历", "Open calendar" },
             { "islandPageWeatherHour", "今日时段", "Today hourly" },
             { "islandPageWeatherDay", "未来 7 天", "Next 7 days" },
             { "islandPageWeatherNow", "现在", "Now" },
@@ -5623,12 +5849,12 @@ namespace DesktopGrids
             { "islandPageWeatherNo", "暂无天气预报数据", "No forecast data" },
             { "islandPageWeatherToday", "今天", "Today" },
             { "islandOutfitTitle", "着装建议", "Outfit" },
-            { "islandAdviceUmbrellaTitle", "带伞建议", "Umbrella" },
+            { "islandAdviceUmbrellaTitle", "防护建议", "Protection" },
             { "islandAdviceUmbrellaRain", "带雨伞", "Rain umbrella" },
-            { "islandAdviceUmbrellaSun", "带太阳伞", "Sun umbrella" },
-            { "islandAdviceUmbrellaNone", "不用带伞", "No umbrella" },
+            { "islandAdviceUmbrellaSun", "遮阳帽/口罩", "Hat or mask" },
+            { "islandAdviceUmbrellaNone", "无需防护", "No extra gear" },
             { "islandAdviceUmbrellaRainSub", "有雨", "Rain likely" },
-            { "islandAdviceUmbrellaSunSub", "紫外线较强", "Strong UV" },
+            { "islandAdviceUmbrellaSunSub", "也可带太阳伞", "Umbrella works too" },
             { "islandAdviceUmbrellaNoneSub", "天气适宜", "No need" },
             { "islandAdviceUvTitle", "紫外线", "UV index" },
             { "islandAdviceUvValueFmt", "{0} · {1}", "{0} · {1}" },
@@ -5762,6 +5988,7 @@ namespace DesktopGrids
             { "cannotOpen",     "打不开：", "Cannot open: " },
             { "cannotRename",   "改名失败：", "Rename failed: " },
             { "ok",             "确定", "OK" },
+            { "save",           "保存", "Save" },
             { "yes",            "是", "Yes" },
             { "no",             "否", "No" },
             { "retry",          "重试", "Retry" },
@@ -5861,8 +6088,8 @@ namespace DesktopGrids
             { "aboutImportPack",  "导入加密奖励包…", "Import encrypted reward pack…" },
             { "aboutImportTitle", "导入加密定制奖励包", "Import encrypted reward pack" },
             { "aboutImportFilter", "格格坞加密奖励包 (*.ggwr)|*.ggwr", "GeGeWu encrypted reward pack (*.ggwr)|*.ggwr" },
-            { "emoji_zodiac",     "十二瑞兽 · 国风雅集", "Zodiac Beasts" },
-            { "emoji_festive",    "雪梅迎春 · 双旦呈祥", "Snow Plum · Festive" },
+            { "emoji_zodiac",     "十二生肖", "Zodiac" },
+            { "emoji_festive",    "双旦呈祥", "Festive" },
             { "shareTitle",       "分享到朋友圈", "Share to Moments" },
             { "shareDesc",        "已自动生成带二维码的海报，复制或保存后到朋友圈发布即可。", "A poster with a QR code is ready. Copy or save it and post it to Moments." },
             { "sharePosterCap",   "朋友圈分享海报", "Moments share poster" },
@@ -6108,7 +6335,7 @@ namespace DesktopGrids
             { "csDelFriendConfirm", "确定把 {0} 从好友列表删除？", "Remove {0} from your friends list?" },
             { "csGroupDefault", "格格群聊", "GeGe Group" },
             { "csPhraseTitle", "快捷短语", "Quick phrases" },
-            { "csAvatarSwitch", "默认形象 · 男 / 女（悬停点击箭头切换）", "Default figure · male / female (hover and click arrows)" },
+            { "csAvatarSwitch", "默认形象", "Default figure" },
             { "csFigure", "个人形象", "Profile figure" },
             { "csFigureMale", "男", "Male" },
             { "csFigureFemale", "女", "Female" },
@@ -6181,13 +6408,14 @@ namespace DesktopGrids
             { "csMediaImage", "[图片] ", "[Image] " },
             { "csMediaFile", "[文件] ", "[File] " },
                                        { "csEmojiTitle", "表情", "Stickers" },
+           { "csEmojiHoverHint", "悬停查看文案", "Hover for captions" },
            { "emoji_animal", "软萌动物", "Cute animals" },
            { "emoji_festival", "节日祝福", "Festivals" },
            { "emoji_mood", "心情日记", "Mood diary" },
            { "emoji_round", "圆脸萌", "Cute round" },
-           { "emoji_emoji", "emoji 表情", "Emoji" },
-           { "emoji_classic", "经典表情", "Classic" },
-           { "emoji_small", "小黄脸表情", "Yellow faces" },
+           { "emoji_emoji", "emoji", "Emoji" },
+           { "emoji_classic", "经典", "Classic" },
+           { "emoji_small", "小黄脸", "Yellow faces" },
            { "emoji_super", "超级表情", "Super" },
            { "skin_custom", "自选", "Custom" },
            { "skin_solid_plum", "紫檀", "Plum" },
@@ -6323,8 +6551,8 @@ namespace DesktopGrids
             { "dmExtCopy", "复制配对码", "Copy code" },
             { "dmExtCopied", "配对码已复制，粘贴到浏览器扩展弹窗里即可。", "Pairing code copied. Paste it into the extension popup." },
             { "dmExtFolder", "打开扩展文件夹", "Extension folder" },
-            { "dmExtGuide", "安装步骤", "Install guide" },
-            { "dmExtGuideText", "1. 打开 chrome://extensions（Edge 为 edge://extensions）\n2. 打开右上角「开发者模式」\n3. 点「加载已解压的扩展程序」，选择：\n   {0}\n4. 点浏览器工具栏的扩展图标，粘贴配对码，勾选同意并启用\n5. 回到本页勾选上面的「同意接管」", "1. Open chrome://extensions (Edge: edge://extensions)\n2. Turn on Developer mode (top right)\n3. Click Load unpacked and choose:\n   {0}\n4. Open the extension popup, paste the pairing code, tick consent and enable\n5. Tick the consent box above on this page" },
+            { "dmExtGuide", "一键安装", "Install" },
+            { "dmExtGuideText", "已复制扩展目录，并尝试打开浏览器扩展页（若没弹出，请手动打开 chrome://extensions 或 edge://extensions）：\n1. 打开右上角「开发者模式」\n2. 点「加载已解压的扩展程序」，在文件夹地址栏按 Ctrl+V 粘贴路径并回车：\n   {0}\n3. 卡片里已有旧版「格格极磁 · 下载接管」时，点卡片上的刷新按钮 ↻ 即可更新，无需重新添加\n4. 点工具栏扩展图标，粘贴配对码（左侧「复制配对码」），勾选同意并保存\n5. 回到本页勾选上面的「同意接管」\n\n说明：Chrome 已限制软件静默安装非商店扩展；要让用户像 DMD 一样全自动安装，需要把扩展上架 Chrome 应用商店（或 Edge 加载项商店）。", "Extension folder copied and browser extensions page opened (if not, open chrome://extensions or edge://extensions manually):\n1. Turn on Developer mode (top right)\n2. Click Load unpacked, press Ctrl+V in the folder address bar and select:\n   {0}\n3. If an older GeGe Magnet extension is already listed, click its Reload/refresh button instead of adding again\n4. Open the extension popup, paste the pairing code (use Copy code on the left), tick consent and save\n5. Tick the consent box above on this page\n\nNote: Chrome blocks silent install of non-store extensions; true one-click auto-install like DMD requires publishing the extension on the Chrome Web Store (or Edge Add-ons)." },
             { "dmExtMissing", "找不到扩展文件夹：\n{0}\n请重新安装或从发布包解压 browser-extension 目录。", "Extension folder not found:\n{0}\nReinstall or extract the browser-extension folder from the release package." },
             { "csImgSuffix", " 张", " imgs" },
             { "csViewLarge", "点击查看大图：", "Click to view: " },
@@ -6349,6 +6577,13 @@ namespace DesktopGrids
             { "boxAll",         "全部", "All" },
             { "boxSearch",      "搜索名称或网址", "Search name or URL" },
             { "boxOpenSite",    "打开宝盒", "Open Box" },
+            { "boxAdvancedTitle", "宝盒高级选项", "Box advanced options" },
+            { "boxAdvancedName", "按钮名称", "Button name" },
+            { "boxAdvancedUrl", "跳转地址", "Target URL" },
+            { "boxAdvancedHint", "自定义「打开宝盒」按钮的名称和跳转地址；按钮名称留空则使用默认名称，地址留空恢复默认。", "Customize the Open Box button name and URL; leave the name empty for the default label, or the URL empty for the default site." },
+            { "boxAdvancedReset", "恢复默认", "Reset" },
+            { "boxAdvancedBad", "请填写有效的 http:// 或 https:// 地址。", "Please enter a valid http:// or https:// URL." },
+            { "boxAdvancedTip", "左键打开；右键或 Ctrl+左键可自定义按钮名称与跳转地址", "Left-click to open; right-click or Ctrl+click to customize the button name and URL" },
             { "boxIntro",       "常用在线工具与开发者站点快捷入口，也可以打开完全离线的本地工具箱。", "Quick links to online tools and developer sites, plus an offline toolbox." },
             { "boxEnable",      "启用格格宝盒（托盘显示入口）", "Enable GeGe Box (show in tray)" },
             { "boxEnableHint",  "关闭后托盘不再显示格格宝盒入口；已保存的书签与本地工具箱不受影响。", "When off, the tray entry is hidden; saved bookmarks and the offline toolbox are kept." },
@@ -6393,10 +6628,17 @@ namespace DesktopGrids
             { "calWeek",        "日|一|二|三|四|五|六", "S|M|T|W|T|F|S" },
             { "calMonthShort",  "月", "M" },
             { "calWeekShort",   "周", "W" },
+            { "calWeekEmpty",   "本周暂无节日与提醒", "No festivals or reminders this week" },
             { "calEvents",      "节日 · 节气 · 纪念", "Festivals & dates" },
             { "calNoEvent",     "当天没有节日或纪念日", "No festival on this day" },
             { "calDetailAdvice","衣食住行", "Practical tips" },
             { "calDetailWeather","天气提示", "Weather" },
+            { "calWeatherTitle", "天气预报", "Forecast" },
+            { "calWeatherNoData", "暂无该日天气数据", "No forecast for this day" },
+            { "calWeatherHourlyNoData", "暂无该日分时段预报", "No hourly forecast for this day" },
+            { "calWeatherNow", "现在", "Now" },
+            { "calWeatherUvMaxFmt", "最高 {0}", "Max {0}" },
+            { "calWeatherHiLoFmt", "最高 {0} / 最低 {1}", "High {0} / Low {1}" },
             { "calHistory",     "历史上的今天", "This day in history" },
             { "calHistoryNone", "暂无收录", "No entries" },
             { "musicAdd",       "添加", "Add" },
@@ -7244,11 +7486,47 @@ namespace DesktopGrids
         }
     }
 
+    // 不创建原生 WS_VSCROLL / WS_HSCROLL 的 ListView：翻页重建 200 项时系统滚动条不会闪现；
+    // 程序化 TopItem 滚动与滚轮滚动仍由 ListView 内部维护，竖向外形统一由 ThinScrollBar 绘制。
+    class NoNativeScrollListView : ListView
+    {
+        const int WM_STYLECHANGING = 0x007C, WM_STYLECHANGED = 0x007D;
+        const int GWL_STYLE = -16, WS_HSCROLL = 0x00100000, WS_VSCROLL = 0x00200000;
+        [StructLayout(LayoutKind.Sequential)]
+        struct StyleStruct { public int styleOld; public int styleNew; }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.Style &= ~(WS_HSCROLL | WS_VSCROLL);
+                return cp;
+            }
+        }
+
+        // comctl32 在重建/重绘列表时会绕过 CreateParams 再次调用 ShowScrollBar 把原生滚动条挂回来，
+        // 因此在样式生效前拦截并剥掉 WS_VSCROLL / WS_HSCROLL；任何时刻都不显示系统白条。
+        protected override void WndProc(ref Message m)
+        {
+            if ((m.Msg == WM_STYLECHANGING || m.Msg == WM_STYLECHANGED) && m.WParam.ToInt32() == GWL_STYLE && m.LParam != IntPtr.Zero)
+            {
+                StyleStruct ss = (StyleStruct)Marshal.PtrToStructure(m.LParam, typeof(StyleStruct));
+                ss.styleNew &= ~(WS_HSCROLL | WS_VSCROLL);
+                Marshal.StructureToPtr(ss, m.LParam, false);
+            }
+            base.WndProc(ref m);
+            if (m.Msg == WM_STYLECHANGED && m.WParam.ToInt32() == GWL_STYLE)
+                Native.ShowScrollBar(Handle, 3, false); // SB_BOTH
+        }
+    }
+
     class SearchForm : Form
     {
         TextBox box;
         Label status;
         Panel statusBar;
+        Panel listHost;
         ListView list;
         ImageList smallIcons, largeIcons;
         Dictionary<string, int> iconIdx = new Dictionary<string, int>();
@@ -7606,8 +7884,15 @@ namespace DesktopGrids
             boxWrap.Controls.Add(phLabel);
             RefreshPlaceholder();
 
-            list = new ListView();
-            list.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(48), ClientSize.Height - Dpi.S(154));
+            // 列表放进裁切宿主：ListView 比宿主宽 64px（超出部分被父容器裁掉），
+            // 高 DPI 下系统滚动条比 24px 更宽，翻页/拖动时即使 comctl32 把原生滚动条挂回来，
+            // 也完全落在宿主裁剪区之外，永远不会露出系统白条。
+            listHost = new Panel();
+            listHost.BackColor = Theme.RowBg;
+            listHost.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(48), ClientSize.Height - Dpi.S(154));
+            Controls.Add(listHost);
+            list = new NoNativeScrollListView();
+            list.SetBounds(0, 0, listHost.Width + Dpi.S(64), listHost.Height);
             EnableDoubleBuffer(list);
             Native.EnableListViewDoubleBuffer(list);
             list.BackColor = Theme.RowBg;
@@ -7711,11 +7996,11 @@ namespace DesktopGrids
                 });
                 cm.Show(list, e.Location);
             };
-            Controls.Add(list);
+            listHost.Controls.Add(list);
 
-            // 主题细滑条：隐藏原生白色滚动条，轨道背景与列表同色（视觉上无默认底色），仅显示细滑块
+            // 主题细滑条：隐藏原生白色滚动条，滑条控件自身透明（只画胶囊滑块，不带任何轨道底色）
             listScroll = new ThinScrollBar();
-            listScroll.BackColor = Theme.RowBg;
+            listScroll.BackColor = Color.Transparent;
             listScroll.Visible = false;
             listScroll.ValueChanged += delegate
             {
@@ -7883,8 +8168,8 @@ namespace DesktopGrids
         void ApplyIconSpacing()
         {
             if (list == null || list.View != View.LargeIcon || !list.IsHandleCreated) return;
-            int w = list.ClientSize.Width;
-            int h = list.ClientSize.Height;
+            int w = listHost != null ? listHost.ClientSize.Width : list.ClientSize.Width;
+            int h = listHost != null ? listHost.ClientSize.Height : list.ClientSize.Height;
             if (w <= 0 || h <= 0) return;
             int cx = Math.Max(Dpi.S(60), w / IconCols);
             int cy = Math.Max(Dpi.S(76), h / IconRows);
@@ -8997,6 +9282,9 @@ namespace DesktopGrids
             string q = box == null ? "" : box.Text.Trim();
             // suspend 原生重绘，避免在清空/重建 ImageList 与列表项的过程中
             // comctl32 在 WndProc 里读到半更新状态而崩溃（自测#19）
+            bool redrawOff = list.IsHandleCreated;
+            if (redrawOff) Native.SendMessage(list.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW=false
+            HideNativeListScrollBars();
             list.BeginUpdate();
             list.Items.Clear();
             results.Clear();
@@ -9076,7 +9364,14 @@ namespace DesktopGrids
             }
             list.SmallImageList = smallIcons;
             list.LargeImageList = largeIcons;
+            HideNativeListScrollBars();
             list.EndUpdate();
+            HideNativeListScrollBars();
+            if (redrawOff)
+            {
+                Native.SendMessage(list.Handle, 0x000B, new IntPtr(1), IntPtr.Zero); // WM_SETREDRAW=true
+                list.Invalidate();
+            }
             bool multi = pages > 1;
             prevBtn.Enabled = nextBtn.Enabled = multi && !(pages == 1);
             prevBtn.ForeColor = prevBtn.Enabled ? Theme.Text : Theme.Hint;
@@ -9110,7 +9405,7 @@ namespace DesktopGrids
             }
             if (emptyLab != null)
             {
-                emptyLab.Bounds = list.Bounds;
+                emptyLab.Bounds = listHost != null ? listHost.Bounds : list.Bounds;
                 emptyLab.Visible = list.Items.Count == 0;
                 emptyLab.BringToFront();
             }
@@ -9124,10 +9419,10 @@ namespace DesktopGrids
         void ApplyColumnWidths()
         {
             if (list == null || list.Columns.Count < 5) return;
-            int w = list.ClientSize.Width;
+            int w = listHost != null ? listHost.ClientSize.Width : list.ClientSize.Width;
             if (w <= 0) w = list.Width;
             if (w <= 0) return;
-            int avail = w - 1;
+            int avail = w;   // 列宽铺满宿主可见宽度，避免表头右侧露出 1px 白色余边
             int[] ratios = { 23, 34, 16, 17, 10 };
             int minW = Dpi.S(46);
             int used = 0;
@@ -9180,13 +9475,19 @@ namespace DesktopGrids
 
         void LayoutListScroll()
         {
+            if (listHost != null && list != null)
+            {
+                listHost.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(48), ClientSize.Height - Dpi.S(154));
+                listHost.BackColor = Theme.RowBg;
+                list.SetBounds(0, 0, listHost.Width + Dpi.S(64), listHost.Height);
+            }
             if (list == null || listScroll == null) return;
             listScroll.SetBounds(
                 ClientSize.Width - Dpi.S(32),
                 Dpi.S(126),
                 Dpi.S(12),
                 Math.Max(0, ClientSize.Height - Dpi.S(154)));
-            listScroll.BackColor = Theme.RowBg;
+            listScroll.BackColor = Color.Transparent;
         }
 
         void HideNativeListScrollBars()
@@ -9275,12 +9576,11 @@ namespace DesktopGrids
             if (old != null) { old.Dispose(); old = null; }
             if (list != null)
             {
-                list.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(48), ClientSize.Height - Dpi.S(154));
                 LayoutListScroll();
                 ApplyColumnWidths();
                 ApplyIconSpacing();
             }
-            if (emptyLab != null) emptyLab.Bounds = list.Bounds;
+            if (emptyLab != null) emptyLab.Bounds = listHost != null ? listHost.Bounds : list.Bounds;
             if (boxWrap != null)
                 boxWrap.SetBounds(Dpi.S(184), Dpi.S(84), ClientSize.Width - Dpi.S(200), Dpi.S(34));
             if (box != null)
@@ -9470,7 +9770,8 @@ namespace DesktopGrids
             if (pageLabel != null) pageLabel.ForeColor = Theme.Hint;
             if (pageWrap != null) { pageWrap.BackColor = Theme.FieldBg; pageWrap.Invalidate(); }
             if (pageBox != null) { pageBox.BackColor = Theme.FieldBg; pageBox.ForeColor = Theme.Text; }
-            if (listScroll != null) listScroll.BackColor = Theme.RowBg;
+            if (listHost != null) listHost.BackColor = Theme.RowBg;
+            if (listScroll != null) listScroll.BackColor = Color.Transparent;
             if (emptyLab != null) emptyLab.ForeColor = Theme.Hint;
             RefreshViewButton();
             RefreshHeaderArrows();
@@ -9516,6 +9817,48 @@ namespace DesktopGrids
     {
         public static List<string[]> All = new List<string[]>();
         static bool loaded;
+        public const string DefaultSiteUrl = "https://www.baoboxs.com/";
+        public const string DefaultSiteName = "";
+        public static string SiteName = DefaultSiteName;
+        public static string SiteUrl = DefaultSiteUrl;
+        static bool siteLoaded;
+
+        public static string SiteLabel
+        {
+            get { return string.IsNullOrEmpty(SiteName) ? I18n.T("boxOpenSite") : SiteName; }
+        }
+
+        public static void EnsureSite()
+        {
+            if (siteLoaded) return;
+            siteLoaded = true;
+            try
+            {
+                string n = GgDb.Get("box_settings", "site_name");
+                if (n != null) SiteName = n.Trim();
+                string u = GgDb.Get("box_settings", "site_url");
+                if (!string.IsNullOrEmpty(u))
+                {
+                    u = u.Trim();
+                    if (u.StartsWith("http://") || u.StartsWith("https://")) SiteUrl = u;
+                }
+            }
+            catch { }
+        }
+
+        public static void SaveSite(string name, string url)
+        {
+            SiteName = (name ?? "").Trim();
+            string u = (url ?? "").Trim();
+            if (u.Length == 0) u = DefaultSiteUrl;
+            SiteUrl = u;
+            try
+            {
+                GgDb.Put("box_settings", "site_name", SiteName);
+                GgDb.Put("box_settings", "site_url", SiteUrl);
+            }
+            catch { }
+        }
 
         static readonly string[,] Builtin = new string[,] {
             { "在线工具", "EJson · JSON 格式化", "https://www.ejson.com/" },
@@ -9591,6 +9934,7 @@ namespace DesktopGrids
 
         public static void Ensure()
         {
+            EnsureSite();
             if (loaded) return;
             loaded = true;
             All.Clear();
@@ -10304,6 +10648,8 @@ namespace DesktopGrids
         TextBox search;
         List<string[]> shown = new List<string[]>();
         string[] selected;
+        Button siteBtn;
+        EventHandler boxBottomLayout;
 
         // 界面截图 / 自动化探针用：抑制真正启动浏览器，只记录最后打开的网址
         public static bool SuppressOpen = false;
@@ -10445,8 +10791,16 @@ namespace DesktopGrids
 
             Panel bottom = new Panel();
             bottom.Dock = DockStyle.Bottom; bottom.Height = Dpi.S(50); bottom.BackColor = Theme.BarBg;
-            Button site = Ui.ModernButton(I18n.T("boxOpenSite"), true);
-            site.Click += delegate { OpenUrl("https://www.baoboxs.com/"); };
+            Button site = Ui.ModernButton(BoxData.SiteLabel, true);
+            site.Click += delegate
+            {
+                if ((Control.ModifierKeys & Keys.Control) == Keys.Control) { ShowSiteAdvanced(); return; }
+                OpenUrl(BoxData.SiteUrl);
+            };
+            site.MouseUp += delegate(object s0, MouseEventArgs e0) { if (e0.Button == MouseButtons.Right) ShowSiteAdvanced(); };
+            ToolTip siteTip = new ToolTip();
+            siteTip.SetToolTip(site, I18n.T("boxAdvancedTip"));
+            siteBtn = site;
             bottom.Controls.Add(site);
             Button add = Ui.ModernButton(I18n.T("boxAdd"), false);
             add.Click += delegate { AddBookmark(); };
@@ -10464,7 +10818,7 @@ namespace DesktopGrids
             tip.TextAlign = ContentAlignment.MiddleRight;
             bottom.Controls.Add(tip);
             // 底栏按钮按文案实测宽度依次排布，剩余宽度给提示语：英文按钮文案更长，固定坐标会互相覆盖
-            EventHandler boxBottomLayout = delegate
+            boxBottomLayout = delegate
             {
                 int bx = Dpi.S(12), gap = Dpi.S(8);
                 Button[] bs = { site, add, tools, del };
@@ -10690,6 +11044,76 @@ namespace DesktopGrids
             try { Process.Start(url); } catch (Exception ex) { MsgBox.Show(this, ex.Message, I18n.T("pageBox")); }
         }
 
+        void UpdateSiteButton()
+        {
+            if (siteBtn != null) siteBtn.Text = BoxData.SiteLabel;
+            if (boxBottomLayout != null) boxBottomLayout(siteBtn, EventArgs.Empty);
+        }
+
+        // 隐式高级选项：不占可见按钮位；右键「打开宝盒」或 Ctrl+左键唤出，可改按钮名称与跳转地址
+        void ShowSiteAdvanced()
+        {
+            BoxData.EnsureSite();
+            using (Form d = new Form())
+            {
+                d.Text = I18n.T("boxAdvancedTitle"); d.Icon = Ui.AppIcon(); d.StartPosition = FormStartPosition.CenterParent;
+                d.FormBorderStyle = FormBorderStyle.FixedDialog; d.MaximizeBox = false; d.MinimizeBox = false; d.ShowInTaskbar = false;
+                d.AutoScaleMode = AutoScaleMode.None;
+                d.ClientSize = new Size(Dpi.S(440), Dpi.S(232));
+                d.BackColor = Theme.WindowBg; d.ForeColor = Theme.Text; d.Font = new Font("Microsoft YaHei", 9.5f);
+                Ui.ApplyDialogStyle(d);
+                Label l1 = new Label(); l1.Text = I18n.T("boxAdvancedName"); l1.SetBounds(Dpi.S(16), Dpi.S(14), Dpi.S(400), Dpi.S(20)); d.Controls.Add(l1);
+                TextBox n = new TextBox(); n.BorderStyle = BorderStyle.FixedSingle; n.BackColor = Theme.FieldBg; n.ForeColor = Theme.Text;
+                n.Text = BoxData.SiteName;
+                n.SetBounds(Dpi.S(16), Dpi.S(36), Dpi.S(408), Dpi.S(28)); d.Controls.Add(n);
+                Label l2 = new Label(); l2.Text = I18n.T("boxAdvancedUrl"); l2.SetBounds(Dpi.S(16), Dpi.S(74), Dpi.S(400), Dpi.S(20)); d.Controls.Add(l2);
+                TextBox u = new TextBox(); u.BorderStyle = BorderStyle.FixedSingle; u.BackColor = Theme.FieldBg; u.ForeColor = Theme.Text;
+                u.Text = BoxData.SiteUrl;
+                u.SetBounds(Dpi.S(16), Dpi.S(96), Dpi.S(408), Dpi.S(28)); d.Controls.Add(u);
+                Label hint = new Label();
+                hint.Text = I18n.T("boxAdvancedHint");
+                hint.ForeColor = Theme.Hint;
+                hint.SetBounds(Dpi.S(16), Dpi.S(132), Dpi.S(408), Dpi.S(36));
+                d.Controls.Add(hint);
+                Button save = Ui.ModernButton(I18n.T("save"), true); save.SetBounds(Dpi.S(232), Dpi.S(180), Dpi.S(86), Dpi.S(34));
+                save.Click += delegate
+                {
+                    string name = n.Text.Trim();
+                    string url = u.Text.Trim();
+                    if (url.Length == 0) url = BoxData.DefaultSiteUrl;
+                    if (!(url.StartsWith("http://") || url.StartsWith("https://"))) url = "https://" + url;
+                    try
+                    {
+                        Uri uri = new Uri(url);
+                        if (string.IsNullOrEmpty(uri.Host)) throw new Exception();
+                    }
+                    catch
+                    {
+                        MsgBox.Show(d, I18n.T("boxAdvancedBad"), I18n.T("pageBox"));
+                        return;
+                    }
+                    BoxData.SaveSite(name, url);
+                    UpdateSiteButton();
+                    d.DialogResult = DialogResult.OK;
+                    d.Close();
+                };
+                d.Controls.Add(save);
+                Button reset = Ui.ModernButton(I18n.T("boxAdvancedReset"), false); reset.SetBounds(Dpi.S(16), Dpi.S(180), Dpi.S(104), Dpi.S(34));
+                reset.Click += delegate
+                {
+                    BoxData.SaveSite("", BoxData.DefaultSiteUrl);
+                    UpdateSiteButton();
+                    d.DialogResult = DialogResult.OK;
+                    d.Close();
+                };
+                d.Controls.Add(reset);
+                Button cancel = Ui.ModernButton(I18n.T("cancel"), false); cancel.SetBounds(Dpi.S(328), Dpi.S(180), Dpi.S(86), Dpi.S(34));
+                cancel.Click += delegate { d.Close(); };
+                d.Controls.Add(cancel);
+                d.ShowDialog(this);
+            }
+        }
+
         void AddBookmark()
         {
             using (Form d = new Form())
@@ -10832,6 +11256,7 @@ namespace DesktopGrids
             tq.Interval = 300;
             tq.Tick += delegate
             {
+                try { AppData.PollManagedDesktopReveal(); } catch { }
                 if (newGridQueued) { newGridQueued = false; NewGrid(); }
                 if (settingsQueued) { settingsQueued = false; OpenSettings(); }
                 if (SearchQueued) { SearchQueued = false; Search(); }
@@ -14016,8 +14441,9 @@ static class DesktopGuard
         const int ScrollReserve = 10;   // 右侧留给自绘滚动条的逻辑宽度
         const string AboutAuthorEmail = "zhangqb6326@sina.cn";
         const string AboutAuthorBlogUrl = "https://www.jianshu.com/u/0004b33328fe";
-        // 后续补齐：简书文章正式链接发布后只改这一处，二维码与「打开简书文章」会同步更新
-        public const string AboutShareArticleUrl = AboutAuthorBlogUrl;
+        // 简书文章正式链接：二维码、分享文案与「打开简书文章」统一引用这一处
+        public const string AboutShareArticleUrl = "https://www.jianshu.com/p/65c55095b32b";
+        public const string AboutRepoUrl = "https://gitee.com/Kissen/GeGeWu";
         Panel aboutContactChip, aboutAuthorPop;
         System.Windows.Forms.Timer aboutAuthorTimer;
         bool aboutAuthorPinned;
@@ -14419,10 +14845,25 @@ static class DesktopGuard
                     d.Filter = "GeGeWu user data (*.ggwu)|*.ggwu";
                     d.FileName = (en ? "GeGeWu_Data_" : "格格坞用户数据_") + DateTime.Now.ToString("yyyyMMdd") + ".ggwu";
                     if (d.ShowDialog() != DialogResult.OK) return;
+                    string pwd;
+                    using (DataPackPassForm pf = new DataPackPassForm(
+                        en ? "Set migration password" : "设置迁移口令",
+                        en ? "4-64 characters. Required when restoring on another PC; keep it safe."
+                           : "4~64 位，换机导入时需要输入同一口令，请牢记。",
+                        en ? "Export" : "导出", Theme.Light))
+                    {
+                        if (pf.ShowDialog(this) != DialogResult.OK) return;
+                        pwd = pf.Password;
+                    }
                     string sum;
-                    UserDataPack.Export(d.FileName, out sum);
+                    Cursor oldCur = Cursor;
+                    Cursor = Cursors.WaitCursor;
+                    try { UserDataPack.Export(d.FileName, pwd, out sum); }
+                    finally { Cursor = oldCur; }
                     Ui.Alert(en ? "Export OK" : "导出成功",
-                        (en ? "Saved:\n" : "已保存：\n") + d.FileName + "\n" + sum);
+                        (en ? "Saved:\n" : "已保存：\n") + d.FileName + "\n" + sum
+                        + (en ? "\nRemember this password; it is required on the new PC."
+                              : "\n请牢记迁移口令，新机导入时必须输入。"));
                 }
             }
             catch (Exception ex) { Ui.Alert(en ? "Export failed" : "导出失败", ex.Message); }
@@ -14438,16 +14879,45 @@ static class DesktopGuard
                     d.Title = en ? "Restore user data" : "恢复用户数据";
                     d.Filter = "GeGeWu user data (*.ggwu)|*.ggwu|All files (*.*)|*.*";
                     if (d.ShowDialog() != DialogResult.OK) return;
+                    if (UserDataPack.IsLegacyFile(d.FileName))
+                    {
+                        Ui.Alert(en ? "Restore failed" : "恢复失败",
+                            en ? "Old plaintext packages are no longer accepted. Please upgrade and export again on the old PC."
+                               : "旧版明文数据包已停用，请在旧机升级格格坞后重新导出加密数据包。");
+                        return;
+                    }
+                    string pwd;
+                    using (DataPackPassForm pf = new DataPackPassForm(
+                        en ? "Enter migration password" : "输入迁移口令",
+                        en ? "Enter the password set when exporting on the old PC."
+                           : "请输入旧机导出数据包时设置的迁移口令。",
+                        en ? "Next" : "下一步", Theme.Light))
+                    {
+                        if (pf.ShowDialog(this) != DialogResult.OK) return;
+                        pwd = pf.Password;
+                    }
                     string err;
-                    UserDataPack.Preview pv = UserDataPack.Parse(d.FileName, out err);
+                    UserDataPack.Preview pv;
+                    Cursor oldCur = Cursor;
+                    Cursor = Cursors.WaitCursor;
+                    try { pv = UserDataPack.Parse(d.FileName, pwd, out err); }
+                    finally { Cursor = oldCur; }
                     if (pv == null)
                     {
                         Ui.Alert(en ? "Restore failed" : "恢复失败",
-                            (en ? "Invalid package: " : "数据包无效：") + err);
+                            en ? "Wrong password or invalid package." : UserDataCrypto.BadMessage);
+                        return;
+                    }
+                    if (UserDataPack.IsUsed(pv))
+                    {
+                        Ui.Alert(en ? "Restore failed" : "恢复失败",
+                            en ? "This package has already been imported on this PC and cannot be reused."
+                               : "该数据包已在本机导入过，不能重复导入。");
                         return;
                     }
                     string ask = (en ? "Restore " : "将恢复 ") + pv.Files + (en ? " files, " : " 个文件，")
                         + (en ? "actual usage days: " : "实际使用天数：") + pv.Days
+                        + (pv.HasAvatar ? (en ? "\nIncludes custom avatar" : "\n包含自定义头像") : "")
                         + (en ? "\nExported at: " : "\n导出时间：") + pv.Time
                         + (en ? "\n\nCurrent data will be backed up first. Continue?"
                               : "\n\n现有数据会先备份，是否继续？");
@@ -15086,7 +15556,7 @@ static class DesktopGuard
             Title(I18n.T("pageAppearance"), y);
 
             // ---- 卡片 1：灵动岛 ----
-            int c1h = Dpi.S(504);
+            int c1h = Dpi.S(536);
             Panel c1 = Card(y + Dpi.S(28), c1h);
             CardLabel(c1, I18n.T("islandIslandCard"), 22, 16);
 
@@ -15138,7 +15608,7 @@ static class DesktopGuard
             };
             c1.Controls.Add(pinCb);
 
-            // 消息来源 6 项（顺序即优先级：待办 › 微信 › 钉钉 › 飞书 › QQ › 格格传书）
+            // 消息来源 7 项（顺序即优先级：待办 › 微信 › 钉钉 › 飞书 › QQ › 企业微信 › 格格传书）
             CardLabel(c1, I18n.T("islandMsgSourcesTitle"), 22, 368);
             Label srcHint = new Label();
             srcHint.Text = AppData.IntranetMode
@@ -15546,10 +16016,57 @@ static class DesktopGuard
             extGuide.SetBounds(Dpi.S(22), Dpi.S(116), extGuideW, Dpi.S(30));
             extGuide.Click += delegate
             {
-                MsgBox.Show(this, I18n.F("dmExtGuideText", ExtensionDir()), I18n.T("dmExtGuide"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string extDirPath = ExtensionDir();
+                try { if (Directory.Exists(extDirPath)) Clipboard.SetText(extDirPath); } catch { }
+                try
+                {
+                    string browserExe = FindChromiumExe();
+                    if (!string.IsNullOrEmpty(browserExe))
+                        Process.Start(browserExe, "chrome://extensions/");
+                }
+                catch { }
+                MsgBox.Show(this, I18n.F("dmExtGuideText", extDirPath), I18n.T("dmExtGuide"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             };
             cExt.Controls.Add(extGuide);
             y += Dpi.S(156 + 24 + 8);
+        }
+
+        // 找到本机 Chrome / Edge 主程序，用于一键打开扩展管理页
+        static string FindChromiumExe()
+        {
+            string[] paths = new string[]
+            {
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe",
+                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"
+            };
+            foreach (string p in paths)
+            {
+                try
+                {
+                    object v = Registry.GetValue(@"HKEY_LOCAL_MACHINE\" + p, "", null);
+                    if (v == null) v = Registry.GetValue(@"HKEY_CURRENT_USER\" + p, "", null);
+                    string exe = Convert.ToString(v);
+                    if (!string.IsNullOrEmpty(exe))
+                    {
+                        exe = exe.Trim().Trim('"');
+                        if (File.Exists(exe)) return exe;
+                    }
+                }
+                catch { }
+            }
+            string pf86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+            if (string.IsNullOrEmpty(pf86)) pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string[] fallback = new string[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(pf86, @"Google\Chrome\Application\chrome.exe"),
+                Path.Combine(pf86, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Microsoft\Edge\Application\msedge.exe")
+            };
+            foreach (string exe in fallback) { try { if (File.Exists(exe)) return exe; } catch { } }
+            return "";
         }
 
         static string ExtensionDir()
@@ -16744,8 +17261,8 @@ static class DesktopGuard
         }
     }
 
-    // 朋友圈分享：自动生成带简书文章二维码的海报，支持复制/保存海报与分享文案。
-    // 后续补齐：把正式海报以 share_poster.png 作为内嵌资源加入 build.bat 即可自动替换底图，二维码仍自动叠加。
+    // 朋友圈分享：优先使用打包进 exe 的正式分享海报（share_poster.png），支持复制/保存海报与分享文案。
+    // 正式海报缺失时回退到程序内实时绘制底图并叠加二维码。
     class ShareMomentForm : Form
     {
         Bitmap poster;
@@ -16853,11 +17370,11 @@ static class DesktopGuard
             qrCard.Controls.Add(qrSub);
 
             Label qrUrl = new Label();
-            qrUrl.Text = SettingsForm.AboutShareArticleUrl;
+            qrUrl.Text = SettingsForm.AboutShareArticleUrl.Replace("/p/", "/p/\n");
             qrUrl.Font = new Font("Microsoft YaHei", 8.5f);
             qrUrl.ForeColor = Theme.Accent;
             qrUrl.AutoSize = false;
-            qrUrl.SetBounds(Dpi.S(146), Dpi.S(68), Dpi.S(212), Dpi.S(58));
+            qrUrl.SetBounds(Dpi.S(146), Dpi.S(68), Dpi.S(216), Dpi.S(42));
             qrCard.Controls.Add(qrUrl);
             Controls.Add(qrCard);
 
@@ -17015,6 +17532,10 @@ static class DesktopGuard
 
         static Bitmap BuildSharePoster()
         {
+            // 优先使用打包进 exe 的正式分享海报（1440×2160），保证安装包内展示与对外发布图一致
+            Bitmap embedded = LoadResourceBitmap("share_poster.png");
+            if (embedded != null) return embedded;
+
             // 2 倍图输出 1440×2160，保证朋友圈/保存后截图文字与界面线条清晰
             const int scale = 2;
             Bitmap bmp = new Bitmap(720 * scale, 1080 * scale, PixelFormat.Format32bppArgb);
@@ -17027,12 +17548,7 @@ static class DesktopGuard
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                     g.ScaleTransform(scale, scale);
-                    Bitmap custom = LoadResourceBitmap("share_poster.png");
-                    if (custom != null)
-                    {
-                        using (custom) g.DrawImage(custom, new Rectangle(0, 0, 720, 1080));
-                    }
-                    else DrawPosterBase(g);
+                    DrawPosterBase(g);
                     DrawPosterQr(g);
                 }
             }
@@ -17212,35 +17728,43 @@ static class DesktopGuard
 
                 using (Pen sep = new Pen(lineC, 1f)) g.DrawLine(sep, 48, 898, 672, 898);
 
-                // 底部扫码与兼容信息
-                using (Font fQrTitle = new Font("Microsoft YaHei", 19f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("扫码查看简书文章", fQrTitle, ink, new PointF(48, 906));
+                // 底部双码：Gitee 仓库 + 简书文章（简书正文不便放仓库外链，仓库用二维码放海报上）
+                using (Font fQrTitle = new Font("Microsoft YaHei", 18.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    g.DrawString("扫码查看简书文章与 Gitee 仓库", fQrTitle, ink, new PointF(48, 900));
                 using (SolidBrush accent = new SolidBrush(orangeC))
-                using (GraphicsPath ap = HubForm.RoundedPath(new Rectangle(48, 940, 46, 4), 2))
+                using (GraphicsPath ap = HubForm.RoundedPath(new Rectangle(48, 932, 46, 4), 2))
                     g.FillPath(accent, ap);
                 using (Font fQrSub = new Font("Microsoft YaHei", 12.2f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString("微信扫一扫，阅读格格坞更多内容", fQrSub, sub, new PointF(48, 949));
-                using (SolidBrush dot = new SolidBrush(orangeC)) g.FillEllipse(dot, 48, 990, 7, 7);
+                    g.DrawString("微信扫一扫，看文章 / 逛 Gitee 仓库", fQrSub, sub, new PointF(48, 940));
+
+                using (SolidBrush dot = new SolidBrush(orangeC)) g.FillEllipse(dot, 48, 981, 7, 7);
                 using (Font fOs = new Font("Microsoft YaHei", 15.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("支持 Win7 及以上", fOs, ink, new PointF(64, 978));
+                    g.DrawString("支持 Win7 及以上", fOs, ink, new PointF(64, 972));
                 using (Font fSpec = new Font("Microsoft YaHei", 11.2f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString("32/64 位 · 单 exe · 零第三方 DLL · 本地优先 · 无广告 · 无统计", fSpec, sub, new PointF(48, 1008));
+                    g.DrawString("32/64 位 · 单 exe · 零第三方 DLL · 本地优先 · 无广告 · 无统计", fSpec, sub, new PointF(48, 998));
+                using (Font fRepoP = new Font("Microsoft YaHei", 11.2f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fRepoU = new Font("Microsoft YaHei", 11.2f, FontStyle.Regular, GraphicsUnit.Pixel))
+                {
+                    float rpx = 48;
+                    g.DrawString("Gitee 仓库", fRepoP, amber, new PointF(rpx, 1020));
+                    rpx += g.MeasureString("Gitee 仓库", fRepoP).Width + 8;
+                    g.DrawString("gitee.com/Kissen/GeGeWu", fRepoU, ink, new PointF(rpx, 1020));
+                }
                 using (Font fFoot = new Font("Microsoft YaHei", 10.8f, FontStyle.Regular, GraphicsUnit.Pixel))
-                    g.DrawString("更多组件：格格搜索 · 格格极磁 · 格格音乐 · 格格宝盒（详见简书文章）", fFoot, hint, new PointF(48, 1030));
+                    g.DrawString("更多组件：格格搜索 · 格格极磁 · 格格音乐 · 格格宝盒（详见简书文章）", fFoot, hint, new PointF(48, 1048));
             }
         }
 
-        static void DrawPosterQr(Graphics g)
+        static void DrawPosterQrTile(Graphics g, string url, Rectangle tile, string label, Brush ink, Brush hint)
         {
-            Rectangle tile = new Rectangle(532, 904, 140, 140);
-            using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(tile.X + 1, tile.Y + 4, tile.Width, tile.Height), 14))
+            using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(tile.X + 1, tile.Y + 4, tile.Width, tile.Height), 12))
             using (SolidBrush shb = new SolidBrush(Color.FromArgb(26, 80, 54, 24))) g.FillPath(shb, shp);
-            using (GraphicsPath gp = HubForm.RoundedPath(tile, 14))
+            using (GraphicsPath gp = HubForm.RoundedPath(tile, 12))
             {
                 using (SolidBrush white = new SolidBrush(Color.White)) g.FillPath(white, gp);
                 using (Pen pen = new Pen(Color.FromArgb(201, 134, 43), 2f)) g.DrawPath(pen, gp);
             }
-            Bitmap qr = QrCode.Render(SettingsForm.AboutShareArticleUrl, 8, 2);
+            Bitmap qr = QrCode.Render(url, 8, 2);
             if (qr != null)
             {
                 int maxSide = tile.Width - 8;
@@ -17258,20 +17782,31 @@ static class DesktopGuard
                 g.PixelOffsetMode = oldPx;
                 qr.Dispose();
             }
-            using (Font f = new Font("Microsoft YaHei", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(110, 101, 86)))
+            using (Font fTitle = new Font("Microsoft YaHei", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fCap = new Font("Microsoft YaHei", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
-                g.DrawString("微信扫一扫", f, b, new RectangleF(tile.X, tile.Bottom + 2, tile.Width, 16), sf);
+                g.DrawString(label, fTitle, ink, new RectangleF(tile.X - 6, tile.Bottom + 4, tile.Width + 12, 16), sf);
+                g.DrawString("微信扫一扫", fCap, hint, new RectangleF(tile.X - 6, tile.Bottom + 20, tile.Width + 12, 14), sf);
+            }
+        }
+
+        static void DrawPosterQr(Graphics g)
+        {
+            using (SolidBrush ink = new SolidBrush(Color.FromArgb(24, 33, 47)))
+            using (SolidBrush hint = new SolidBrush(Color.FromArgb(110, 101, 86)))
+            {
+                DrawPosterQrTile(g, SettingsForm.AboutRepoUrl, new Rectangle(428, 904, 114, 114), "Gitee 仓库", ink, hint);
+                DrawPosterQrTile(g, SettingsForm.AboutShareArticleUrl, new Rectangle(558, 904, 114, 114), "简书文章", ink, hint);
             }
         }
 
         static string BuildShareText()
         {
             if (AppData.Lang == "en")
-                return "GeGeWu | One app to keep your Windows desktop in order.\nFor intranet teams, office workers, developers/ops, students and Windows 7 users.\nDynamic Island keeps your desktop organized; LAN Messenger supports large-file transfer with resume, private peer-to-peer chat, local-only data and FeiQ / IPMsg compatibility.\nSupports Windows 7 and above in a single exe. Read on Jianshu: " + SettingsForm.AboutShareArticleUrl;
-            return "格格坞 GeGeWu｜一个格格坞，管好整台 Windows。\n适合：企业内网团队 · 职场办公族 · 开发者 / 运维 · 学生党 · Win7 老电脑用户。\n灵动岛管桌面；格格传书支持大文件传输、隐私聊天、本地留存，兼容飞秋 / 内网通。\n支持 Win7 及以上，单 exe 零依赖。扫码查看简书文章：" + SettingsForm.AboutShareArticleUrl;
+                return "Been using GeGeWu lately — one app with 8 handy tools for desktop organization, reminders, weather and LAN file transfer. Sending big files no longer means fighting cloud drives, chat history stays on my PC, and it runs on older Windows 7 machines. No ads, no sign-in — scan the QR code to learn more.";
+            return "最近在用格格坞 GeGeWu，一个软件包含 8 个实用工具：桌面整理、提醒、天气和局域网传书这些常用的都有。传大文件不用折腾网盘，聊天记录留在自己电脑上，Win7 老机器也能跑。没广告、不登录，扫码就能看介绍。";
         }
     }
 

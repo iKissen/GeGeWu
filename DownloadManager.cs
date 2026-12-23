@@ -170,6 +170,7 @@ namespace DesktopGrids
         public string BtPieces = "";         // BT 已完成 piece 索引（逗号分隔）
         public string Referer = "";          // 浏览器接管时透传的 Referer
         public string UserAgent = "";        // 浏览器接管时透传的 User-Agent
+        public string CookieHeader = "";     // 浏览器接管时透传的 Cookie（需登录/鉴权的下载）
         public string SelectedFiles = "";    // BT 种子内只下载这些文件（相对路径，| 分隔；空=全部）
 
         // 计时字段：ElapsedMs 为累计有效下载时长（暂停/退出期间不计），TimedBase 为启用计时前已完成的字节数；
@@ -334,6 +335,7 @@ namespace DesktopGrids
             sb.Append("timedBase=").Append(t.TimedBase).Append("\n");
             if (!string.IsNullOrEmpty(t.Referer)) sb.Append("referer=").Append(t.Referer).Append("\n");
             if (!string.IsNullOrEmpty(t.UserAgent)) sb.Append("ua=").Append(t.UserAgent).Append("\n");
+            if (!string.IsNullOrEmpty(t.CookieHeader)) sb.Append("cookie=").Append(t.CookieHeader).Append("\n");
             if (!string.IsNullOrEmpty(t.SelectedFiles)) sb.Append("selFiles=").Append(t.SelectedFiles).Append("\n");
             return sb.ToString();
         }
@@ -479,6 +481,7 @@ namespace DesktopGrids
             else if (k == "kind") t.Kind = (v == "bt" || v == "hls" || v == "ed2k") ? v : "http";
             else if (k == "referer") t.Referer = v;
             else if (k == "ua") t.UserAgent = v;
+            else if (k == "cookie") t.CookieHeader = v;
             else if (k == "selFiles") t.SelectedFiles = v;
             else if (k == "btPieces") t.BtPieces = v;
             else if (k == "elapsedMs") { long x; if (long.TryParse(v, out x) && x >= 0) t.ElapsedMs = x; t.HasElapsedField = true; }
@@ -2063,6 +2066,7 @@ namespace DesktopGrids
                 HttpWebRequest r = (HttpWebRequest)WebRequest.Create(url);
                 r.UserAgent = string.IsNullOrEmpty(t.UserAgent) ? "Mozilla/5.0 (Windows NT; GeGeWu Downloader)" : t.UserAgent;
                 if (!string.IsNullOrEmpty(t.Referer)) { try { r.Referer = t.Referer; } catch { } }
+                if (!string.IsNullOrEmpty(t.CookieHeader)) { try { r.Headers["Cookie"] = t.CookieHeader; } catch { } }
                 r.Timeout = 20000;
                 r.ReadWriteTimeout = 30000;
                 r.AllowAutoRedirect = true;
@@ -2093,14 +2097,28 @@ namespace DesktopGrids
                 try
                 {
                     string s = h;
-                    int p = s.IndexOf("filename=", StringComparison.OrdinalIgnoreCase);
-                    if (p < 0) return "";
-                    s = s.Substring(p + 9).Trim();
-                    if (s.Length > 0 && s[0] == '"') { int q = s.IndexOf('"', 1); if (q > 0) s = s.Substring(1, q - 1); }
-                    else { int sc = s.IndexOf(';'); if (sc > 0) s = s.Substring(0, sc); }
-                    s = Uri.UnescapeDataString(s.Trim());
-                    foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
-                    return s.Trim();
+                    string raw = "";
+                    int p = s.IndexOf("filename*=", StringComparison.OrdinalIgnoreCase);
+                    if (p >= 0)
+                    {
+                        raw = s.Substring(p + 10).Trim();
+                        int sc = raw.IndexOf(';'); if (sc > 0) raw = raw.Substring(0, sc);
+                        raw = raw.Trim();
+                        if (raw.Length > 0 && raw[0] == '"') { int q = raw.IndexOf('"', 1); if (q > 0) raw = raw.Substring(1, q - 1); }
+                        int sep = raw.IndexOf("''"); if (sep >= 0) raw = raw.Substring(sep + 2);
+                        raw = Uri.UnescapeDataString(raw);
+                    }
+                    else
+                    {
+                        p = s.IndexOf("filename=", StringComparison.OrdinalIgnoreCase);
+                        if (p < 0) return "";
+                        raw = s.Substring(p + 9).Trim();
+                        if (raw.Length > 0 && raw[0] == '"') { int q = raw.IndexOf('"', 1); if (q > 0) raw = raw.Substring(1, q - 1); }
+                        else { int sc = raw.IndexOf(';'); if (sc > 0) raw = raw.Substring(0, sc); }
+                        raw = Uri.UnescapeDataString(raw.Trim());
+                    }
+                    foreach (char c in Path.GetInvalidFileNameChars()) raw = raw.Replace(c, '_');
+                    return raw.Trim().TrimEnd('.');
                 }
                 catch { return ""; }
             }
@@ -3384,22 +3402,29 @@ namespace DesktopGrids
             string origin = headers.ContainsKey("Origin") ? headers["Origin"] : "";
             string key = headers.ContainsKey("X-GGW-Key") ? headers["X-GGW-Key"] : "";
 
+            // 浏览器扩展带自定义头 X-GGW-Key 时可能先发 OPTIONS 预检
+            if (method == "OPTIONS")
+            {
+                WritePreflight(ns, origin);
+                return;
+            }
+
             if (path == "/ping" && method == "GET")
             {
-                Write(ns, 200, "{\"app\":\"gege-magnet\",\"version\":1,\"enabled\":" + (DmData.BrowserOn ? "true" : "false") + "}");
+                Write(ns, 200, "{\"app\":\"gege-magnet\",\"version\":1,\"enabled\":" + (DmData.BrowserOn ? "true" : "false") + "}", origin);
                 return;
             }
             if (path == "/verify")
             {
                 bool vok = DmData.BrowserOn && DmData.BrowserKey != "" &&
                     string.Compare(key.Trim(), DmData.BrowserKey, true) == 0;
-                Write(ns, vok ? 200 : 403, vok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"forbidden\"}");
+                Write(ns, vok ? 200 : 403, vok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"forbidden\"}", origin);
                 return;
             }
             if (path == "/tasks" && method == "GET")
             {
                 if (!DmData.BrowserOn || DmData.BrowserKey == "" || string.Compare(key.Trim(), DmData.BrowserKey, true) != 0)
-                { Write(ns, 403, "{\"ok\":false,\"error\":\"forbidden\"}"); return; }
+                { Write(ns, 403, "{\"ok\":false,\"error\":\"forbidden\"}", origin); return; }
                 StringBuilder js = new StringBuilder();
                 js.Append("{\"ok\":true,\"tasks\":[");
                 bool first = true;
@@ -3415,23 +3440,23 @@ namespace DesktopGrids
                       .Append(",\"speed\":").Append((long)t.Speed).Append(",\"category\":\"").Append(JsonEsc(t.Category)).Append("\"}");
                 }
                 js.Append("]}");
-                Write(ns, 200, js.ToString());
+                Write(ns, 200, js.ToString(), origin);
                 return;
             }
             if (path != "/add" || method != "POST")
             {
-                Write(ns, 404, "{\"ok\":false,\"error\":\"not_found\"}");
+                Write(ns, 404, "{\"ok\":false,\"error\":\"not_found\"}", origin);
                 return;
             }
-            if (origin != "" && !origin.StartsWith("chrome-extension://") && !origin.StartsWith("moz-extension://"))
+            if (origin != "" && !IsExtensionOrigin(origin))
             {
-                Write(ns, 403, "{\"ok\":false,\"error\":\"bad_origin\"}");
+                Write(ns, 403, "{\"ok\":false,\"error\":\"bad_origin\"}", origin);
                 return;
             }
             if (!DmData.BrowserOn || DmData.BrowserKey == "" ||
                 string.Compare(key.Trim(), DmData.BrowserKey, true) != 0)
             {
-                Write(ns, 403, "{\"ok\":false,\"error\":\"forbidden\"}");
+                Write(ns, 403, "{\"ok\":false,\"error\":\"forbidden\"}", origin);
                 return;
             }
             string url = JsonField(body, "url");
@@ -3440,15 +3465,27 @@ namespace DesktopGrids
             if (referer.Length == 0) referer = JsonField(body, "referrer");
             string ua = JsonField(body, "ua");
             if (ua.Length == 0) ua = JsonField(body, "userAgent");
+            string cookie = JsonField(body, "cookie");
+            if (cookie.Length == 0) cookie = JsonField(body, "cookieHeader");
+            cookie = cookie.Replace("\r", "").Replace("\n", "").Trim();
+            if (cookie.Length > 16384) cookie = cookie.Substring(0, 16384);
             if (!(url.StartsWith("http://") || url.StartsWith("https://") || url.StartsWith("ftp://")))
             {
-                Write(ns, 400, "{\"ok\":false,\"error\":\"bad_url\"}");
+                Write(ns, 400, "{\"ok\":false,\"error\":\"bad_url\"}", origin);
                 return;
             }
             try { if (name.Length > 0) name = Path.GetFileName(name); } catch { }
             if (name.Length == 0) name = DmData.GuessName(url);
-            lock (qlock) pending.Enqueue(new string[] { url, name, referer, ua });
-            Write(ns, 200, "{\"ok\":true}");
+            lock (qlock) pending.Enqueue(new string[] { url, name, referer, ua, cookie });
+            Write(ns, 200, "{\"ok\":true}", origin);
+        }
+
+        static bool IsExtensionOrigin(string origin)
+        {
+            if (string.IsNullOrEmpty(origin)) return false;
+            if (origin.IndexOf('\r') >= 0 || origin.IndexOf('\n') >= 0) return false;
+            return origin.StartsWith("chrome-extension://") || origin.StartsWith("moz-extension://") ||
+                   origin.StartsWith("safari-web-extension://");
         }
 
         static void Drain()
@@ -3461,6 +3498,7 @@ namespace DesktopGrids
                 DmTask t = DmData.Add(job[0], job[1], "browser");
                 if (job.Length > 2) t.Referer = job[2] ?? "";
                 if (job.Length > 3) t.UserAgent = job[3] ?? "";
+                if (job.Length > 4) t.CookieHeader = job[4] ?? "";
                 DmData.Save();
                 if (DmEngine.Enabled) DmEngine.Start(t);
             }
@@ -3483,17 +3521,47 @@ namespace DesktopGrids
             catch { return ""; }
         }
 
-        static void Write(NetworkStream ns, int code, string json)
+        static void WritePreflight(NetworkStream ns, string origin)
+        {
+            try
+            {
+                bool ok = IsExtensionOrigin(origin);
+                StringBuilder head = new StringBuilder();
+                head.Append("HTTP/1.1 ").Append(ok ? "204 No Content" : "403 Forbidden").Append("\r\n");
+                if (ok)
+                {
+                    head.Append("Access-Control-Allow-Origin: ").Append(origin).Append("\r\n");
+                    head.Append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
+                    head.Append("Access-Control-Allow-Headers: Content-Type, X-GGW-Key\r\n");
+                    head.Append("Access-Control-Max-Age: 600\r\n");
+                    head.Append("Vary: Origin\r\n");
+                }
+                head.Append("Content-Length: 0\r\nConnection: close\r\n\r\n");
+                byte[] hb = Encoding.ASCII.GetBytes(head.ToString());
+                ns.Write(hb, 0, hb.Length);
+                ns.Flush();
+            }
+            catch { }
+        }
+
+        static void Write(NetworkStream ns, int code, string json, string origin)
         {
             try
             {
                 byte[] data = Encoding.UTF8.GetBytes(json);
-                string head = "HTTP/1.1 " + code + " " + (code == 200 ? "OK" : "Error") + "\r\n"
-                    + "Content-Type: application/json; charset=utf-8\r\n"
-                    + "Content-Length: " + data.Length + "\r\n"
-                    + "Cache-Control: no-store\r\n"
-                    + "Connection: close\r\n\r\n";
-                byte[] hb = Encoding.ASCII.GetBytes(head);
+                StringBuilder head = new StringBuilder();
+                head.Append("HTTP/1.1 ").Append(code).Append(code == 200 ? " OK" : (code == 204 ? " No Content" : " Error")).Append("\r\n");
+                head.Append("Content-Type: application/json; charset=utf-8\r\n");
+                head.Append("Content-Length: ").Append(data.Length).Append("\r\n");
+                if (IsExtensionOrigin(origin))
+                {
+                    head.Append("Access-Control-Allow-Origin: ").Append(origin).Append("\r\n");
+                    head.Append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
+                    head.Append("Access-Control-Allow-Headers: Content-Type, X-GGW-Key\r\n");
+                    head.Append("Vary: Origin\r\n");
+                }
+                head.Append("Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+                byte[] hb = Encoding.ASCII.GetBytes(head.ToString());
                 ns.Write(hb, 0, hb.Length);
                 ns.Write(data, 0, data.Length);
                 ns.Flush();
@@ -3750,6 +3818,7 @@ namespace DesktopGrids
             HttpWebRequest r = (HttpWebRequest)WebRequest.Create(url);
             r.UserAgent = string.IsNullOrEmpty(task.UserAgent) ? "Mozilla/5.0 (Windows NT; GeGeWu Downloader)" : task.UserAgent;
             if (!string.IsNullOrEmpty(task.Referer)) { try { r.Referer = task.Referer; } catch { } }
+            if (!string.IsNullOrEmpty(task.CookieHeader)) { try { r.Headers["Cookie"] = task.CookieHeader; } catch { } }
             r.Timeout = 20000;
             r.ReadWriteTimeout = 30000;
             r.AllowAutoRedirect = true;

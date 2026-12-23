@@ -3461,6 +3461,34 @@ namespace DesktopGrids
         }
 
         // ---------------- 聊天区底纹：每一屏高度铺一张国风纹样，随消息滚动 ----------------
+        // 聊天区底纹按宽度缓存成一张瓦片位图：透明行/气泡每次重绘父背景时只需贴图，
+        // 不必重复走矢量纹样（金色回纹/铜钱等）几百次，解决上下滚动时气泡刷新延迟。
+        static Bitmap backdropTile;
+        static string backdropTileKey = "";
+        static Bitmap BackdropTileFor(int w, int h, ChatSkin s)
+        {
+            string key = s.Key + "|" + w + "|" + h;
+            if (backdropTile != null && backdropTileKey == key) return backdropTile;
+            try { if (backdropTile != null) backdropTile.Dispose(); } catch { }
+            backdropTile = null;
+            backdropTileKey = "";
+            if (w < 8 || h < 8) return null;
+            try
+            {
+                Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+                using (Graphics tg = Graphics.FromImage(bmp))
+                {
+                    tg.Clear(s.Body);
+                    tg.SmoothingMode = SmoothingMode.AntiAlias;
+                    PaintTile(tg, 0, 0, w, h, s);
+                }
+                backdropTile = bmp;
+                backdropTileKey = key;
+                return bmp;
+            }
+            catch { return null; }
+        }
+
         public static void PaintBackdrop(Graphics g, Rectangle r, ChatSkin s)
         {
             if (!Is(s.Key) || r.Width < 8 || r.Height < 8) return;
@@ -3478,15 +3506,23 @@ namespace DesktopGrids
             int t1 = (vis.Bottom - r.Y) / tileH + 1;
             if (t0 < 0) t0 = 0;
             if (t1 < t0) t1 = t0;
-            for (int t = t0; t <= t1; t++)
-                PaintTile(g, r.X, r.Y + t * tileH, r.Width, tileH, s);
-            // 顶部轻轻提亮一下，避免整片底色发闷
+            Bitmap tile = BackdropTileFor(r.Width, tileH, s);
+            if (tile != null)
+            {
+                for (int t = t0; t <= t1; t++)
+                    g.DrawImage(tile, new Rectangle(r.X, r.Y + t * tileH, r.Width, tileH));
+            }
+            // 顶部轻轻提亮一下，避免整片底色发闷（只画裁切区与顶带相交的部分，底部行直接跳过）
             int topH = Math.Min(r.Height, Dpi.S(128));
             if (topH > 4)
             {
                 Rectangle tr = new Rectangle(r.X, r.Y, r.Width, topH);
-                using (LinearGradientBrush lb = new LinearGradientBrush(tr, A(Color.White, 46), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
-                    g.FillRectangle(lb, tr);
+                Rectangle inter = Rectangle.Intersect(tr, vis);
+                if (inter.Width > 4 && inter.Height > 4)
+                {
+                    using (LinearGradientBrush lb = new LinearGradientBrush(tr, A(Color.White, 46), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
+                        g.FillRectangle(lb, inter);
+                }
             }
         }
 
@@ -3848,15 +3884,38 @@ namespace DesktopGrids
         }
     }
 
-    // 五行皮肤用的自绘小控件：透明行容器、底纹画布、渐变标题条、渐变发送按钮、圆角时间药丸
+    // 五行皮肤用的自绘小控件：不透明行容器（自带对齐的行内底纹切片，子控件透明重绘时不再层层回溯到整个消息面板）、
+    // 渐变标题条、渐变发送按钮、圆角时间药丸
     class RowPanel : Panel
     {
         public RowPanel()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
                 | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
-            BackColor = Color.Transparent;
+            BackColor = Color.White;
             DoubleBuffered = true;
+        }
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            ChatSkin s = ChatSkin.Current;
+            if (ElementArt.Is(s.Key) && Parent != null)
+            {
+                // 用行在 rowsPanel 中的位置偏移，把同一张底纹瓦片对齐到行内坐标；
+                // 这样透明子控件（气泡/文字/头像）重绘父背景时只需画本行区域。
+                ElementArt.PaintBackdrop(e.Graphics, new Rectangle(-Left, -Top, Parent.Width, Parent.Height), s);
+                return;
+            }
+            base.OnPaintBackground(e);
+        }
+    }
+
+    // 消息区滚动容器：双缓冲避免滚动时背景/子控件闪烁
+    class BufferedScrollPanel : Panel
+    {
+        public BufferedScrollPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
         }
     }
 
@@ -3979,16 +4038,16 @@ namespace DesktopGrids
     static class CsEmoji
     {
         public static readonly CsEmojiPack[] BuiltinPacks = new CsEmojiPack[] {
+            new CsEmojiPack("zodiac", "十二生肖", EmojiArt.Tokens(8, 48)),
+            new CsEmojiPack("festive", "双旦呈祥", EmojiArt.Tokens(9, 30)),
             new CsEmojiPack("super", "超级表情", EmojiArt.Tokens(0, 48)),
-            new CsEmojiPack("small", "小黄脸表情", EmojiArt.Tokens(1, 64)),
-            new CsEmojiPack("classic", "经典表情", EmojiArt.Tokens(2, 64)),
-            new CsEmojiPack("emoji", "emoji 表情", EmojiArt.Tokens(3, 64)),
+            new CsEmojiPack("small", "小黄脸", EmojiArt.Tokens(1, 64)),
+            new CsEmojiPack("classic", "经典", EmojiArt.Tokens(2, 64)),
+            new CsEmojiPack("emoji", "emoji", EmojiArt.Tokens(3, 64)),
             new CsEmojiPack("round", "圆脸萌", EmojiArt.Tokens(4, 32)),
             new CsEmojiPack("mood", "心情日记", EmojiArt.Tokens(5, 32)),
             new CsEmojiPack("festival", "节日祝福", EmojiArt.Tokens(6, 32)),
-            new CsEmojiPack("animal", "软萌动物", EmojiArt.Tokens(7, 24)),
-            new CsEmojiPack("zodiac", "十二瑞兽 · 国风雅集", EmojiArt.Tokens(8, 48)),
-            new CsEmojiPack("festive", "雪梅迎春 · 双旦呈祥", EmojiArt.Tokens(9, 8))
+            new CsEmojiPack("animal", "软萌动物", EmojiArt.Tokens(7, 24))
         };
 
         // 内置 10 套 + 通过 .ggwr 导入的定制表情包（运行时动态追加）
@@ -4133,7 +4192,7 @@ namespace DesktopGrids
             int code = raw - Base;
             int pack = code / Span, idx = code % Span;
             if (pack == 8) { if (!(animate && DrawZodiacAnimated(g, idx)) && !DrawZodiacBitmap(g, idx)) DrawZodiac(g, idx); }
-            else if (pack == 9) DrawFestive(g, idx);
+            else if (pack == 9) { if (!(animate && DrawFestiveAnimated(g, idx)) && !DrawFestiveBitmap(g, idx)) DrawFestive(g, idx); }
             else if (pack == 7) DrawAnimal(g, idx % 24);
             else if (pack == 3) DrawEmoji(g, idx);
             else if (pack == 2 && idx >= 32) DrawEmoji(g, idx - 32);
@@ -4156,6 +4215,26 @@ namespace DesktopGrids
         // 十二瑞兽：12 生肖 × 4 动作（拜年 / 比心 / 加油 / 晚安），共 48 枚
         static readonly string[] ZodiacGlyph = { "鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪" };
         static readonly string[] ZodiacAct = { "拜年", "比心", "加油", "晚安" };
+        // 48 枚文案（12 生肖 × 拜年 / 比心 / 加油 / 晚安），与效果图、plans/zodiac48/build_preview.py 的 CAPTIONS 一致；悬停表情面板格子时显示
+        static readonly string[] ZodiacCaptionText = {
+            "穗穗平安", "心有所鼠", "鼠你最棒", "好梦鼠你",
+            "牛转乾坤", "对你倾心", "牛气冲天", "安稳好眠",
+            "虎气满满", "虎你开心", "虎力全开", "呼呼大睡",
+            "好事成双", "兔然心动", "大展宏兔", "月宫好梦",
+            "龙行大运", "龙情蜜意", "龙马精神", "祥云好梦",
+            "巳巳如意", "一见倾心", "蛇我其谁", "好梦连连",
+            "马到成功", "马上比心", "一马当先", "马上好梦",
+            "三羊开泰", "喜气洋洋", "羊帆起航", "暖羊入梦",
+            "灵猴献瑞", "猴喜欢你", "猴力全开", "猴甜好梦",
+            "大吉大利", "鸡动不已", "闻鸡起舞", "日落而息",
+            "旺福守岁", "汪汪比心", "旺上加旺", "守岁好眠",
+            "诸事大吉", "猪你开心", "猪事顺利", "猪你晚安"
+        };
+        public static string ZodiacCaption(int idx)
+        {
+            if (idx < 0 || idx >= ZodiacCaptionText.Length) return "";
+            return ZodiacCaptionText[idx];
+        }
         static readonly Color[] ZodiacBg = {
             Color.FromArgb(255,221,186), Color.FromArgb(236,214,176), Color.FromArgb(255,206,154),
             Color.FromArgb(247,225,232), Color.FromArgb(214,236,244), Color.FromArgb(196,226,190),
@@ -4181,7 +4260,7 @@ namespace DesktopGrids
             return code >= 0 && code < Span * PackCount && code / Span == 8;
         }
 
-        static Bitmap ZodiacBitmap(int idx)
+        internal static Bitmap ZodiacBitmap(int idx)
         {
             idx = ((idx % 48) + 48) % 48;
             Bitmap cached = ZodiacBits[idx];
@@ -4217,6 +4296,12 @@ namespace DesktopGrids
         {
             Bitmap b = ZodiacBitmap(idx);
             if (b == null) return false;
+            DrawStickerBitmap(g, b);
+            return true;
+        }
+
+        static void DrawStickerBitmap(Graphics g, Bitmap b)
+        {
             InterpolationMode oldIm = g.InterpolationMode;
             CompositingQuality oldCq = g.CompositingQuality;
             PixelOffsetMode oldPo = g.PixelOffsetMode;
@@ -4227,6 +4312,1091 @@ namespace DesktopGrids
             g.InterpolationMode = oldIm;
             g.CompositingQuality = oldCq;
             g.PixelOffsetMode = oldPo;
+        }
+
+        // 双旦呈祥：30 枚 240×240 透明 PNG 贴纸（编译期内嵌 fd_00.png ~ fd_29.png）。
+        // 懒加载 + 静态缓存；资源缺失时回退到旧的 8 枚矢量 DrawFestive。
+        static readonly string[] FestiveCaptionText = {
+            "圣诞老人", "圣诞树", "小鹿", "雪人", "圣诞礼物",
+            "圣诞花环", "铃铛", "姜饼人", "拐杖糖", "圣诞袜",
+            "雪橇", "雪花球", "热可可", "圣诞蜡烛", "平安果",
+            "饺子", "汤圆", "红灯笼", "鞭炮", "中国结",
+            "梅花", "糖葫芦", "福字窗花", "红包", "金元宝",
+            "铜火锅", "糖炒栗子", "红围巾", "圣诞星", "跨年烟花"
+        };
+        static readonly Bitmap[] FestiveBits = new Bitmap[30];
+        static readonly object FestiveBitsLock = new object();
+
+        public static string FestiveCaption(int idx)
+        {
+            if (idx < 0 || idx >= FestiveCaptionText.Length) return "";
+            return FestiveCaptionText[idx];
+        }
+
+        public static bool IsFestiveSticker(char c)
+        {
+            if (c < Base) return false;
+            int code = c - Base;
+            return code >= 0 && code < Span * PackCount && code / Span == 9 && code % Span < FestiveBits.Length;
+        }
+
+        // 大尺寸贴纸（十二生肖 + 双旦）：聊天气泡里按 96px 档显示，表情面板里按 60px 大格显示
+        public static bool IsBigSticker(char c)
+        {
+            return IsZodiacSticker(c) || IsFestiveSticker(c);
+        }
+
+        static Bitmap FestiveBitmap(int idx)
+        {
+            idx = ((idx % FestiveBits.Length) + FestiveBits.Length) % FestiveBits.Length;
+            Bitmap cached = FestiveBits[idx];
+            if (cached != null) return cached;
+            lock (FestiveBitsLock)
+            {
+                if (FestiveBits[idx] != null) return FestiveBits[idx];
+                try
+                {
+                    using (Stream st = typeof(EmojiArt).Assembly.GetManifestResourceStream("fd_" + idx.ToString("00") + ".png"))
+                    {
+                        if (st == null) return null;
+                        using (Bitmap raw = new Bitmap(st))
+                        {
+                            Bitmap copy = new Bitmap(raw.Width, raw.Height, PixelFormat.Format32bppArgb);
+                            using (Graphics cg = Graphics.FromImage(copy))
+                            {
+                                cg.Clear(Color.Transparent);
+                                cg.CompositingMode = CompositingMode.SourceCopy;
+                                cg.DrawImage(raw, new Rectangle(0, 0, raw.Width, raw.Height));
+                            }
+                            FestiveBits[idx] = copy;
+                            return copy;
+                        }
+                    }
+                }
+                catch { return null; }
+            }
+        }
+
+        static bool DrawFestiveBitmap(Graphics g, int idx)
+        {
+            Bitmap b = FestiveBitmap(idx);
+            if (b == null) return false;
+            DrawStickerBitmap(g, b);
+            return true;
+        }
+
+        // ================= 双旦呈祥 30 枚贴纸动效（与十二生肖共用 12fps / 24 帧 / 2 秒循环时钟） =================
+        // 按贴纸气质分配 4 种纸偶动作：蹦跳（人物/瑞物）、轻摆（挂饰/植物）、漂浮（球/糖/星）、呼吸脉冲（热食/烛火/烟花），
+        // 再叠加 5 类手绘粒子：红金彩屑、飘雪星芒、暖食蒸汽爱心、星光环绕、跨年烟花。不内嵌序列帧，exe 不增重。
+        // 索引对应 FestiveCaptionText：01 圣诞老人 … 30 跨年烟花。
+        static readonly int[] FestiveMotionStyle = {
+            0, 1, 4, 0, 0, 1, 1, 0, 2, 1,
+            0, 2, 3, 5, 2, 0, 0, 1, 0, 1,
+            1, 2, 1, 0, 0, 3, 0, 1, 2, 6
+        };
+        static readonly int[] FestiveFxFamily = {
+            0, 1, 1, 1, 0, 1, 0, 0, 1, 0,
+            0, 1, 2, 5, 1, 2, 2, 0, 0, 0,
+            1, 0, 0, 0, 0, 2, 2, 1, 3, 4
+        };
+
+        static ZodiacMotion FestiveMotionAt(int style, double p)
+        {
+            if (style == 0)
+            {
+                // 蹦跳：沿用加油的落地压扁 + 腾空拉伸，幅度略收一点
+                ZodiacMotion m = ZodiacMotionAt(2, p);
+                m.theta *= 0.82f;
+                m.ty *= 0.86f;
+                return m;
+            }
+            if (style == 1)
+            {
+                // 轻摆：左右软摇 + 顶部切变
+                ZodiacMotion m = ZodiacMotionAt(1, p);
+                m.theta *= 0.86f;
+                return m;
+            }
+            ZodiacMotion r;
+            r.theta = 0f; r.sx = 1f; r.sy = 1f; r.tx = 0f; r.ty = 0f; r.shear = 0f;
+            double w = 2 * Math.PI * p;
+            float H = 240f;
+            if (style == 2)
+            {
+                // 漂浮：缓慢上浮回落 + 轻微呼吸
+                r.theta = (float)(2.0 * Math.Sin(w + 0.5));
+                r.sx = (float)(1 + 0.012 * Math.Sin(2 * w));
+                r.sy = (float)(1 + 0.018 * Math.Sin(2 * w));
+                r.tx = (float)(0.006 * H * Math.Sin(w + 0.4));
+                r.ty = (float)(-0.024 * H * (0.5 - 0.5 * Math.Cos(w)));
+                r.shear = (float)(0.020 * Math.Sin(w));
+            }
+            else if (style == 4)
+            {
+                // 小鹿轻跃：每 2 秒一次轻快高蹦，空中微微探头，落地轻微压扁
+                double s = Math.Sin(Math.PI * p);
+                double land = Math.Pow(1 - s, 4);
+                r.theta = (float)(3.4 * Math.Sin(w) * (0.35 + 0.65 * s));
+                r.sx = (float)(1 - 0.018 * s + 0.035 * land);
+                r.sy = (float)(1 + 0.050 * s - 0.040 * land);
+                r.tx = (float)(0.010 * H * Math.Sin(w));
+                r.ty = (float)(-0.090 * H * s + 0.007 * H * land);
+                r.shear = (float)(0.032 * Math.Sin(w) * (0.4 + 0.6 * s));
+            }
+            else if (style == 5)
+            {
+                // 蜡烛轻晃：火苗般左右摇曳 + 缓慢呼吸
+                double b = 0.5 - 0.5 * Math.Cos(w);
+                r.theta = (float)(2.4 * Math.Sin(w));
+                r.sx = (float)(1 + 0.020 * b);
+                r.sy = (float)(1 + 0.052 * b);
+                r.tx = (float)(0.007 * H * Math.Sin(w + 0.3));
+                r.ty = (float)(-0.008 * H * b);
+                r.shear = (float)(0.024 * Math.Sin(w));
+            }
+            else
+            {
+                // 呼吸脉冲：暖食/烟花缓慢鼓一下
+                double b = 0.5 - 0.5 * Math.Cos(w);
+                r.theta = (float)(1.4 * Math.Sin(w));
+                r.sx = (float)(1 + 0.026 * b);
+                r.sy = (float)(1 + 0.042 * b);
+                r.tx = (float)(0.004 * H * Math.Sin(w));
+                r.ty = (float)(-0.010 * H * b);
+            }
+            return r;
+        }
+
+        static void DrawFestiveEffects(Graphics g, int idx, double p)
+        {
+            if (idx < 0 || idx >= FestiveFxFamily.Length) return;
+            int fam = FestiveFxFamily[idx];
+            const float W = 240f;
+            double w = 2 * Math.PI * p;
+            Color gold = Color.FromArgb(255, 214, 110);
+            Color gold2 = Color.FromArgb(255, 240, 186);
+            Color red = Color.FromArgb(226, 74, 54);
+            Color snow = Color.FromArgb(248, 252, 255);
+            Color ice = Color.FromArgb(206, 230, 250);
+            Color warm = Color.FromArgb(255, 228, 196);
+
+            if (fam == 0)
+            {
+                // 红金彩屑 + 金星光点从两侧升起
+                for (int i = 0; i < 9; i++)
+                {
+                    double q = (p + i / 9.0) % 1.0;
+                    float side = (i % 2 == 0) ? -1f : 1f;
+                    float bx = W * (float)(0.5 + side * (0.35 + 0.055 * Math.Sin(i * 1.9)));
+                    float by = W * (float)(0.72 - 0.54 * q);
+                    float drift = W * (float)(0.024 * Math.Sin(2 * Math.PI * q + i * 1.6) * side);
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.8);
+                    float r = W * (float)(0.012 + 0.006 * (i % 3));
+                    if (i % 3 == 0)
+                        ZodiacDrawSparkle(g, bx + drift, by, r * 2.0f, (i % 2 == 0) ? gold2 : gold, alpha, q * 1.0);
+                    else
+                        ZodiacDrawDot(g, bx + drift, by, r * 1.1f, (i % 4 == 1) ? red : gold, alpha * 0.95);
+                }
+                for (int k = 0; k < 2; k++)
+                {
+                    double tw = 0.5 + 0.5 * Math.Sin(w * 2 + k * 2.1);
+                    ZodiacDrawSparkle(g, W * (k == 0 ? 0.14f : 0.86f), W * (k == 0 ? 0.17f : 0.22f),
+                        W * (float)(0.020 + 0.012 * tw), gold2, 0.4 + 0.5 * tw, w * 0.4 + k);
+                }
+            }
+            else if (fam == 1)
+            {
+                // 飘雪：白色雪粒自上而下 + 冰蓝小点 + 角落金晶
+                for (int i = 0; i < 10; i++)
+                {
+                    double q = (p + i / 10.0) % 1.0;
+                    float bx = W * (float)(0.10 + 0.80 * ((i * 0.618) % 1.0));
+                    float by = W * (float)(0.10 + 0.82 * q);
+                    float drift = W * (float)(0.030 * Math.Sin(2 * Math.PI * q + i * 1.4));
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.65) * 0.9;
+                    float r = W * (float)(0.010 + 0.006 * (i % 3));
+                    ZodiacDrawDot(g, bx + drift, by, r, (i % 3 == 0) ? gold2 : ((i % 3 == 1) ? snow : ice), alpha);
+                    if (i % 3 == 0)
+                        ZodiacDrawSparkle(g, bx + drift, by, r * 2.2f, gold2, alpha * 0.95, q * 1.2 + i);
+                }
+                for (int k = 0; k < 2; k++)
+                {
+                    double tw = 0.5 + 0.5 * Math.Sin(w * 2 + k * 1.7);
+                    ZodiacDrawSparkle(g, W * (k == 0 ? 0.13f : 0.87f), W * (k == 0 ? 0.20f : 0.16f),
+                        W * (float)(0.018 + 0.010 * tw), snow, 0.35 + 0.5 * tw, k * 0.8);
+                }
+            }
+            else if (fam == 2)
+            {
+                // 暖食蒸汽 + 两颗小爱心 + 金暖光点
+                for (int k = 0; k < 3; k++)
+                {
+                    double q = (p + k / 3.0) % 1.0;
+                    float bx = W * (float)(0.44 + 0.06 * k + 0.035 * Math.Sin(2 * Math.PI * q + k * 1.5));
+                    float by = W * (float)(0.56 - 0.34 * q);
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.75) * 0.62;
+                    float r = W * (float)(0.028 + 0.024 * q);
+                    ZodiacDrawDot(g, bx, by, r, snow, alpha);
+                }
+                for (int k = 0; k < 2; k++)
+                {
+                    double q = (p + k * 0.5 + 0.15) % 1.0;
+                    float hx = W * (k == 0 ? 0.73f : 0.24f) + W * (float)(0.025 * Math.Sin(2 * Math.PI * q + k));
+                    float hy = W * (float)(0.60 - 0.38 * q);
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.8);
+                    ZodiacDrawHeart(g, hx, hy, W * (float)(0.050 + 0.020 * q), Color.FromArgb(255, 120, 120), alpha * 0.9,
+                        (float)(0.16 * Math.Sin(2 * Math.PI * q + k)));
+                }
+                for (int k = 0; k < 2; k++)
+                {
+                    double tw = 0.5 + 0.5 * Math.Sin(w * 2 + k * 1.4);
+                    ZodiacDrawSparkle(g, W * (k == 0 ? 0.15f : 0.85f), W * (k == 0 ? 0.22f : 0.26f),
+                        W * (float)(0.016 + 0.010 * tw), warm, 0.35 + 0.45 * tw, k * 0.6);
+                }
+            }
+            else if (fam == 3)
+            {
+                // 星光环绕：四角星芒呼吸 + 两颗绕行小星
+                for (int k = 0; k < 4; k++)
+                {
+                    double tw = 0.5 + 0.5 * Math.Sin(w * 2 + k * 1.57);
+                    float sx = W * ((k % 2 == 0) ? 0.13f : 0.87f);
+                    float sy = W * ((k < 2) ? 0.17f : 0.34f);
+                    ZodiacDrawSparkle(g, sx, sy, W * (float)(0.018 + 0.020 * tw), gold2, 0.45 + 0.50 * tw, k * 0.7 + w * 0.35);
+                }
+                for (int k = 0; k < 2; k++)
+                {
+                    double ang = 2 * Math.PI * (p + k * 0.5);
+                    float ox = W * 0.5f + W * 0.34f * (float)Math.Cos(ang);
+                    float oy = W * 0.46f + W * 0.24f * (float)Math.Sin(ang);
+                    double alpha = 0.55 + 0.35 * Math.Sin(ang * 2 + 1);
+                    ZodiacDrawSparkle(g, ox, oy, W * (float)(0.020 + 0.008 * Math.Abs(Math.Sin(ang))), k == 0 ? gold : snow, alpha, ang * 1.2);
+                }
+            }
+            else if (fam == 4)
+            {
+                // 跨年烟花：主爆 10 向放射光点 + 左右两簇错峰副爆 + 金红散屑 + 中心亮星（底座不动，爆点在上方放大）
+                for (int i = 0; i < 10; i++)
+                {
+                    double q = (p + i * 0.07) % 1.0;
+                    double ang = 2 * Math.PI * i / 10.0 + 0.12;
+                    float dist = W * (float)(0.06 + 0.30 * q);
+                    float px = W * 0.5f + dist * (float)Math.Cos(ang);
+                    float py = W * 0.42f + dist * 0.92f * (float)Math.Sin(ang);
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.75);
+                    float r = W * (float)(0.012 + 0.007 * (i % 3));
+                    if (i % 2 == 0)
+                        ZodiacDrawSparkle(g, px, py, r * 2.0f, (i % 4 == 0) ? gold2 : gold, alpha, ang);
+                    else
+                        ZodiacDrawDot(g, px, py, r * 1.15f, (i % 4 == 1) ? red : gold, alpha);
+                }
+                // 左右上方两簇错峰副爆：每 2 秒各绽开一次，半径更大、位置更高
+                for (int b = 0; b < 2; b++)
+                {
+                    double qb = (p + (b == 0 ? 0.10 : 0.46)) % 1.0;
+                    double ab = Math.Pow(Math.Sin(Math.PI * qb), 0.85);
+                    float cx = W * (b == 0 ? 0.27f : 0.73f);
+                    float cy = W * (b == 0 ? 0.27f : 0.31f);
+                    for (int i = 0; i < 10; i++)
+                    {
+                        double ang = 2 * Math.PI * i / 10.0 + (b == 0 ? 0.25 : 0.55);
+                        float dist = W * (float)(0.035 + 0.155 * qb);
+                        float px = cx + dist * (float)Math.Cos(ang);
+                        float py = cy + dist * 0.92f * (float)Math.Sin(ang);
+                        float r = W * (float)(0.010 + 0.006 * qb);
+                        if (i % 2 == 0)
+                            ZodiacDrawSparkle(g, px, py, r * 2.1f, (i % 4 == 0) ? gold2 : (b == 0 ? red : gold), ab, ang);
+                        else
+                            ZodiacDrawDot(g, px, py, r * 1.1f, (b == 0 ? gold : red), ab * 0.95);
+                    }
+                }
+                double tw = 0.5 + 0.5 * Math.Sin(w * 2);
+                ZodiacDrawSparkle(g, W * 0.5f, W * 0.42f, W * (float)(0.032 + 0.020 * tw), gold2, 0.55 + 0.45 * tw, w * 0.4);
+                for (int i = 0; i < 4; i++)
+                {
+                    double q = (p + i * 0.25) % 1.0;
+                    float sx = W * (0.16f + 0.68f * (i / 3f));
+                    float sy = W * (float)(0.62 + 0.14 * q);
+                    ZodiacDrawDot(g, sx, sy, W * 0.012f, (i % 2 == 0) ? red : gold, Math.Sin(Math.PI * q) * 0.85);
+                }
+            }
+            else
+            {
+                // 圣诞蜡烛：火苗呼吸光晕 + 金色余烬上浮 + 一颗小爱心
+                float fx = W * 0.50f, fy = W * 0.255f;
+                double fl = 0.5 + 0.5 * Math.Sin(w * 3);
+                double gl = 0.5 + 0.5 * Math.Sin(w * 2 + 0.6);
+                for (int k = 0; k < 3; k++)
+                {
+                    float gr = W * (float)(0.115 + 0.030 * k + 0.020 * gl);
+                    double ga = (0.20 - 0.05 * k) * (0.65 + 0.35 * gl);
+                    ZodiacDrawDot(g, fx, fy, gr, k == 0 ? Color.FromArgb(255, 214, 120) : Color.FromArgb(255, 236, 176), ga);
+                }
+                ZodiacDrawSparkle(g, fx, fy, W * (float)(0.030 + 0.016 * fl), gold2, 0.60 + 0.35 * fl, w * 0.5);
+                for (int i = 0; i < 7; i++)
+                {
+                    double q = (p + i / 7.0) % 1.0;
+                    float ex = fx + W * (float)(0.045 * Math.Sin(2 * Math.PI * q * 1.5 + i * 1.4) + 0.018 * (i - 3));
+                    float ey = W * (float)(0.28 - 0.30 * q);
+                    double alpha = Math.Pow(Math.Sin(Math.PI * q), 0.75);
+                    if (i % 3 == 0)
+                        ZodiacDrawSparkle(g, ex, ey, W * 0.016f, gold2, alpha * 0.9, q * 1.4 + i);
+                    else
+                        ZodiacDrawDot(g, ex, ey, W * (float)(0.010 + 0.006 * (i % 2)), (i % 2 == 0) ? gold : Color.FromArgb(255, 196, 96), alpha);
+                }
+                double hq = (p + 0.2) % 1.0;
+                float hx = W * (float)(0.74 + 0.025 * Math.Sin(2 * Math.PI * hq));
+                float hy = W * (float)(0.60 - 0.34 * hq);
+                ZodiacDrawHeart(g, hx, hy, W * (float)(0.045 + 0.018 * hq), Color.FromArgb(255, 126, 118),
+                    Math.Pow(Math.Sin(Math.PI * hq), 0.8) * 0.9, (float)(0.15 * Math.Sin(2 * Math.PI * hq)));
+            }
+        }
+
+        // ===== 专属分层动效部件：01 圣诞老人（身体/招手手臂）、03 雪人（无热气底图/独立热气）、04 圣诞礼盒（合盖/开盖空盒/小平安果）、10 圣诞袜（空袜/袜口礼物组）与 30 跨年烟花（底座/左爆/右爆） =====
+        static readonly string[] FestiveLayerResource = {
+            "fd_04_closed.png", "fd_04_openempty.png", "fd_04_apple.png",
+            "fd_09_empty.png", "fd_09_gifts.png",
+            "fd_04_front.png", "fd_09_front.png",
+            "fd_00_base.png", "fd_00_arm.png",
+            "fd_29_base.png", "fd_29_burst1.png", "fd_29_burst2.png",
+            "fd_03_base.png", "fd_03_steam.png"
+        };
+        static readonly Bitmap[] FestiveLayerBits = new Bitmap[14];
+        static readonly object FestiveLayerBitsLock = new object();
+
+        static Bitmap FestiveLayerBitmap(int slot)
+        {
+            if (slot < 0 || slot >= FestiveLayerBits.Length) return null;
+            Bitmap cached = FestiveLayerBits[slot];
+            if (cached != null) return cached;
+            lock (FestiveLayerBitsLock)
+            {
+                if (FestiveLayerBits[slot] != null) return FestiveLayerBits[slot];
+                try
+                {
+                    using (Stream st = typeof(EmojiArt).Assembly.GetManifestResourceStream(FestiveLayerResource[slot]))
+                    {
+                        if (st == null) return null;
+                        using (Bitmap raw = new Bitmap(st))
+                        {
+                            Bitmap copy = new Bitmap(raw.Width, raw.Height, PixelFormat.Format32bppArgb);
+                            using (Graphics cg = Graphics.FromImage(copy))
+                            {
+                                cg.Clear(Color.Transparent);
+                                cg.CompositingMode = CompositingMode.SourceCopy;
+                                cg.DrawImage(raw, new Rectangle(0, 0, raw.Width, raw.Height));
+                            }
+                            FestiveLayerBits[slot] = copy;
+                            return copy;
+                        }
+                    }
+                }
+                catch { return null; }
+            }
+        }
+
+        static float FestiveKey(int frame, int[] frames, float[] values)
+        {
+            int n = frames.Length;
+            if (frame <= frames[0]) return values[0];
+            if (frame >= frames[n - 1]) return values[n - 1];
+            for (int i = 1; i < n; i++)
+            {
+                if (frame <= frames[i])
+                {
+                    float t = (frame - frames[i - 1]) / (float)(frames[i] - frames[i - 1]);
+                    return values[i - 1] + (values[i] - values[i - 1]) * t;
+                }
+            }
+            return values[n - 1];
+        }
+
+        // 在 240×240 设计坐标中画一个完整部件层；可绕 (cx,cy) 缩放/旋转/平移并按 alpha 淡入淡出
+        static void DrawFestiveLayer(Graphics g, Bitmap b, float alpha, float dx, float dy, float rot, float sc, float cx, float cy)
+        {
+            if (b == null || alpha <= 0.002f || sc <= 0.01f) return;
+            GraphicsState st = g.Save();
+            try
+            {
+                if (dx != 0f || dy != 0f || rot != 0f || sc != 1f)
+                {
+                    g.TranslateTransform(cx + dx, cy + dy);
+                    if (rot != 0f) g.RotateTransform(rot);
+                    if (sc != 1f) g.ScaleTransform(sc, sc);
+                    g.TranslateTransform(-cx, -cy);
+                }
+                using (ImageAttributes ia = new ImageAttributes())
+                {
+                    if (alpha < 0.999f)
+                    {
+                        ColorMatrix cm = new ColorMatrix();
+                        cm.Matrix33 = alpha;
+                        ia.SetColorMatrix(cm);
+                    }
+                    ia.SetWrapMode(WrapMode.TileFlipXY);
+                    g.DrawImage(b, new Rectangle(0, 0, 240, 240), 0, 0, b.Width, b.Height, GraphicsUnit.Pixel, ia);
+                }
+            }
+            finally { g.Restore(st); }
+        }
+
+        // 01 圣诞老人：身体与礼袋保持稳定，只让画面左侧抬起的手臂绕肩部 (81,147) 做两次招手的左右摆动
+        static bool DrawSantaWave(Graphics g, int frame, double p)
+        {
+            Bitmap body = FestiveLayerBitmap(7);
+            Bitmap arm = FestiveLayerBitmap(8);
+            if (body == null || arm == null) return false;
+
+            const float S = 64f / 240f;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                DrawFestiveLayer(g, body, 1f, 0f, 0f, 0f, 1f, 120f, 120f);
+                double w = 2.0 * Math.PI * p;
+                float rot = (float)(9.5 * Math.Sin(w) + 2.5 * Math.Sin(2.0 * w + 0.4));
+                DrawFestiveLayer(g, arm, 1f, 0f, 0f, rot, 1f, 81f, 147f);
+                DrawFestiveEffects(g, 0, p);
+            }
+            finally { g.Restore(st); }
+            return true;
+        }
+
+        // 03 雪人：雪人本体完全静止，杯口持续冒出三缕上升回旋的热气，四周六角雪花晶片与雪粒旋转飘落
+        static readonly float[] SnowmanFlakeX = { 30f, 208f, 42f, 196f, 18f, 220f };
+        static readonly float[] SnowmanFlakePhase = { 0f, 0.35f, 0.62f, 0.78f, 0.42f, 0.08f };
+        static readonly float[] SnowmanFlakeR = { 10.5f, 11.5f, 8.5f, 9f, 7f, 8.5f };
+
+        static void ZodiacDrawSnowflake(Graphics g, float cx, float cy, float r, Color rgb, double alpha, double rot)
+        {
+            if (alpha <= 0.02 || r <= 1f) return;
+            using (Pen main = new Pen(ZodiacAlpha(rgb, alpha), 2.0f))
+            using (Pen branch = new Pen(ZodiacAlpha(rgb, alpha), 1.2f))
+            {
+                main.StartCap = LineCap.Round; main.EndCap = LineCap.Round;
+                branch.StartCap = LineCap.Round; branch.EndCap = LineCap.Round;
+                for (int k = 0; k < 6; k++)
+                {
+                    double ang = rot + k * Math.PI / 3.0;
+                    float ex = cx + r * (float)Math.Cos(ang);
+                    float ey = cy + r * (float)Math.Sin(ang);
+                    g.DrawLine(main, cx, cy, ex, ey);
+                    float bx = cx + r * 0.58f * (float)Math.Cos(ang);
+                    float by = cy + r * 0.58f * (float)Math.Sin(ang);
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        double a2 = ang + side * Math.PI / 3.2;
+                        g.DrawLine(branch, bx, by,
+                            bx + r * 0.34f * (float)Math.Cos(a2), by + r * 0.34f * (float)Math.Sin(a2));
+                    }
+                }
+            }
+            ZodiacDrawDot(g, cx, cy, r * 0.24f, Color.FromArgb(245, 252, 255), alpha * 0.9);
+        }
+
+        static bool DrawSnowmanHeatAndSnow(Graphics g, int frame, double p)
+        {
+            Bitmap bodyBmp = FestiveLayerBitmap(12);
+            Bitmap steamBmp = FestiveLayerBitmap(13);
+            if (bodyBmp == null || steamBmp == null) return false;
+            const float S = 64f / 240f;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+
+                // 雪花在雪人后方飘落：两列六角雪晶沿左右两侧下滑旋转 + 细雪粒穿插
+                for (int i = 0; i < SnowmanFlakeX.Length; i++)
+                {
+                    double q = (p + SnowmanFlakePhase[i]) % 1.0;
+                    double wq = 2.0 * Math.PI * q;
+                    float fx = SnowmanFlakeX[i] + 6f * (float)Math.Sin(wq + i * 1.3);
+                    float fy = 14.4f + 206.4f * (float)q;
+                    double fa = Math.Pow(Math.Sin(Math.PI * q), 0.60) * 0.86;
+                    ZodiacDrawSnowflake(g, fx, fy, SnowmanFlakeR[i], Color.FromArgb(180, 222, 248), fa, q * 2.2 + i);
+                }
+                for (int i = 0; i < 8; i++)
+                {
+                    double q = (p + i / 8.0) % 1.0;
+                    double wq = 2.0 * Math.PI * q;
+                    float bx = 18f + 204f * (float)((i * 0.618) % 1.0);
+                    float dx = bx + 7f * (float)Math.Sin(wq + i * 1.4);
+                    float dy = 18f + 204f * (float)q;
+                    double da = Math.Pow(Math.Sin(Math.PI * q), 0.70) * 0.78;
+                    ZodiacDrawDot(g, dx, dy, 2.1f, Color.FromArgb(245, 252, 255), da);
+                }
+
+                // 雪人本体静止绘制（无热气底图，不缩放、不平移、不摇摆）
+                using (ImageAttributes ia = new ImageAttributes())
+                {
+                    ia.SetWrapMode(WrapMode.TileFlipXY);
+                    g.DrawImage(bodyBmp, new Rectangle(0, 0, 240, 240), 0, 0, bodyBmp.Width, bodyBmp.Height, GraphicsUnit.Pixel, ia);
+                }
+
+                // 从原图抠出的卷曲热气独立成层，绕杯口 (86,135) 两股错相循环：向上伸长、左右回旋、淡入淡出
+                for (int i = 0; i < 2; i++)
+                {
+                    double q = (p + i * 0.5) % 1.0;
+                    double env = Math.Pow(Math.Sin(Math.PI * q), 0.62);
+                    if (env <= 0.01) continue;
+                    float sx = 0.92f + 0.13f * (float)q;
+                    float sy = 0.70f + 0.42f * (float)q;
+                    float rot = 4.2f * (float)Math.Sin(q * 2.0 * Math.PI + i * 2.2);
+                    float dx = 3.2f * (float)Math.Sin(q * 2.0 * Math.PI + i * 2.2 + 0.6);
+                    float dy = -5.0f * (float)q;
+                    double alpha = Math.Min(1.0, env * 0.92);
+                    GraphicsState stSteam = g.Save();
+                    try
+                    {
+                        g.TranslateTransform(86f + dx, 135f + dy);
+                        if (rot != 0f) g.RotateTransform(rot);
+                        g.ScaleTransform(sx, sy);
+                        g.TranslateTransform(-86f, -135f);
+                        using (ImageAttributes ia = new ImageAttributes())
+                        {
+                            ia.SetWrapMode(WrapMode.TileFlipXY);
+                            if (alpha < 0.999)
+                            {
+                                ColorMatrix cm = new ColorMatrix();
+                                cm.Matrix33 = (float)alpha;
+                                ia.SetColorMatrix(cm);
+                            }
+                            g.DrawImage(steamBmp, new Rectangle(0, 0, 240, 240), 0, 0, steamBmp.Width, steamBmp.Height, GraphicsUnit.Pixel, ia);
+                        }
+                    }
+                    finally { g.Restore(stSteam); }
+                }
+            }
+            finally { g.Restore(st); }
+            return true;
+        }
+
+        // 30 跨年烟花：灯笼、祥云与烟花筒保持静止；两枚火箭从底部升空，到达爆点后左右两簇烟花依次绽放、定格闪烁、淡出
+        static readonly int[] Fw1Frames = { 0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 20, 21, 22, 23 };
+        static readonly float[] Fw1Sc = { 0.04f, 0.04f, 0.10f, 0.34f, 0.60f, 0.84f, 1.03f, 1.12f, 1.06f, 1.00f, 1.00f, 1.00f, 1.00f, 0.99f, 0.96f, 0.94f };
+        static readonly float[] Fw1Alpha = { 0f, 0f, 0.18f, 0.58f, 0.86f, 1f, 1f, 1f, 1f, 1f, 1f, 0.84f, 0.64f, 0.46f, 0.24f, 0f };
+        static readonly float[] Fw1Rot = { -16f, -16f, -14f, -11f, -8f, -5f, -2f, 0.5f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f };
+        static readonly int[] Fw2Frames = { 0, 7, 8, 9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23 };
+        static readonly float[] Fw2Sc = { 0.04f, 0.04f, 0.10f, 0.36f, 0.64f, 0.88f, 1.06f, 1.12f, 1.05f, 1.00f, 1.00f, 1.00f, 0.99f, 0.96f, 0.94f };
+        static readonly float[] Fw2Alpha = { 0f, 0f, 0.18f, 0.58f, 0.88f, 1f, 1f, 1f, 1f, 1f, 1f, 0.82f, 0.62f, 0.36f, 0f };
+        static readonly float[] Fw2Rot = { 14f, 14f, 13f, 10f, 7f, 4f, 1f, -0.5f, 0f, 0f, 0f, 0f, 0f, 0f, 0f };
+
+        static void FireworkBezier(float t, float x0, float y0, float x1, float y1, float x2, float y2, out float x, out float y)
+        {
+            float u = 1f - t;
+            x = u * u * x0 + 2f * u * t * x1 + t * t * x2;
+            y = u * u * y0 + 2f * u * t * y1 + t * t * y2;
+        }
+
+        static void DrawFireworkRocket(Graphics g, float u, float x0, float y0, float x1, float y1, float x2, float y2)
+        {
+            if (u <= 0.02f) return;
+            if (u > 1f) u = 1f;
+            Color gold = Color.FromArgb(255, 214, 110);
+            Color gold2 = Color.FromArgb(255, 240, 186);
+            Color red = Color.FromArgb(226, 74, 54);
+            float tail = Math.Max(0f, u - 0.32f);
+            const int segs = 8;
+            for (int i = 0; i < segs; i++)
+            {
+                float ta = tail + (u - tail) * i / segs;
+                float tb = tail + (u - tail) * (i + 1) / segs;
+                float ax, ay, bx, by;
+                FireworkBezier(ta, x0, y0, x1, y1, x2, y2, out ax, out ay);
+                FireworkBezier(tb, x0, y0, x1, y1, x2, y2, out bx, out by);
+                float frac = (i + 1f) / segs;
+                int a = (int)(230 * frac);
+                Color c = (i % 2 == 0) ? Color.FromArgb(a, 244, 128, 62) : Color.FromArgb(a, 255, 214, 118);
+                using (Pen pen = new Pen(c, 1.1f + 3.0f * frac))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    g.DrawLine(pen, ax, ay, bx, by);
+                }
+            }
+            for (int k = 1; k <= 4; k++)
+            {
+                float td = u - 0.065f * k;
+                if (td < 0f) continue;
+                float dx, dy;
+                FireworkBezier(td, x0, y0, x1, y1, x2, y2, out dx, out dy);
+                ZodiacDrawDot(g, dx, dy, 3.5f - 0.45f * k, (k % 2 == 0) ? red : gold, 0.75 - 0.14 * k);
+            }
+            float hx, hy;
+            FireworkBezier(u, x0, y0, x1, y1, x2, y2, out hx, out hy);
+            ZodiacDrawDot(g, hx, hy, 9.5f, gold, 0.28);
+            ZodiacDrawSparkle(g, hx, hy, 10.5f, gold2, 0.96, u * 7.0);
+            ZodiacDrawDot(g, hx, hy, 3.4f, Color.FromArgb(255, 250, 235), 1.0);
+        }
+
+        static void DrawFireworkFlash(Graphics g, int frame, int start, int dur, float cx, float cy)
+        {
+            if (frame < start || frame > start + dur) return;
+            float t = (frame - start) / (float)dur;
+            double a = Math.Pow(1.0 - t, 1.5);
+            ZodiacDrawDot(g, cx, cy, 17f * (1f - 0.45f * t), Color.FromArgb(255, 232, 160), a * 0.32);
+            ZodiacDrawSparkle(g, cx, cy, 36f * (1f - 0.35f * t), Color.FromArgb(255, 240, 186), a * 0.96, t * 0.8);
+            ZodiacDrawSparkle(g, cx, cy, 23f * (1f - 0.30f * t), Color.FromArgb(255, 206, 96), a * 0.88, t * 0.8 + Math.PI / 4.0);
+            ZodiacDrawDot(g, cx, cy, 5.5f * (1f - 0.3f * t), Color.FromArgb(255, 254, 246), a);
+        }
+
+        static void DrawFireworkSpray(Graphics g, int frame, int start, int dur, float cx, float cy, float maxDist, double seed)
+        {
+            if (frame < start || frame > start + dur) return;
+            float t = (frame - start) / (float)dur;
+            double ease = 1.0 - Math.Pow(1.0 - t, 2.2);
+            double fade = Math.Pow(1.0 - t, 0.75);
+            Color gold = Color.FromArgb(255, 214, 110);
+            Color gold2 = Color.FromArgb(255, 240, 186);
+            Color red = Color.FromArgb(226, 74, 54);
+            for (int i = 0; i < 12; i++)
+            {
+                double ang = 2.0 * Math.PI * i / 12.0 + seed;
+                float dist = maxDist * (float)ease * (0.82f + 0.18f * (float)Math.Sin(i * 2.3 + seed));
+                float px = cx + dist * (float)Math.Cos(ang);
+                float py = cy + dist * 0.94f * (float)Math.Sin(ang);
+                float rr = (4.4f - 2.2f * t) * ((i % 2 == 0) ? 1.15f : 0.9f);
+                if (i % 3 == 0)
+                    ZodiacDrawSparkle(g, px, py, rr * 1.6f, gold2, fade * 0.95, ang);
+                else
+                    ZodiacDrawDot(g, px, py, rr, (i % 2 == 0) ? red : gold, fade * 0.9);
+            }
+        }
+
+        static void DrawFireworkTwinkles(Graphics g, int frame, int start, int end, float cx, float cy, float radius, int count)
+        {
+            if (frame < start || frame > end) return;
+            Color gold = Color.FromArgb(255, 214, 110);
+            Color gold2 = Color.FromArgb(255, 240, 186);
+            for (int i = 0; i < count; i++)
+            {
+                double ang = -2.55 + i * (3.1 / Math.Max(1, count - 1));
+                float px = cx + radius * (float)Math.Cos(ang) * ((i % 2 == 0) ? 0.98f : 0.80f);
+                float py = cy + radius * 0.92f * (float)Math.Sin(ang) * ((i % 2 == 0) ? 1.0f : 0.86f);
+                double tw = 0.5 + 0.5 * Math.Sin(frame * 1.55 + i * 1.9);
+                ZodiacDrawSparkle(g, px, py, 4.2f + 2.2f * (float)tw, (i % 2 == 0) ? gold2 : gold, 0.28 + 0.62 * tw, ang + i);
+            }
+        }
+
+        static bool DrawFireworkBurst(Graphics g, int frame, double p)
+        {
+            Bitmap baseBmp = FestiveLayerBitmap(9);
+            Bitmap b1 = FestiveLayerBitmap(10);
+            Bitmap b2 = FestiveLayerBitmap(11);
+            if (baseBmp == null || b1 == null || b2 == null) return false;
+
+            const float S = 64f / 240f;
+            const float c1x = 84f, c1y = 78f, c2x = 180f, c2y = 86f;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+
+                // 火箭先画在底座后面：从灯笼与祥云后方钻出，沿画面中间两枚烟花筒的位置向上飞
+                if (frame >= 0 && frame <= 6)
+                    DrawFireworkRocket(g, 0.28f + 0.72f * frame / 6f, 106f, 211f, 114f, 120f, c1x, c1y);
+                if (frame >= 1 && frame <= 8)
+                    DrawFireworkRocket(g, 0.22f + 0.78f * (frame - 1) / 7f, 132f, 211f, 147f, 124f, c2x, c2y);
+
+                DrawFestiveLayer(g, baseBmp, 1f, 0f, 0f, 0f, 1f, 120f, 120f);
+
+                float a1 = FestiveKey(frame, Fw1Frames, Fw1Alpha);
+                if (a1 > 0.001f)
+                {
+                    float sc1 = FestiveKey(frame, Fw1Frames, Fw1Sc);
+                    float rot1 = FestiveKey(frame, Fw1Frames, Fw1Rot);
+                    DrawFestiveLayer(g, b1, a1, 0f, 0f, rot1, sc1, c1x, c1y);
+                }
+                float a2 = FestiveKey(frame, Fw2Frames, Fw2Alpha);
+                if (a2 > 0.001f)
+                {
+                    float sc2 = FestiveKey(frame, Fw2Frames, Fw2Sc);
+                    float rot2 = FestiveKey(frame, Fw2Frames, Fw2Rot);
+                    DrawFestiveLayer(g, b2, a2, 0f, 0f, rot2, sc2, c2x, c2y);
+                }
+
+                DrawFireworkFlash(g, frame, 6, 4, c1x, c1y);
+                DrawFireworkFlash(g, frame, 8, 4, c2x, c2y);
+                DrawFireworkSpray(g, frame, 6, 8, c1x, c1y, 74f, 0.2);
+                DrawFireworkSpray(g, frame, 8, 8, c2x, c2y, 54f, 0.55);
+                if (a1 > 0.72f) DrawFireworkTwinkles(g, frame, 12, 20, c1x, c1y, 58f, 5);
+                if (a2 > 0.72f) DrawFireworkTwinkles(g, frame, 14, 20, c2x, c2y, 38f, 3);
+            }
+            finally { g.Restore(st); }
+            return true;
+        }
+
+        static readonly int[] GiftClosedFrames = { 0, 3, 4, 5, 6, 7, 20, 21, 22, 23 };
+        static readonly float[] GiftClosedVals = { 1f, 1f, 0.78f, 0.55f, 0.30f, 0f, 0f, 0.33f, 0.67f, 1f };
+        static readonly int[] GiftStarFrames = { 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 };
+        static readonly float[] GiftStarSc = { 0.15f, 0.42f, 0.78f, 1.04f, 1.09f, 1.00f, 1.035f, 1.02f, 1.00f, 0.88f, 0.70f, 0.48f, 0.15f };
+        static readonly float[] GiftStarDy = { 40f, 32f, 14f, -8f, -19f, -24f, -26f, -24f, -24f, -18f, -7f, 12f, 34f };
+        static readonly float[] GiftStarRot = { -10f, -8f, -3f, 2f, 4f, 1f, -2f, 1.5f, 0f, -2f, -5f, -7f, -9f };
+        static readonly float[] GiftStarAlpha = { 0f, 0.90f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 0.85f, 0.30f };
+
+        // 04 圣诞礼盒：盒身保持不动；合盖 → 盖子打开（合盖层淡出/空盒层淡入）→ 小平安果从盒口弹出回弹 → 缩回 → 合盖，24 帧闭环
+        static bool DrawGiftLayered(Graphics g, int frame, double p)
+        {
+            Bitmap closed = FestiveLayerBitmap(0);
+            Bitmap open = FestiveLayerBitmap(1);
+            Bitmap star = FestiveLayerBitmap(2);
+            Bitmap front = FestiveLayerBitmap(5);
+            if (closed == null || open == null || star == null) return false;
+
+            const float S = 64f / 240f;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+
+                float closedA = FestiveKey(frame, GiftClosedFrames, GiftClosedVals);
+                float openA = 1f - closedA;
+                DrawFestiveLayer(g, open, openA, 0f, 0f, 0f, 1f, 120f, 120f);
+                if (frame >= 8 && frame <= 20)
+                {
+                    float sc = FestiveKey(frame, GiftStarFrames, GiftStarSc);
+                    float dy = FestiveKey(frame, GiftStarFrames, GiftStarDy);
+                    float rot = FestiveKey(frame, GiftStarFrames, GiftStarRot);
+                    float sa = FestiveKey(frame, GiftStarFrames, GiftStarAlpha);
+                    DrawFestiveLayer(g, star, sa, 0f, dy, rot, sc, 120f, 120f);
+                }
+                // 礼盒前壁（含盒口前沿）盖在平安果下半部之前：平安果从盒口内钻出、上升越过前沿，缩回时同样被前沿挡住
+                if (front != null) DrawFestiveLayer(g, front, openA, 0f, 0f, 0f, 1f, 120f, 120f);
+                DrawFestiveLayer(g, closed, closedA, 0f, 0f, 0f, 1f, 120f, 120f);
+
+                // 平安果弹出瞬间的环形金红小星芒（第 10~15 帧）
+                if (frame >= 10 && frame <= 15)
+                {
+                    double bt = (frame - 10) / 5.0;
+                    double ba = Math.Pow(1.0 - bt, 0.8);
+                    float rad = 26f + 34f * (float)bt;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        double ang = 2 * Math.PI * k / 8.0 + 0.35;
+                        float px = 120f + rad * (float)Math.Cos(ang);
+                        float py = 104f + rad * 0.82f * (float)Math.Sin(ang);
+                        Color c = (k % 2 == 0) ? Color.FromArgb(255, 226, 122) : Color.FromArgb(255, 92, 70);
+                        if (k % 2 == 0) ZodiacDrawSparkle(g, px, py, 7f + 3f * (float)bt, c, ba, ang);
+                        else ZodiacDrawDot(g, px, py, 4.2f, c, ba * 0.9);
+                    }
+                }
+                DrawFestiveEffects(g, 4, p);
+            }
+            finally { g.Restore(st); }
+            return true;
+        }
+
+        static readonly int[] SockGiftFrames = { 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 };
+        static readonly float[] SockGiftSc = { 0.58f, 0.72f, 0.88f, 1.02f, 1.08f, 1.03f, 1.00f, 1.00f, 1.00f, 1.00f, 1.00f, 0.95f, 0.84f, 0.70f, 0.56f };
+        static readonly float[] SockGiftDy = { 58f, 44f, 28f, 7f, -2f, 0f, 0f, -1.5f, -1f, -0.3f, 0f, 4f, 16f, 32f, 48f };
+        static readonly float[] SockGiftRot = { -3f, -4f, -2f, 1f, 3f, 1.5f, 0f, 1.0f, 0.4f, 0f, -0.8f, -1.5f, -3f, -2f, -1f };
+        // 袜身蠕动波包络：第 1~7 帧从袜底向袜口传一波，随后弹出小熊
+        static readonly float[] SockWriggleEnv = { 0f, 0.55f, 0.85f, 1.0f, 0.90f, 0.65f, 0.35f, 0.15f, 0f };
+
+        // 袜身与袜口前唇共用同一套“从下到上”的行波形变：按横向条带施加随 y 与帧相位变化的水平位移，并叠加轻微纵向吞咽式挤压
+        static void DrawSockWriggleLayer(Graphics g, Bitmap b, int frame)
+        {
+            if (b == null) return;
+            float env = (frame >= 0 && frame < SockWriggleEnv.Length) ? SockWriggleEnv[frame] : 0f;
+            if (env <= 0.001f)
+            {
+                DrawFestiveLayer(g, b, 1f, 0f, 0f, 0f, 1f, 120f, 120f);
+                return;
+            }
+            const float lam = 100f, A = 7.5f;
+            float phase = 2f * (float)Math.PI * frame / 7f;
+            float sinp = (float)Math.Sin(phase);
+            float sy = 1f - 0.022f * env * sinp;
+            float sx = 1f + 0.010f * env * sinp;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.TranslateTransform(120f, 226f);
+                g.ScaleTransform(sx, sy);
+                g.TranslateTransform(-120f, -226f);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                using (ImageAttributes ia = new ImageAttributes())
+                {
+                    ia.SetWrapMode(WrapMode.TileFlipXY);
+                    const int band = 3;
+                    for (int y = 0; y < 240; y += band)
+                    {
+                        int h = Math.Min(band + 1, 240 - y);
+                        float dx = A * env * (float)Math.Sin(2f * Math.PI * y / lam + phase);
+                        g.DrawImage(b, new Rectangle((int)Math.Round(dx), y, 240, h), 0, y, 240, h, GraphicsUnit.Pixel, ia);
+                    }
+                }
+            }
+            finally { g.Restore(st); }
+        }
+
+        // 10 圣诞袜：袜身保持不动；先画袜口带暗腔的底袜，再画礼物组，最后画袜口前唇遮挡层 —— 礼物从袜口里面钻出来
+        static bool DrawSockLayered(Graphics g, int frame, double p)
+        {
+            Bitmap empty = FestiveLayerBitmap(3);
+            Bitmap gifts = FestiveLayerBitmap(4);
+            Bitmap lip = FestiveLayerBitmap(6);
+            if (empty == null || gifts == null) return false;
+
+            const float S = 64f / 240f;
+            GraphicsState st = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+
+                // 底层：带袜口暗腔的空袜（袜口后沿在礼物后面）；第 1~7 帧先让袜身从下到上蠕动一波
+                DrawSockWriggleLayer(g, empty, frame);
+                // 礼物从袜口暗腔中升起
+                if (frame >= 6 && frame <= 20)
+                {
+                    float sc = FestiveKey(frame, SockGiftFrames, SockGiftSc);
+                    float dy = FestiveKey(frame, SockGiftFrames, SockGiftDy);
+                    float rot = FestiveKey(frame, SockGiftFrames, SockGiftRot);
+                    DrawFestiveLayer(g, gifts, 1f, 0f, dy, rot, sc, 120f, 52f);
+                }
+                // 顶层：袜口前唇（白毛绒前沿）与袜身同步蠕动，盖住礼物下半部，形成“从袜子里冒出来”的遮挡关系
+                DrawSockWriggleLayer(g, lip, frame);
+
+                // 礼物冒出袜口的小星芒（第 8~13 帧）
+                if (frame >= 8 && frame <= 13)
+                {
+                    double bt = (frame - 8) / 5.0;
+                    double ba = Math.Pow(1.0 - bt, 0.8);
+                    for (int k = 0; k < 6; k++)
+                    {
+                        double ang = -Math.PI * (0.12 + 0.76 * k / 5.0);
+                        float rx = 88f + 30f * (float)bt;
+                        float ry = 20f + 18f * (float)bt;
+                        float px = 120f + rx * (float)Math.Cos(ang);
+                        float py = 62f + ry * (float)Math.Sin(ang);
+                        Color c = (k % 2 == 0) ? Color.FromArgb(255, 228, 126) : Color.FromArgb(252, 250, 242);
+                        ZodiacDrawSparkle(g, px, py, 6.5f + 2.5f * (float)bt, c, ba, ang);
+                    }
+                }
+                DrawFestiveEffects(g, 9, p);
+            }
+            finally { g.Restore(st); }
+            return true;
+        }
+
+        // ===== 其余双旦贴纸的“局部轻、远端大”锚点柔性动效 =====
+        // 不再把整张图做统一平移抖动：按每枚贴纸的支撑点（底部站立 / 顶部悬挂）设锚点，
+        // 锚点一端只保留约 18% 的轻微跟随动作，远离锚点的一端叠加更大的摆动/回弹/呼吸弯曲（远端幅度约 3~6 倍）。
+        static readonly float[] FestivePartAnchorY = {
+            224f, 224f, 224f, 224f, 224f,  16f,  14f, 224f, 222f, 224f,
+            220f, 222f, 224f, 214f, 222f, 220f, 220f,  34f,  14f,  14f,
+            222f, 222f, 222f, 222f, 222f, 220f, 220f,  68f, 224f, 222f
+        };
+        static readonly bool[] FestivePartAnchorTop = {
+            false, false, false, false, false, true,  true,  false, false, false,
+            false, false, false, false, false, false, false, true,  true,  true,
+            false, false, false, false, false, false, false, true,  false, false
+        };
+
+        static float FestiveClamp01(float v)
+        {
+            return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        // 样式：0 站立弹跳 / 1 悬挂或常驻轻摆 / 2 漂浮 / 3 呼吸脉冲 / 5 蜡烛摆焰（6 为旧烟花兜底，现由 DrawFireworkBurst 接管）
+        static bool DrawFestivePartAnimated(Graphics g, Bitmap bmp, int idx, int frame, double p)
+        {
+            int style = FestiveMotionStyle[idx];
+            const float S = 64f / 240f;
+            double w = 2.0 * Math.PI * p;
+            float sx, sy, baseDx, amp, extra;
+            if (style == 0)
+            {
+                // 站立弹跳：底脚几乎不动，上半身随两次弹跳拉伸，并带由下而上逐渐变大的轻摆
+                double b = 0.5 - 0.5 * Math.Cos(2.0 * w);
+                sx = (float)(1.0 - 0.030 * b);
+                sy = (float)(1.0 + 0.045 * b);
+                baseDx = 0f;
+                amp = (float)(6.0 * Math.Sin(w + 0.5));
+                extra = 0f;
+            }
+            else if (style == 1)
+            {
+                // 轻摆：锚点端只轻轻跟随，远端摆幅放大到约 9.5px 并带二次回摆曲线
+                sx = (float)(1.0 - 0.014 * Math.Sin(2.0 * w + 1.0));
+                sy = (float)(1.0 + 0.018 * Math.Sin(2.0 * w + 1.0));
+                baseDx = (float)(1.2 * Math.Sin(w));
+                amp = (float)(9.5 * Math.Sin(w + 0.35));
+                extra = (float)(2.5 * Math.Sin(2.0 * w + 0.6));
+            }
+            else if (style == 2)
+            {
+                // 漂浮：底部/重心端稳住，上半端缓慢上浮回弹
+                sx = (float)(1.0 - 0.020 * Math.Sin(w));
+                sy = (float)(1.0 + 0.032 * Math.Sin(w));
+                baseDx = (float)(1.0 * Math.Sin(w));
+                amp = (float)(6.0 * Math.Sin(w + 0.5));
+                extra = 0f;
+            }
+            else if (style == 5)
+            {
+                // 蜡烛：底座与松枝花环稳定，烛身上部与火苗大幅摇曳
+                double b = 0.5 - 0.5 * Math.Cos(w);
+                sx = (float)(1.0 + 0.012 * b);
+                sy = (float)(1.0 + 0.030 * b);
+                baseDx = (float)(1.2 * Math.Sin(w));
+                amp = (float)(6.5 * Math.Sin(w + 0.3));
+                extra = (float)(1.5 * Math.Sin(3.0 * w));
+            }
+            else if (style == 6)
+            {
+                // 跨年烟花：底部小灯笼与祥云基本稳定，上方炸开的烟花与光束大幅摆动回弹
+                double b = 0.5 - 0.5 * Math.Cos(w);
+                sx = (float)(1.0 + 0.015 * Math.Sin(w));
+                sy = (float)(1.0 + 0.050 * b);
+                baseDx = (float)(1.6 * Math.Sin(w));
+                amp = (float)(12.0 * Math.Sin(w + 0.15));
+                extra = (float)(3.5 * Math.Sin(2.0 * w + 0.4));
+            }
+            else
+            {
+                // 呼吸脉冲：锚点端轻微鼓动，远端放大呼吸
+                double b = 0.5 - 0.5 * Math.Cos(w);
+                sx = (float)(1.0 + 0.028 * b);
+                sy = (float)(1.0 + 0.045 * b);
+                baseDx = (float)(0.8 * Math.Sin(w));
+                amp = (float)(3.5 * Math.Sin(w + 0.8));
+                extra = 0f;
+            }
+
+            float ay = (idx >= 0 && idx < FestivePartAnchorY.Length) ? FestivePartAnchorY[idx] : 224f;
+            bool topAnchor = idx >= 0 && idx < FestivePartAnchorTop.Length && FestivePartAnchorTop[idx];
+            const float ax = 120f;
+            float span = topAnchor ? Math.Max(1f, 236f - ay) : Math.Max(1f, ay - 10f);
+
+            GraphicsState st = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                GraphicsState stBody = g.Save();
+                try
+                {
+                    g.TranslateTransform(ax, ay);
+                    g.ScaleTransform(sx, sy);
+                    g.TranslateTransform(-ax, -ay);
+                    using (ImageAttributes ia = new ImageAttributes())
+                    {
+                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                        const int band = 3;
+                        for (int y = 0; y < 240; y += band)
+                        {
+                            int h = Math.Min(band + 1, 240 - y);
+                            float u = topAnchor ? FestiveClamp01((y - ay) / span) : FestiveClamp01((ay - y) / span);
+                            float wt = 0.18f + 0.82f * u;
+                            float dx = baseDx + amp * wt + extra * wt * wt;
+                            g.DrawImage(bmp, new Rectangle((int)Math.Round(dx), y, 240, h), 0, y, 240, h, GraphicsUnit.Pixel, ia);
+                        }
+                    }
+                }
+                finally { g.Restore(stBody); }
+                DrawFestiveEffects(g, idx, p);
+            }
+            finally { g.Restore(st); }
+            return true;
+        }
+
+        static bool DrawFestiveAnimated(Graphics g, int idx)
+        {
+            int safe = ((idx % FestiveBits.Length) + FestiveBits.Length) % FestiveBits.Length;
+            int frame = ZodiacAnimFrame(idx);
+            double p = frame / (double)AnimFrames;
+            if (safe == 0)
+            {
+                if (DrawSantaWave(g, frame, p)) return true;
+            }
+            else if (safe == 3)
+            {
+                if (DrawSnowmanHeatAndSnow(g, frame, p)) return true;
+            }
+            else if (safe == 4)
+            {
+                if (DrawGiftLayered(g, frame, p)) return true;
+            }
+            else if (safe == 9)
+            {
+                if (DrawSockLayered(g, frame, p)) return true;
+            }
+            else if (safe == 29)
+            {
+                if (DrawFireworkBurst(g, frame, p)) return true;
+            }
+            Bitmap bmp = FestiveBitmap(idx);
+            if (bmp == null) return false;
+            // 02 小鹿保留已确认的轻跃；其余双旦贴纸走“锚点端动作轻、远端幅度大”的局部柔性动效（01 圣诞老人、03 雪人、30 跨年烟花已改专属动效）
+            if (safe != 2) return DrawFestivePartAnimated(g, bmp, safe, frame, p);
+            int style = FestiveMotionStyle[safe];
+            ZodiacMotion m = FestiveMotionAt(style, p);
+            const float S = 64f / 240f;
+            float ax = 120f;
+            float ay = style == 2 ? 160f : (style == 3 ? 190f : 222f);
+
+            GraphicsState stImg = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                double th = m.theta * Math.PI / 180.0;
+                float c = (float)Math.Cos(th), s = (float)Math.Sin(th);
+                float m11 = c * m.sx, m12 = s * m.sx;
+                float m21 = -s * m.sy - m.shear, m22 = c * m.sy;
+                float dx = ax - m11 * ax - m21 * ay + m.tx;
+                float dy = ay - m12 * ax - m22 * ay + m.ty;
+                using (Matrix mat = new Matrix(m11, m12, m21, m22, dx, dy))
+                {
+                    g.MultiplyTransform(mat);
+                    using (ImageAttributes ia = new ImageAttributes())
+                    {
+                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                        g.DrawImage(bmp, new Rectangle(0, 0, 240, 240), 0, 0, bmp.Width, bmp.Height, GraphicsUnit.Pixel, ia);
+                    }
+                }
+            }
+            finally { g.Restore(stImg); }
+
+            GraphicsState stFx = g.Save();
+            try
+            {
+                g.ScaleTransform(S, S);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                DrawFestiveEffects(g, safe, p);
+            }
+            finally { g.Restore(stFx); }
             return true;
         }
 
@@ -4308,11 +5478,44 @@ namespace DesktopGrids
             return !string.IsNullOrEmpty(token) && token.Length == 1 && IsZodiacSticker(token[0]);
         }
 
+        public static string ZodiacCaptionOfToken(string token)
+        {
+            if (!IsZodiacToken(token)) return "";
+            return ZodiacCaption(token[0] - Base - 8 * Span);
+        }
+
         public static bool ContainsZodiacSticker(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
             for (int i = 0; i < text.Length; i++)
                 if (IsZodiacSticker(text[i])) return true;
+            return false;
+        }
+
+        public static bool IsFestiveToken(string token)
+        {
+            return !string.IsNullOrEmpty(token) && token.Length == 1 && IsFestiveSticker(token[0]);
+        }
+
+        public static bool ContainsFestiveSticker(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+                if (IsFestiveSticker(text[i])) return true;
+            return false;
+        }
+
+        // 参与 12fps 动效的贴纸：十二生肖（48 枚）+ 双旦（30 枚）
+        public static bool IsAnimatedToken(string token)
+        {
+            return IsZodiacToken(token) || IsFestiveToken(token);
+        }
+
+        public static bool ContainsAnimatedSticker(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+                if (IsZodiacSticker(text[i]) || IsFestiveSticker(text[i])) return true;
             return false;
         }
 
@@ -6285,7 +7488,7 @@ namespace DesktopGrids
         protected override void OnTextChanged(EventArgs e)
         {
             base.OnTextChanged(e);
-            if (animRegistered && !EmojiArt.ContainsZodiacSticker(Text))
+            if (animRegistered && !EmojiArt.ContainsAnimatedSticker(Text))
             {
                 animRegistered = false;
                 EmojiArt.UnregisterAnimated(this);
@@ -6336,8 +7539,8 @@ namespace DesktopGrids
                 if (IsEmoji(c))
                 {
                     s = c.ToString(); em = true;
-                    // 十二生肖贴纸用大尺寸显示（96px 档），其余表情仍按正文字号显示
-                    eh = EmojiArt.IsZodiacSticker(c) ? stickerSize : emojiSize;
+                    // 十二生肖与双旦贴纸用大尺寸显示（96px 档），其余表情仍按正文字号显示
+                    eh = EmojiArt.IsBigSticker(c) ? stickerSize : emojiSize;
                 }
                 else if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
                 {
@@ -6410,9 +7613,25 @@ namespace DesktopGrids
             return new Size(Math.Max(1, w), Math.Max(1, h));
         }
 
-        public static void Draw(Graphics g, string text, Font font, Color color, Rectangle bounds, int emojiSize, int stickerSize)
+        // 滚动重绘时复用已排好的行/字符分片，避免每帧对每个字重复 MeasureText
+        List<Line> paintLines;
+        string paintTextKey;
+        int paintWidthKey = -1, paintEmojiKey = -1, paintStickerKey = -1;
+        Font paintFontKey;
+
+        List<Line> CachedLines(int width)
         {
-            List<Line> lines = LayoutText(text, font, bounds.Width, emojiSize, stickerSize);
+            if (paintLines != null && paintWidthKey == width && paintEmojiKey == emojiSize && paintStickerKey == stickerSize
+                && paintFontKey == Font && paintTextKey == Text)
+                return paintLines;
+            paintLines = LayoutText(Text, Font, width, emojiSize, stickerSize);
+            paintWidthKey = width; paintEmojiKey = emojiSize; paintStickerKey = stickerSize;
+            paintFontKey = Font; paintTextKey = Text;
+            return paintLines;
+        }
+
+        static void DrawLines(Graphics g, List<Line> lines, Font font, Color color, Rectangle bounds, int emojiSize)
+        {
             int baseH = Math.Max(font.Height, emojiSize);
             int lineTop = bounds.Y;
             for (int li = 0; li < lines.Count; li++)
@@ -6450,15 +7669,21 @@ namespace DesktopGrids
             }
         }
 
+        public static void Draw(Graphics g, string text, Font font, Color color, Rectangle bounds, int emojiSize, int stickerSize)
+        {
+            List<Line> lines = LayoutText(text, font, bounds.Width, emojiSize, stickerSize);
+            DrawLines(g, lines, font, color, bounds, emojiSize);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            // 含十二生肖贴纸时登记到 12fps 动效定时器（首次真正绘制时才登记，隐藏/无贴纸的标签不占开销）
-            if (!animRegistered && EmojiArt.ContainsZodiacSticker(Text))
+            // 含生肖或双旦贴纸时登记到 12fps 动效定时器（首次真正绘制时才登记，隐藏/无贴纸的标签不占开销）
+            if (!animRegistered && EmojiArt.ContainsAnimatedSticker(Text))
             {
                 animRegistered = true;
                 EmojiArt.RegisterAnimated(this);
             }
-            Draw(e.Graphics, Text, Font, ForeColor, ClientRectangle, emojiSize, stickerSize);
+            DrawLines(e.Graphics, CachedLines(ClientRectangle.Width), Font, ForeColor, ClientRectangle, emojiSize);
         }
     }
 
@@ -6527,7 +7752,7 @@ namespace DesktopGrids
         protected override void OnMouseEnter(EventArgs e)
         {
             hot = true;
-            if (EmojiArt.IsZodiacToken(Token))
+            if (EmojiArt.IsAnimatedToken(Token))
             {
                 EmojiArt.RegisterAnimated(this);
             }
@@ -6982,15 +8207,72 @@ namespace DesktopGrids
         }
     }
 
-    // ===================== 内置头像 · 生肖（扁平圆牌 + 生肖字，B 版矢量，零版权、Win7 可显）=====================
+    // ===================== 内置头像 · 矢量徽章公共渲染（4× 超采样 + 双三次缩放）=====================
+    static class AvatarBadge
+    {
+        public static Color Mix(Color a, Color b, float t)
+        {
+            if (t < 0f) t = 0f; if (t > 1f) t = 1f;
+            return Color.FromArgb(
+                (int)Math.Round(a.A + (b.A - a.A) * t),
+                (int)Math.Round(a.R + (b.R - a.R) * t),
+                (int)Math.Round(a.G + (b.G - a.G) * t),
+                (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+        public static Bitmap Render(int px, Action<Graphics, int> paint)
+        {
+            int ss = px <= 96 ? 4 : (px <= 192 ? 3 : 2);
+            int W = px * ss;
+            using (Bitmap work = new Bitmap(W, W, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(work))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.CompositingQuality = CompositingQuality.HighQuality;
+                    g.Clear(Color.Transparent);
+                    paint(g, W);
+                }
+                Bitmap outp = new Bitmap(px, px, PixelFormat.Format32bppArgb);
+                using (Graphics og = Graphics.FromImage(outp))
+                {
+                    og.Clear(Color.Transparent);
+                    og.CompositingMode = CompositingMode.SourceCopy;
+                    og.CompositingQuality = CompositingQuality.HighQuality;
+                    og.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    og.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    using (ImageAttributes ia = new ImageAttributes())
+                    {
+                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                        og.DrawImage(work, new Rectangle(0, 0, px, px), 0, 0, W, W, GraphicsUnit.Pixel, ia);
+                    }
+                }
+                return outp;
+            }
+        }
+    }
+
+    // ===================== 内置头像 · 生肖（12 生肖表情静帧 + 粉彩渐变圆牌）=====================
     static class ZodiacArt
     {
         public static readonly string[] Chars = { "鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪" };
         public static readonly string[] NamesEn = { "Rat", "Ox", "Tiger", "Rabbit", "Dragon", "Snake", "Horse", "Goat", "Monkey", "Rooster", "Dog", "Pig" };
-        static readonly Color[] Col = {
-            Color.FromArgb(126,140,160), Color.FromArgb(169,138,107), Color.FromArgb(201,123,78), Color.FromArgb(201,140,166),
-            Color.FromArgb(111,160,138), Color.FromArgb(138,154,114), Color.FromArgb(169,113,79), Color.FromArgb(183,165,131),
-            Color.FromArgb(181,130,79), Color.FromArgb(192,106,94), Color.FromArgb(126,147,174), Color.FromArgb(192,138,160)
+        // 每生肖一套粉彩渐变（左上 → 右下）与外环色
+        static readonly Color[] Bg0 = {
+            Color.FromArgb(255,246,224), Color.FromArgb(233,246,240), Color.FromArgb(255,243,222), Color.FromArgb(240,248,236),
+            Color.FromArgb(226,246,244), Color.FromArgb(232,247,239), Color.FromArgb(255,247,230), Color.FromArgb(255,247,232),
+            Color.FromArgb(255,241,225), Color.FromArgb(255,243,226), Color.FromArgb(255,244,214), Color.FromArgb(255,238,236)
+        };
+        static readonly Color[] Bg1 = {
+            Color.FromArgb(255,224,178), Color.FromArgb(201,231,220), Color.FromArgb(255,214,164), Color.FromArgb(213,236,205),
+            Color.FromArgb(190,228,228), Color.FromArgb(197,232,216), Color.FromArgb(246,222,178), Color.FromArgb(240,225,196),
+            Color.FromArgb(249,214,170), Color.FromArgb(250,214,174), Color.FromArgb(249,219,153), Color.FromArgb(248,206,202)
+        };
+        static readonly Color[] Ring = {
+            Color.FromArgb(212,152,52), Color.FromArgb(56,132,116), Color.FromArgb(222,132,52), Color.FromArgb(104,154,98),
+            Color.FromArgb(44,132,136), Color.FromArgb(48,138,118), Color.FromArgb(196,144,62), Color.FromArgb(190,150,86),
+            Color.FromArgb(196,122,58), Color.FromArgb(200,104,72), Color.FromArgb(204,144,52), Color.FromArgb(210,112,112)
         };
         public static string Label(int i) { return AppData.Lang == "en" ? NamesEn[i] : Chars[i]; }
         public static string KeyOf(int i) { return "zod" + (i + 1).ToString("00"); }
@@ -7003,60 +8285,220 @@ namespace DesktopGrids
         public static Bitmap Get(int index, int size)
         {
             int px = Math.Max(8, size);
-            Bitmap bmp = new Bitmap(px, px, PixelFormat.Format32bppArgb);
-            using (Graphics g = Graphics.FromImage(bmp))
+            if (index < 0 || index >= Chars.Length) return new Bitmap(px, px, PixelFormat.Format32bppArgb);
+            return AvatarBadge.Render(px, delegate(Graphics g, int W)
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                if (index < 0 || index >= Chars.Length) return bmp;
-                Rectangle r = new Rectangle(0, 0, px - 1, px - 1);
-                using (SolidBrush b = new SolidBrush(Col[index])) g.FillEllipse(b, r);
-                using (Pen p = new Pen(Color.FromArgb(70, 255, 255, 255), Math.Max(1f, px * 0.02f))) g.DrawEllipse(p, r);
-                using (Font f = new Font("Microsoft YaHei", px * 0.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (SolidBrush w = new SolidBrush(Color.FromArgb(250, 252, 255)))
+                float k = W / 240f;
+                using (GraphicsPath clip = new GraphicsPath())
                 {
-                    StringFormat sf = new StringFormat(); sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
-                    g.DrawString(Chars[index], f, w, new RectangleF(0, 0, px, px), sf);
+                    clip.AddEllipse(2.5f * k, 2.5f * k, 235f * k, 235f * k);
+                    g.SetClip(clip);
                 }
-            }
-            return bmp;
+                RectangleF bgRect = new RectangleF(5.5f * k, 5.5f * k, 229f * k, 229f * k);
+                using (LinearGradientBrush lg = new LinearGradientBrush(bgRect, Bg0[index], Bg1[index], 62f))
+                    g.FillEllipse(lg, bgRect);
+                using (Pen hp = new Pen(Color.FromArgb(150, 255, 255, 255), 5f * k))
+                {
+                    hp.StartCap = LineCap.Round; hp.EndCap = LineCap.Round;
+                    g.DrawArc(hp, 14f * k, 12f * k, 210f * k, 212f * k, 200f, 130f);
+                }
+                // 12 生肖表情的静帧主图（拜年动作）：zd_(生肖*4).png
+                Bitmap st = EmojiArt.ZodiacBitmap(index * 4);
+                if (st != null)
+                {
+                    float sz = W * 0.92f;
+                    InterpolationMode oldIm = g.InterpolationMode;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(st, new RectangleF((W - sz) / 2f, (W - sz) / 2f + 2f * k, sz, sz));
+                    g.InterpolationMode = oldIm;
+                }
+                else
+                {
+                    using (Font f = new Font("Microsoft YaHei", W * 0.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (SolidBrush w = new SolidBrush(Color.FromArgb(250, 252, 255)))
+                    {
+                        StringFormat sf = new StringFormat(); sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                        g.DrawString(Chars[index], f, w, new RectangleF(0, 0, W, W), sf);
+                    }
+                }
+                using (Pen p = new Pen(Color.FromArgb(235, Ring[index]), 6f * k))
+                    g.DrawEllipse(p, 4.5f * k, 4.5f * k, 231f * k, 231f * k);
+                using (Pen p = new Pen(Color.FromArgb(120, 255, 255, 255), 2f * k))
+                    g.DrawEllipse(p, 11.5f * k, 11.5f * k, 217f * k, 217f * k);
+                g.ResetClip();
+            });
         }
     }
 
-    // ===================== 内置头像 · 星座（深色圆 + 连线星图，B 版矢量）=====================
-    static class ConstArt
+    // ===================== 旧版内置头像 · 星座符号星图（已由 ConstAvatar.cs 的具象星座徽章取代，保留兼容不引用）=====================
+    static class LegacyConstArtGlyph
     {
         public static readonly string[] Names = { "白羊座", "金牛座", "双子座", "巨蟹座", "狮子座", "处女座", "天秤座", "天蝎座", "射手座", "摩羯座", "水瓶座", "双鱼座" };
         public static readonly string[] NamesEn = { "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces" };
-        // 星点（归一化 0..1，成对 x,y）
-        static readonly float[][] Stars = {
-            new float[]{0.30f,0.62f,0.52f,0.40f,0.70f,0.30f,0.78f,0.48f},                         // 白羊
-            new float[]{0.30f,0.60f,0.46f,0.44f,0.60f,0.30f,0.72f,0.40f,0.50f,0.66f},             // 金牛(V+角)
-            new float[]{0.36f,0.28f,0.34f,0.52f,0.38f,0.74f,0.62f,0.28f,0.66f,0.52f,0.62f,0.74f}, // 双子(两列)
-            new float[]{0.50f,0.30f,0.50f,0.56f,0.34f,0.72f,0.66f,0.72f},                          // 巨蟹(Y)
-            new float[]{0.28f,0.34f,0.34f,0.56f,0.50f,0.66f,0.66f,0.56f,0.74f,0.36f,0.56f,0.30f}, // 狮子(镰+三角)
-            new float[]{0.30f,0.34f,0.46f,0.48f,0.62f,0.40f,0.50f,0.66f,0.70f,0.72f,0.38f,0.70f}, // 处女
-            new float[]{0.30f,0.60f,0.42f,0.38f,0.58f,0.38f,0.70f,0.60f,0.50f,0.70f},             // 天秤
-            new float[]{0.28f,0.34f,0.40f,0.46f,0.52f,0.56f,0.64f,0.62f,0.74f,0.54f,0.72f,0.72f}, // 天蝎(弯尾)
-            new float[]{0.30f,0.40f,0.44f,0.40f,0.58f,0.44f,0.52f,0.64f,0.36f,0.66f,0.66f,0.30f}, // 射手(茶壶)
-            new float[]{0.30f,0.40f,0.46f,0.30f,0.62f,0.44f,0.70f,0.66f,0.50f,0.68f},             // 摩羯
-            new float[]{0.26f,0.44f,0.38f,0.60f,0.50f,0.44f,0.62f,0.60f,0.74f,0.44f},             // 水瓶(折线)
-            new float[]{0.30f,0.36f,0.42f,0.54f,0.58f,0.54f,0.70f,0.36f,0.50f,0.70f},             // 双鱼
+        // 四象配色：火（橙金）/ 土（青绿）/ 风（天蓝）/ 水（紫蓝）
+        static readonly Color[] Accent = {
+            Color.FromArgb(238,174,96), Color.FromArgb(112,198,160), Color.FromArgb(122,186,244), Color.FromArgb(172,146,240),
+            Color.FromArgb(244,158,92), Color.FromArgb(150,206,142), Color.FromArgb(138,196,248), Color.FromArgb(160,132,236),
+            Color.FromArgb(244,176,96), Color.FromArgb(122,200,170), Color.FromArgb(118,190,246), Color.FromArgb(150,166,244)
         };
-        // 连线（星点索引对，扁平）
-        static readonly int[][] Edges = {
-            new int[]{0,1,1,2,2,3},
-            new int[]{0,1,1,2,2,3,1,4},
-            new int[]{0,1,1,2,3,4,4,5,1,4},
-            new int[]{0,1,1,2,1,3},
-            new int[]{0,1,1,2,2,3,3,4,4,5,5,0},
-            new int[]{0,1,1,2,1,3,3,4,3,5},
-            new int[]{0,1,1,3,3,2,2,4,1,2},
-            new int[]{0,1,1,2,2,3,3,4,4,5},
-            new int[]{0,1,1,2,2,3,3,4,4,0,2,5},
-            new int[]{0,1,1,2,2,3,3,4,4,0},
-            new int[]{0,1,1,2,2,3,3,4},
-            new int[]{0,1,1,4,4,2,2,3,3,4},
+        class Fig
+        {
+            public float[][] Curves; // 平滑曲线（经过所有点）
+            public float[][] Lines;  // 折线 / 直线
+            public float[][] Loops;  // 圆：cx, cy, r
+            public float[][] Stars;  // 星点：x, y, r, 是否四芒亮星（1/0）
+        }
+        // 坐标归一化 0..100（圆心 50,50，内圈半径 45），每个星座用可辨识的星座符号图形 + 节点星点构成
+        static readonly Fig[] Figs = new Fig[] {
+            // 白羊：双卷角 + 中轴
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 50,52, 47,38, 40,26, 28,21, 18,28, 16,40, 22,50, 32,51 },
+                    new float[] { 50,52, 53,38, 60,26, 72,21, 82,28, 84,40, 78,50, 68,51 }
+                },
+                Lines = new float[][] { new float[] { 50,84, 50,52 } },
+                Stars = new float[][] {
+                    new float[] { 50,84, 2.2f, 0 }, new float[] { 50,52, 2.6f, 1 }, new float[] { 28,21, 2.2f, 0 }, new float[] { 16,40, 2.0f, 0 },
+                    new float[] { 32,51, 1.7f, 0 }, new float[] { 72,21, 2.2f, 0 }, new float[] { 84,40, 2.0f, 0 }, new float[] { 68,51, 1.7f, 0 }
+                }
+            },
+            // 金牛：圆脸 + 上弯双角
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 39,52, 36,40, 30,31, 24,26, 17,24 },
+                    new float[] { 61,52, 64,40, 70,31, 76,26, 83,24 }
+                },
+                Loops = new float[][] { new float[] { 50,63, 15.5f } },
+                Stars = new float[][] {
+                    new float[] { 50,47.5f, 2.8f, 1 }, new float[] { 65.5f,63, 2.1f, 0 }, new float[] { 50,78.5f, 2.2f, 0 }, new float[] { 34.5f,63, 2.1f, 0 },
+                    new float[] { 17,24, 2.2f, 0 }, new float[] { 83,24, 2.2f, 0 }, new float[] { 30,31, 1.7f, 0 }, new float[] { 70,31, 1.7f, 0 }
+                }
+            },
+            // 双子：双柱 + 上下横梁
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 24,31, 36,24, 50,22, 64,24, 76,31 },
+                    new float[] { 24,75, 36,81, 50,82, 64,81, 76,75 }
+                },
+                Lines = new float[][] {
+                    new float[] { 37.5f,25, 37.5f,79.5f }, new float[] { 62.5f,25, 62.5f,79.5f }
+                },
+                Stars = new float[][] {
+                    new float[] { 50,22, 2.8f, 1 }, new float[] { 50,82, 2.2f, 0 }, new float[] { 37.5f,25, 2.0f, 0 }, new float[] { 62.5f,25, 2.0f, 0 },
+                    new float[] { 37.5f,79.5f, 1.7f, 0 }, new float[] { 62.5f,79.5f, 1.7f, 0 }, new float[] { 24,31, 1.9f, 0 }, new float[] { 76,31, 1.9f, 0 },
+                    new float[] { 24,75, 1.7f, 0 }, new float[] { 76,75, 1.7f, 0 }
+                }
+            },
+            // 巨蟹：双环 + 上下抱合弧线（蟹钳）
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 31,24, 43,19, 57,19, 70,25, 80,36 },
+                    new float[] { 69,76, 57,81, 43,81, 30,75, 20,64 }
+                },
+                Loops = new float[][] { new float[] { 31,34, 10 }, new float[] { 69,66, 10 } },
+                Stars = new float[][] {
+                    new float[] { 31,24, 1.9f, 0 }, new float[] { 41,34, 2.1f, 0 }, new float[] { 31,44, 1.8f, 0 }, new float[] { 21,34, 2.1f, 0 },
+                    new float[] { 69,56, 1.9f, 0 }, new float[] { 79,66, 2.1f, 0 }, new float[] { 69,76, 1.8f, 0 }, new float[] { 59,66, 2.1f, 0 },
+                    new float[] { 57,19, 2.4f, 1 }, new float[] { 80,36, 2.2f, 0 }, new float[] { 43,81, 2.4f, 1 }, new float[] { 20,64, 2.2f, 0 }
+                }
+            },
+            // 狮子：狮首环 + 甩尾弧线
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 37,45, 41,33, 52,25, 64,28, 70,40, 68,53, 61,64, 63,74, 72,80, 82,75 }
+                },
+                Loops = new float[][] { new float[] { 30,54, 11 } },
+                Stars = new float[][] {
+                    new float[] { 30,43, 2.0f, 0 }, new float[] { 41,54, 2.0f, 0 }, new float[] { 30,65, 1.8f, 0 }, new float[] { 19,54, 1.9f, 0 },
+                    new float[] { 52,25, 2.8f, 1 }, new float[] { 70,40, 2.2f, 0 }, new float[] { 61,64, 1.9f, 0 }, new float[] { 72,80, 2.4f, 1 }, new float[] { 82,75, 1.7f, 0 }
+                }
+            },
+            // 处女：M 形双峰 + 右侧回环
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 22,82, 22,52, 22,40, 25,30, 33,26, 40,33, 42,46, 42,82 },
+                    new float[] { 43,50, 46,34, 55,26, 64,30, 68,44, 68,60 },
+                    new float[] { 68,60, 65,72, 70,81, 78,81, 83,74, 79,65, 71,63, 67,68 }
+                },
+                Stars = new float[][] {
+                    new float[] { 32,27, 2.2f, 0 }, new float[] { 22,82, 2.0f, 0 }, new float[] { 56,26, 2.8f, 1 }, new float[] { 42,82, 2.0f, 0 },
+                    new float[] { 73,63, 1.8f, 0 }, new float[] { 83,73, 2.1f, 0 }, new float[] { 74,81, 2.0f, 0 }, new float[] { 66,74, 1.7f, 0 }
+                }
+            },
+            // 天秤：拱形秤梁 + 上下双横梁
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 31,50, 32,37, 40,29, 50,27, 60,29, 68,37, 69,50 }
+                },
+                Lines = new float[][] {
+                    new float[] { 20,50, 80,50 }, new float[] { 16,68, 84,68 }
+                },
+                Stars = new float[][] {
+                    new float[] { 50,27, 2.8f, 1 }, new float[] { 33,35, 2.0f, 0 }, new float[] { 67,35, 2.0f, 0 }, new float[] { 31,50, 1.8f, 0 },
+                    new float[] { 69,50, 1.8f, 0 }, new float[] { 20,50, 1.9f, 0 }, new float[] { 80,50, 1.9f, 0 }, new float[] { 16,68, 2.1f, 0 },
+                    new float[] { 50,68, 1.8f, 0 }, new float[] { 84,68, 2.1f, 0 }
+                }
+            },
+            // 天蝎：M 形蝎身 + 卷尾毒针
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 24,82, 24,52, 24,42, 27,31, 36,26, 45,32, 48,46, 48,82 },
+                    new float[] { 48,46, 52,32, 61,26, 70,31, 73,44, 73,58 },
+                    new float[] { 73,58, 73,70, 78,79, 84,75 }
+                },
+                Lines = new float[][] { new float[] { 76,69, 84,75, 76,81 } },
+                Stars = new float[][] {
+                    new float[] { 24,82, 2.0f, 0 }, new float[] { 48,82, 2.0f, 0 }, new float[] { 35,27, 2.2f, 0 }, new float[] { 60,27, 2.6f, 1 },
+                    new float[] { 73,58, 1.8f, 0 }, new float[] { 84,75, 2.8f, 1 }, new float[] { 76,69, 1.4f, 0 }, new float[] { 76,81, 1.4f, 0 }
+                }
+            },
+            // 射手：斜向长箭 + 尾羽横杠
+            new Fig {
+                Lines = new float[][] {
+                    new float[] { 22,80, 80,22 }, new float[] { 25,63, 39,77 }, new float[] { 80,22, 60,22 }, new float[] { 80,22, 80,42 }
+                },
+                Stars = new float[][] {
+                    new float[] { 22,80, 2.0f, 0 }, new float[] { 32,70, 2.2f, 0 }, new float[] { 80,22, 3.0f, 1 }, new float[] { 60,22, 1.8f, 0 },
+                    new float[] { 80,42, 1.8f, 0 }, new float[] { 54,48, 1.7f, 0 }
+                }
+            },
+            // 摩羯：拱身 + 右下回环 + 左摆鱼尾
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 26,82, 24,62, 27,44, 34,35, 43,34, 50,41, 54,54, 56,64 },
+                    new float[] { 60,80, 52,84, 42,83 }
+                },
+                Loops = new float[][] { new float[] { 67,71, 11.5f } },
+                Stars = new float[][] {
+                    new float[] { 40,35, 2.8f, 1 }, new float[] { 26,62, 1.9f, 0 }, new float[] { 26,82, 2.0f, 0 }, new float[] { 58,63, 1.7f, 0 },
+                    new float[] { 78,71, 2.2f, 0 }, new float[] { 67,82.5f, 2.0f, 0 }, new float[] { 42,83, 2.0f, 0 }
+                }
+            },
+            // 水瓶：双层水波折线
+            new Fig {
+                Lines = new float[][] {
+                    new float[] { 16,44, 27,32, 39,44, 51,32, 63,44, 75,32, 84,41 },
+                    new float[] { 16,66, 27,54, 39,66, 51,54, 63,66, 75,54, 84,63 }
+                },
+                Stars = new float[][] {
+                    new float[] { 27,32, 2.0f, 0 }, new float[] { 51,32, 2.4f, 1 }, new float[] { 75,32, 2.0f, 0 }, new float[] { 39,44, 1.5f, 0 },
+                    new float[] { 63,44, 1.5f, 0 }, new float[] { 16,44, 1.8f, 0 }, new float[] { 84,41, 1.8f, 0 }, new float[] { 27,54, 1.7f, 0 },
+                    new float[] { 51,54, 2.0f, 0 }, new float[] { 75,54, 1.7f, 0 }, new float[] { 16,66, 1.8f, 0 }, new float[] { 84,63, 1.8f, 0 }
+                }
+            },
+            // 双鱼：左右双弧 + 中央横梁
+            new Fig {
+                Curves = new float[][] {
+                    new float[] { 44,20, 36,33, 33,50, 36,67, 44,80 },
+                    new float[] { 56,20, 64,33, 67,50, 64,67, 56,80 }
+                },
+                Lines = new float[][] { new float[] { 18,50, 82,50 } },
+                Stars = new float[][] {
+                    new float[] { 44,20, 2.0f, 0 }, new float[] { 33,50, 2.2f, 0 }, new float[] { 44,80, 2.0f, 0 }, new float[] { 56,20, 2.0f, 0 },
+                    new float[] { 67,50, 2.2f, 0 }, new float[] { 56,80, 2.0f, 0 }, new float[] { 18,50, 2.0f, 0 }, new float[] { 82,50, 2.0f, 0 },
+                    new float[] { 50,50, 2.8f, 1 }
+                }
+            }
         };
         public static string Label(int i) { return AppData.Lang == "en" ? NamesEn[i] : Names[i]; }
         public static string KeyOf(int i) { return "con" + (i + 1).ToString("00"); }
@@ -7066,34 +8508,131 @@ namespace DesktopGrids
             int n; if (!int.TryParse(key.Substring(3), out n) || n < 1 || n > Names.Length) return -1;
             return n - 1;
         }
+
+        static PointF[] Pts(float[] c, float k)
+        {
+            PointF[] pts = new PointF[c.Length / 2];
+            for (int i = 0; i < pts.Length; i++) pts[i] = new PointF(c[i * 2] * k, c[i * 2 + 1] * k);
+            return pts;
+        }
+        static void AddSmooth(GraphicsPath path, float[] c, float k)
+        {
+            PointF[] pts = Pts(c, k);
+            path.StartFigure();
+            if (pts.Length >= 3) path.AddCurve(pts, 0.45f);
+            else if (pts.Length >= 2) path.AddLines(pts);
+        }
+        static void DrawSky(Graphics g, float k, Color accent, int index)
+        {
+            Color top = AvatarBadge.Mix(Color.FromArgb(255, 38, 54, 102), accent, 0.22f);
+            Color bot = AvatarBadge.Mix(Color.FromArgb(255, 8, 13, 34), accent, 0.05f);
+            using (LinearGradientBrush bg = new LinearGradientBrush(new RectangleF(1.6f * k, 1.6f * k, 96.8f * k, 96.8f * k), top, bot, 64f))
+                g.FillEllipse(bg, 1.6f * k, 1.6f * k, 96.8f * k, 96.8f * k);
+            // 星云柔光
+            using (GraphicsPath gp = new GraphicsPath())
+            {
+                RectangleF nr = new RectangleF(8f * k, 5f * k, 84f * k, 84f * k);
+                gp.AddEllipse(nr);
+                using (PathGradientBrush pg = new PathGradientBrush(gp))
+                {
+                    pg.CenterPoint = new PointF(41f * k, 34f * k);
+                    pg.CenterColor = Color.FromArgb(84, accent);
+                    pg.SurroundColors = new Color[] { Color.FromArgb(0, accent) };
+                    g.FillEllipse(pg, nr);
+                }
+            }
+            // 银河斜带（限制在内圈，宽笔叠出柔边）
+            using (GraphicsPath clip = new GraphicsPath())
+            {
+                clip.AddEllipse(4f * k, 4f * k, 92f * k, 92f * k);
+                g.SetClip(clip);
+                using (GraphicsPath bp = new GraphicsPath())
+                {
+                    bp.AddCurve(new PointF[] {
+                        new PointF(16 * k, 86 * k), new PointF(30 * k, 64 * k), new PointF(48 * k, 48 * k),
+                        new PointF(66 * k, 34 * k), new PointF(84 * k, 16 * k) }, 0.5f);
+                    using (Pen b1 = new Pen(Color.FromArgb(9, accent), 18f * k)) { b1.StartCap = LineCap.Round; b1.EndCap = LineCap.Round; g.DrawPath(b1, bp); }
+                    using (Pen b2 = new Pen(Color.FromArgb(11, Color.FromArgb(190, 214, 255)), 6.5f * k)) { b2.StartCap = LineCap.Round; b2.EndCap = LineCap.Round; g.DrawPath(b2, bp); }
+                }
+                g.ResetClip();
+            }
+            // 背景碎星
+            for (int j = 0; j < 24; j++)
+            {
+                float ang = (j * 137.5f + index * 43f) * (float)Math.PI / 180f;
+                float rad = 9f + ((j * 47 + index * 23) % 34);
+                float sx = 50f + rad * (float)Math.Cos(ang), sy = 50f + rad * (float)Math.Sin(ang);
+                float sr = 0.34f + ((j * 13 + index * 7) % 8) * 0.085f;
+                int al = 55 + ((j * 29 + index * 17) % 75);
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(al, 232, 240, 255)))
+                    g.FillEllipse(b, (sx - sr) * k, (sy - sr) * k, sr * 2 * k, sr * 2 * k);
+            }
+        }
+        static void DrawStar(Graphics g, float k, Color accent, float core, float x, float y, float r, bool sparkle)
+        {
+            float px = x * k, py = y * k;
+            float pr = r * k;
+            float minR = core * 0.75f;
+            if (pr < minR) pr = minR;
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(40, accent)))
+                g.FillEllipse(b, px - pr * 3.0f, py - pr * 3.0f, pr * 6.0f, pr * 6.0f);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(88, accent)))
+                g.FillEllipse(b, px - pr * 1.9f, py - pr * 1.9f, pr * 3.8f, pr * 3.8f);
+            if (sparkle)
+            {
+                using (Pen sp = new Pen(Color.FromArgb(175, accent), core * 0.42f))
+                {
+                    sp.StartCap = LineCap.Round; sp.EndCap = LineCap.Round;
+                    g.DrawLine(sp, px - pr * 2.8f, py, px + pr * 2.8f, py);
+                    g.DrawLine(sp, px, py - pr * 2.8f, px, py + pr * 2.8f);
+                }
+            }
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 255, 252, 244)))
+                g.FillEllipse(b, px - pr, py - pr, pr * 2f, pr * 2f);
+        }
+        static void DrawRing(Graphics g, float k, Color accent)
+        {
+            Color ringCol = AvatarBadge.Mix(accent, Color.White, 0.16f);
+            using (Pen p = new Pen(Color.FromArgb(240, ringCol), 2.8f * k))
+                g.DrawEllipse(p, 2f * k, 2f * k, 96f * k, 96f * k);
+            using (Pen p = new Pen(Color.FromArgb(85, 245, 248, 255), 0.8f * k))
+                g.DrawEllipse(p, 4.8f * k, 4.8f * k, 90.4f * k, 90.4f * k);
+        }
         public static Bitmap Get(int index, int size)
         {
             int px = Math.Max(8, size);
-            Bitmap bmp = new Bitmap(px, px, PixelFormat.Format32bppArgb);
-            using (Graphics g = Graphics.FromImage(bmp))
+            if (index < 0 || index >= Names.Length) return new Bitmap(px, px, PixelFormat.Format32bppArgb);
+            Color accent = Accent[index];
+            return AvatarBadge.Render(px, delegate(Graphics g, int W)
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                if (index < 0 || index >= Names.Length) return bmp;
-                Rectangle r = new Rectangle(0, 0, px - 1, px - 1);
-                using (LinearGradientBrush lg = new LinearGradientBrush(r, Color.FromArgb(38, 48, 78), Color.FromArgb(20, 26, 46), 90f))
-                    g.FillEllipse(lg, r);
-                using (Pen p = new Pen(Color.FromArgb(60, 150, 180, 220), Math.Max(1f, px * 0.012f))) g.DrawEllipse(p, r);
-                float[] st = Stars[index]; int[] eg = Edges[index];
-                int n = st.Length / 2;
-                float[] xs = new float[n], ys = new float[n];
-                float m = px * 0.16f; // 内缩边距，星图落在圆内
-                for (int i = 0; i < n; i++) { xs[i] = m + st[i * 2] * (px - 2 * m); ys[i] = m + st[i * 2 + 1] * (px - 2 * m); }
-                using (Pen lp = new Pen(Color.FromArgb(150, 150, 190, 240), Math.Max(1f, px * 0.012f)))
+                float k = W / 100f;
+                DrawSky(g, k, accent, index);
+                Fig f = Figs[index];
+                float core = Math.Max(W * 0.0245f, 1.4f * (W / px));
+                using (GraphicsPath path = new GraphicsPath())
                 {
-                    lp.StartCap = LineCap.Round; lp.EndCap = LineCap.Round;
-                    for (int i = 0; i + 1 < eg.Length; i += 2) g.DrawLine(lp, xs[eg[i]], ys[eg[i]], xs[eg[i + 1]], ys[eg[i + 1]]);
+                    if (f.Curves != null) foreach (float[] c in f.Curves) AddSmooth(path, c, k);
+                    if (f.Lines != null) foreach (float[] l in f.Lines) { path.StartFigure(); path.AddLines(Pts(l, k)); }
+                    if (f.Loops != null) foreach (float[] lp in f.Loops)
+                    {
+                        path.StartFigure();
+                        path.AddEllipse((lp[0] - lp[2]) * k, (lp[1] - lp[2]) * k, lp[2] * 2f * k, lp[2] * 2f * k);
+                    }
+                    using (Pen gp = new Pen(Color.FromArgb(58, accent), core * 3.0f))
+                    {
+                        gp.StartCap = LineCap.Round; gp.EndCap = LineCap.Round; gp.LineJoin = LineJoin.Round;
+                        g.DrawPath(gp, path);
+                    }
+                    using (Pen cp = new Pen(AvatarBadge.Mix(Color.FromArgb(255, 255, 252, 238), accent, 0.10f), core))
+                    {
+                        cp.StartCap = LineCap.Round; cp.EndCap = LineCap.Round; cp.LineJoin = LineJoin.Round;
+                        g.DrawPath(cp, path);
+                    }
                 }
-                float sr = Math.Max(1.4f, px * 0.045f);
-                using (SolidBrush sb = new SolidBrush(Color.FromArgb(240, 245, 255)))
-                    for (int i = 0; i < n; i++) g.FillEllipse(sb, xs[i] - sr, ys[i] - sr, sr * 2, sr * 2);
-            }
-            return bmp;
+                if (f.Stars != null) foreach (float[] s in f.Stars)
+                    DrawStar(g, k, accent, core, s[0], s[1], s[2], s.Length > 3 && s[3] >= 0.5f);
+                DrawRing(g, k, accent);
+            });
         }
     }
 
@@ -7589,7 +9128,7 @@ namespace DesktopGrids
 
         }
 
-    // 可显示自定义图片或默认动画形象的头像控件；默认形象时悬停左右侧出现切换箭头
+    // 可显示自定义图片或默认静态形象的头像控件；固定展示，不提供悬停切换箭头
     class AvatarView : Control
     {
         static readonly List<AvatarView> Views = new List<AvatarView>();
@@ -7603,12 +9142,9 @@ namespace DesktopGrids
         public bool Gray;
         public string Status = "";
         public string Uid = "";
-        public bool ShowArrows;
-        public Action<bool> OnSwitch;
-        public bool RotateAllowed = true;   // 未设置形象时是否参与男女轮播（消息行小头像可关掉）
+        public bool RotateAllowed = true;   // 未设置形象时是否参与男女轮播（已停用轮播）
         public bool AutoRotate;
         public string PersonName = "";      // 轮播相位用（同一好友的标题头像与大形象同步）
-        bool hover;
 
         static AvatarView()
         {
@@ -7662,7 +9198,8 @@ namespace DesktopGrids
             {
                 Default = true;
                 Female = FigureArt.FemaleOf(key, name);
-                AutoRotate = RotateAllowed && !FigureArt.HasExplicitGender(key, name);
+                // 默认头像固定展示：不自动男女轮播，也不提供悬停箭头手动切换
+                AutoRotate = false;
                 if (Picture != null) { try { Picture.Dispose(); } catch { } Picture = null; }
             }
             else
@@ -7680,33 +9217,6 @@ namespace DesktopGrids
         {
             if (AutoRotate && Default) return FigureArt.RotationFemale(PersonName);
             return Female;
-        }
-
-        Rectangle ArrowLeft { get { int d = Math.Max(14, Dpi.S(20)); return new Rectangle(Dpi.S(1), (Height - d) / 2, d, d); } }
-        Rectangle ArrowRight { get { int d = Math.Max(14, Dpi.S(20)); return new Rectangle(Width - d - Dpi.S(1), (Height - d) / 2, d, d); } }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            if (!ShowArrows || !Default) return;
-            bool h = ArrowLeft.Contains(e.Location) || ArrowRight.Contains(e.Location);
-            if (h != hover) { hover = h; Cursor = h ? Cursors.Hand : Cursors.Default; Invalidate(); }
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            if (hover) { hover = false; Cursor = Cursors.Default; Invalidate(); }
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            if (ShowArrows && Default && OnSwitch != null)
-            {
-                if (ArrowLeft.Contains(e.Location)) { OnSwitch(!FemaleNow()); return; }
-                if (ArrowRight.Contains(e.Location)) { OnSwitch(!FemaleNow()); return; }
-            }
-            base.OnMouseDown(e);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -7737,24 +9247,6 @@ namespace DesktopGrids
             }
             if (!string.IsNullOrEmpty(Status))
                 CsUi.DrawStatusDot(g, ClientRectangle, Status, Dpi.S(Width < 44 ? 11 : 13));
-            if (ShowArrows && Default && hover)
-            {
-                DrawArrow(g, ArrowLeft, true);
-                DrawArrow(g, ArrowRight, false);
-            }
-        }
-
-        static void DrawArrow(Graphics g, Rectangle r, bool left)
-        {
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(190, 255, 255, 255))) g.FillEllipse(b, r);
-            using (Pen p = new Pen(Color.FromArgb(80, 70, 80), 1.7f))
-            {
-                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
-                float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
-                float d = Math.Min(r.Width, r.Height) * 0.20f;
-                g.DrawLine(p, left ? cx + d * 0.5f : cx - d * 0.5f, cy - d, left ? cx - d * 0.5f : cx + d * 0.5f, cy);
-                g.DrawLine(p, left ? cx - d * 0.5f : cx + d * 0.5f, cy, left ? cx + d * 0.5f : cx - d * 0.5f, cy + d);
-            }
         }
     }
 
@@ -8317,40 +9809,6 @@ static class CsUi
                     if (mf != null && !mf.IsDisposed) mf.RefreshHeader();
                     CsChatForm cf = f as CsChatForm;
                     if (cf != null && !cf.IsDisposed) cf.RefreshSelfFigure();
-                }
-            }
-            catch { }
-        }
-
-        // 切换默认形象（男 / 女）：自己写全局设置，对端写好友记录，重新打开的资料 / 聊天窗同步刷新
-        public static void SwitchFigure(string uid, bool female)
-        {
-            string key = female ? "female" : "male";
-            if (string.IsNullOrEmpty(uid) || uid == "self" || uid == CsNet.Uid())
-            {
-                SetSelfFigure(female);
-                return;
-            }
-            else
-            {
-                CsPeer p = null;
-                lock (CsStore.Peers) { CsStore.Peers.TryGetValue(uid, out p); }
-                if (p != null)
-                {
-                    p.AvatarKey = key;
-                    CsStore.SavePeers();
-                }
-                else FigureArt.Overrides[uid] = female;
-            }
-            ChuanShu.RefreshProfile();
-            try
-            {
-                foreach (Form f in Application.OpenForms)
-                {
-                    CsMainForm mf = f as CsMainForm;
-                    if (mf != null && !mf.IsDisposed) mf.RefreshHeader();
-                    CsProfileForm pf = f as CsProfileForm;
-                    if (pf != null && !pf.IsDisposed) pf.RefreshAvatar();
                 }
             }
             catch { }
@@ -9184,10 +10642,9 @@ static class CsUi
             title.Location = new Point(Dpi.S(20), Dpi.S(16));
             head.Controls.Add(title);
             stepTag = new Label();
-            stepTag.ForeColor = FQ.Hint; stepTag.AutoSize = true; stepTag.BackColor = Color.Transparent;
+            stepTag.ForeColor = FQ.Hint; stepTag.AutoSize = false; stepTag.BackColor = Color.Transparent;
+            stepTag.TextAlign = ContentAlignment.MiddleRight;
             stepTag.Font = new Font("Microsoft YaHei", 9f);
-            stepTag.Location = new Point(Dpi.S(680), Dpi.S(22));
-            stepTag.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             head.Controls.Add(stepTag);
             Controls.Add(head);
 
@@ -9196,15 +10653,12 @@ static class CsUi
             dots = new Label(); dots.AutoSize = true; dots.BackColor = Color.Transparent; dots.ForeColor = FQ.Hint;
             dots.Font = new Font("Microsoft YaHei", 11f); dots.Location = new Point(Dpi.S(20), Dpi.S(22));
             foot.Controls.Add(dots);
-            // 底部按钮靠右锚定：窗口加宽/缩放时保持右对齐，不与左侧页码圆点挤在一起
-            skipBtn = Ui.ModernButton(en ? "Skip" : "跳过", false); skipBtn.SetBounds(Dpi.S(520), Dpi.S(15), Dpi.S(80), Dpi.S(32));
-            skipBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            // 底部按钮由 LayoutOnboard 统一按右侧对齐定位，避免父容器初始宽度变化时 Anchor 把按钮推到窗口外
+            skipBtn = Ui.ModernButton(en ? "Skip" : "跳过", false);
             skipBtn.Click += delegate { Finish(); };
-            prevBtn = Ui.ModernButton(en ? "Back" : "上一步", false); prevBtn.SetBounds(Dpi.S(620), Dpi.S(15), Dpi.S(96), Dpi.S(32));
-            prevBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            prevBtn = Ui.ModernButton(en ? "Back" : "上一步", false);
             prevBtn.Click += delegate { if (step > 0) { step--; RenderStep(); } };
-            nextBtn = Ui.ModernButton(en ? "Next" : "下一步", true); nextBtn.SetBounds(Dpi.S(736), Dpi.S(15), Dpi.S(110), Dpi.S(32));
-            nextBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            nextBtn = Ui.ModernButton(en ? "Next" : "下一步", true);
             nextBtn.Click += delegate { if (step < Steps - 1) { step++; RenderStep(); } else Finish(); };
             foot.Controls.Add(skipBtn); foot.Controls.Add(prevBtn); foot.Controls.Add(nextBtn);
             Controls.Add(foot);
@@ -9225,11 +10679,20 @@ static class CsUi
         void LayoutOnboard()
         {
             int w = ClientSize.Width, h = ClientSize.Height;
-            int hh = Dpi.S(56), fh = Dpi.S(60), lw = Dpi.S(260);
+            int hh = Dpi.S(56), fh = Dpi.S(60), lw = Dpi.S(204);
             head.SetBounds(0, 0, w, hh);
             foot.SetBounds(0, h - fh, w, fh);
             left.SetBounds(0, hh, lw, h - hh - fh);
             right.SetBounds(lw, hh, w - lw, h - hh - fh);
+            stepTag.SetBounds(w - Dpi.S(220), Dpi.S(16), Dpi.S(200), Dpi.S(24));
+            int btnY = Dpi.S(14), btnH = Dpi.S(32), gap = Dpi.S(12), rightPad = Dpi.S(20);
+            int nextW = Dpi.S(138), prevW = Dpi.S(96), skipW = Dpi.S(80);
+            int nextX = w - rightPad - nextW;
+            int prevX = nextX - gap - prevW;
+            int skipX = prevX - gap - skipW;
+            nextBtn.SetBounds(nextX, btnY, nextW, btnH);
+            prevBtn.SetBounds(prevX, btnY, prevW, btnH);
+            skipBtn.SetBounds(skipX, btnY, skipW, btnH);
         }
 
         protected override void OnLayout(LayoutEventArgs e)
@@ -9243,7 +10706,9 @@ static class CsUi
             Label l = new Label();
             l.Text = text; l.ForeColor = col; l.BackColor = Color.Transparent;
             l.Font = new Font("Microsoft YaHei", size, bold ? FontStyle.Bold : FontStyle.Regular);
-            l.AutoSize = false; l.SetBounds(Dpi.S(22), Dpi.S(y), left.Width - Dpi.S(44), Dpi.S(200));
+            l.AutoSize = false;
+            int h = size >= 12f ? Dpi.S(30) : Math.Max(Dpi.S(140), left.Height - Dpi.S(y) - Dpi.S(14));
+            l.SetBounds(Dpi.S(22), Dpi.S(y), left.Width - Dpi.S(44), h);
             return l;
         }
 
@@ -9265,7 +10730,7 @@ static class CsUi
 
         void StepProfile()
         {
-            left.Controls.Add(Lbl(en ? "Step 1 · Be recognizable" : "第 1 步 · 让同事认出你", 20, 14f, true, FQ.Text));
+            left.Controls.Add(Lbl(en ? "Be recognizable" : "让同事认出你", 20, 13.5f, true, FQ.Text));
             left.Controls.Add(Lbl(en
                 ? "Your avatar and nickname show in everyone's list. Fill them in so people know who is messaging.\n\nThe level badge is worn automatically by days of use — nothing to set."
                 : "你的头像和昵称会出现在每台同事的传书列表里。填清楚，别人才知道是谁在发消息。\n\n等级徽章按使用天数自动佩戴，无需设置。", 56, 10f, false, FQ.Hint));
@@ -9337,7 +10802,7 @@ static class CsUi
 
         void StepDiscover()
         {
-            left.Controls.Add(Lbl(en ? "Step 2 · Find each other" : "第 2 步 · 找到同事", 20, 14f, true, FQ.Text));
+            left.Controls.Add(Lbl(en ? "Find each other" : "找到同事", 20, 13.5f, true, FQ.Text));
             left.Controls.Add(Lbl(en
                 ? "On the same LAN, colleagues are discovered automatically — usually you don't need to set anything.\n\nOnly if you span multiple subnets (or can't find people) add a subnet here.\nNever goes online; LAN only."
                 : "同一个局域网会自动发现同事，通常什么都不用设。\n\n只有跨多个网段、或搜不到人时，才在这里添加网段。\n全程不联网、只在局域网内。", 56, 10f, false, FQ.Hint));
@@ -9364,7 +10829,7 @@ static class CsUi
 
         void StepCompat()
         {
-            left.Controls.Add(Lbl(en ? "Step 3 · Talk to legacy tools" : "第 3 步 · 兼容老工具", 20, 14f, true, FQ.Text));
+            left.Controls.Add(Lbl(en ? "Talk to legacy tools" : "兼容老工具", 20, 13.5f, true, FQ.Text));
             left.Controls.Add(Lbl(en
                 ? "If colleagues still use 内网通 / 飞秋, enable IPMsg compatibility to exchange messages and files.\n\nNote: 内网通 exclusively holds UDP 2425, so on the SAME PC the two can't both handshake — install the other client on a second device to test."
                 : "单位里若有人用内网通/飞秋，可开启 IPMsg 兼容互发消息、传文件。\n\n注意：内网通会独占本机 UDP 2425，同一台电脑两者不能同时握手——请在第二台设备上运行内网通/飞秋来实测。", 56, 10f, false, FQ.Hint));
@@ -9391,7 +10856,7 @@ static class CsUi
 
         void StepOrganize()
         {
-            left.Controls.Add(Lbl(en ? "Step 4 · Make it yours" : "第 4 步 · 用起来更顺手", 20, 14f, true, FQ.Text));
+            left.Controls.Add(Lbl(en ? "Make it yours" : "用起来更顺手", 20, 13.5f, true, FQ.Text));
             left.Controls.Add(Lbl(en
                 ? "Group friends; pin 📌 or mark special ⭐ (right-click a contact). Scan the QR in “My Device” to pass text/files between PC and phone. You can also pin desktop widgets."
                 : "好友可分组；重要的右键设为「置顶 📌 / 特别关心 ⭐」。手机扫码进「我的设备」，文字/文件在电脑↔手机互传。桌面还能挂待办/天气/音乐组件。", 56, 10f, false, FQ.Hint));
@@ -9859,6 +11324,8 @@ static class CsUi
         public double Lo, Hi;
         public string Glyph = "☀";
         public double UvMax = -1;   // 当日最高紫外线指数（-1=暂无）
+        public int Aqi = -1;        // 当日空气质量 US AQI（-1=暂无）
+        public int Pm25 = -1;       // 当日 PM2.5 μg/m³（-1=暂无）
     }
 
     class CsWeatherInfo
@@ -9879,16 +11346,93 @@ static class CsUi
     static class CsWeather
     {
         public static CsWeatherInfo Current;
+        public static volatile bool Online;   // 最近一次外网天气请求是否成功；离线时不显示菜单里的天气城市
         static bool _busy;
+        static bool _netHooked;
         static System.Windows.Forms.Timer _timer;
+
+        // wttr.in 偶尔把 %l 返回成 "纬度,经度"，或返回 "郑州市"；统一整理为可展示的城市名
+        public static string CleanCity(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            string s = raw.Trim();
+            if (s.Length == 0) return "";
+            if (Regex.IsMatch(s, @"^-?\s*\d+(?:\.\d+)?\s*,\s*-?\s*\d+(?:\.\d+)?$")) return "";
+            int comma = s.IndexOf(',');
+            if (comma > 0) s = s.Substring(0, comma).Trim();
+            if (s.EndsWith("市") && s.Length > 1) s = s.Substring(0, s.Length - 1);
+            return s.Trim();
+        }
+
+        public static string CityName()
+        {
+            string c = Current == null ? "" : CleanCity(Current.City);
+            if (c.Length == 0) c = CleanCity(AppData.WeatherCityManual);
+            return c;
+        }
+
+        // 左下角菜单用：有外网且拿到真实城市名才显示；断网 / 内网模式返回空
+        public static string MenuCityName
+        {
+            get
+            {
+                if (AppData.IntranetMode || !Online) return "";
+                try { if (!NetworkInterface.GetIsNetworkAvailable()) return ""; } catch { }
+                return CityName();
+            }
+        }
+
+        // 把坐标反查成城市名（wttr.in 的 %l 在某些网络下只给经纬度）
+        static string ReverseCity(string coords)
+        {
+            try
+            {
+                try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
+                string[] p = (coords ?? "").Split(',');
+                if (p.Length != 2) return "";
+                double lat, lon;
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                if (!double.TryParse(p[0].Trim(), System.Globalization.NumberStyles.Float, inv, out lat)) return "";
+                if (!double.TryParse(p[1].Trim(), System.Globalization.NumberStyles.Float, inv, out lon)) return "";
+                string lang = AppData.Lang == "en" ? "en" : "zh";
+                string u = "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=" +
+                    lat.ToString("0.####", inv) + "&longitude=" + lon.ToString("0.####", inv) +
+                    "&localityLanguage=" + lang;
+                string js = GetResilient(u, 5000);
+                Match mc = Regex.Match(js, "\"city\"\\s*:\\s*\"([^\"]*)\"");
+                if (mc.Success) { string c = CleanCity(mc.Groups[1].Value); if (c.Length > 0) return c; }
+                Match ml = Regex.Match(js, "\"locality\"\\s*:\\s*\"([^\"]*)\"");
+                if (ml.Success) { string c = CleanCity(ml.Groups[1].Value); if (c.Length > 0) return c; }
+                Match ms = Regex.Match(js, "\"principalSubdivision\"\\s*:\\s*\"([^\"]*)\"");
+                if (ms.Success) return CleanCity(ms.Groups[1].Value);
+            }
+            catch { }
+            return "";
+        }
+
+        static void HookNetwork()
+        {
+            if (_netHooked) return;
+            _netHooked = true;
+            try
+            {
+                NetworkChange.NetworkAvailabilityChanged += delegate(object s, NetworkAvailabilityEventArgs e)
+                {
+                    if (!e.IsAvailable) { Online = false; return; }
+                    if (!AppData.IntranetMode) Refresh(null, true);
+                };
+            }
+            catch { }
+        }
 
         public static void Start(Form owner)
         {
-            if (AppData.IntranetMode) { try { if (_timer != null) _timer.Stop(); } catch { } return; }
+            if (AppData.IntranetMode) { Online = false; try { if (_timer != null) _timer.Stop(); } catch { } return; }
+            HookNetwork();
             if (Current == null && !string.IsNullOrEmpty(AppData.WeatherTemp))
             {
                 Current = new CsWeatherInfo();
-                Current.City = AppData.WeatherCity;
+                Current.City = CleanCity(AppData.WeatherCity);
                 Current.Text = ZhOf(AppData.WeatherText);
                 string dt = Regex.Replace(AppData.WeatherTemp ?? "", "[^0-9-]", "");
                 Current.Temp = dt.Length == 0 ? "" : dt + "°";
@@ -9915,9 +11459,12 @@ static class CsUi
         {
             if (AppData.IntranetMode) return;
             if (_busy) return;
-            if (!force && Current != null && AppData.WeatherStamp > 0 &&
+            bool hourlyWeek = false;
+            if (Current != null && Current.Hourly != null && Current.Hourly.Count > 0)
+                hourlyWeek = Current.Hourly[Current.Hourly.Count - 1].Time.Date >= DateTime.Today.AddDays(7);
+            if (!force && Online && Current != null && AppData.WeatherStamp > 0 &&
                 (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6 &&
-                Current.Daily.Count > 0 && Current.Hourly.Count > 0 &&
+                Current.Daily.Count >= 8 && hourlyWeek &&
                 Current.Uv >= 0 && Current.UvMax >= 0 && Current.Aqi >= 0 &&
                 Current.Daily[0].UvMax >= 0) return;
             _busy = true;
@@ -9927,6 +11474,7 @@ static class CsUi
                 try { info = Fetch(); }
                 catch { }
                 finally { _busy = false; }
+                Online = info != null;
                 if (info != null)
                 {
                     Current = info;
@@ -9944,9 +11492,11 @@ static class CsUi
                     AppData.WeatherPm25 = info.Pm25 >= 0 ? info.Pm25.ToString("0", inv) : "";
                     try { AppData.SaveSettings(); } catch { }
                 }
-                if (owner != null && owner.IsHandleCreated)
+                Form ui = owner;
+                if (ui == null || !ui.IsHandleCreated) ui = ChuanShu.UiOwner;
+                if (ui != null && ui.IsHandleCreated)
                 {
-                    try { owner.BeginInvoke((MethodInvoker)delegate { CsMainForm.ApplyWeather(); }); }
+                    try { ui.BeginInvoke((MethodInvoker)delegate { CsMainForm.ApplyWeather(); }); }
                     catch { }
                 }
             });
@@ -9956,6 +11506,7 @@ static class CsUi
         {
             if (AppData.IntranetMode)
             {
+                Online = false;
                 try { if (_timer != null) _timer.Stop(); } catch { }
             }
             else
@@ -10029,7 +11580,7 @@ static class CsUi
                         DateTime dt;
                         if (!DateTime.TryParseExact(times[i], "yyyy-MM-ddTHH:mm", inv, System.Globalization.DateTimeStyles.None, out dt) &&
                             !DateTime.TryParse(times[i], inv, System.Globalization.DateTimeStyles.None, out dt)) continue;
-                        if (dt.Date < today || dt.Date > today.AddDays(2)) continue;
+                        if (dt.Date < today || dt.Date > today.AddDays(7)) continue;
                         double tv; if (!double.TryParse(temps[i], System.Globalization.NumberStyles.Float, inv, out tv)) continue;
                         int cv; if (!int.TryParse(codes[i], out cv)) cv = 3;
                         double pv = 0;
@@ -10055,7 +11606,7 @@ static class CsUi
                     string[] los = CleanArr(ArrOf(db, "temperature_2m_min"));
                     string[] duvs = CleanArr(ArrOf(db, "uv_index_max"));
                     int n = Math.Min(dates.Length, Math.Min(codes.Length, Math.Min(his.Length, los.Length)));
-                    for (int i = 0; i < n && i < 7; i++)
+                    for (int i = 0; i < n && i < 8; i++)
                     {
                         DateTime dt;
                         if (!DateTime.TryParseExact(dates[i], "yyyy-MM-dd", inv, System.Globalization.DateTimeStyles.None, out dt)) continue;
@@ -10104,15 +11655,19 @@ static class CsUi
         {
             var inv = System.Globalization.CultureInfo.InvariantCulture;
             StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < info.Daily.Count && i < 7; i++)
+            for (int i = 0; i < info.Daily.Count && i < 8; i++)
             {
                 CsDay d = info.Daily[i];
                 if (sb.Length > 0) sb.Append(';');
                 sb.Append(d.Date.ToString("yyyy-MM-dd", inv)).Append(',')
                   .Append(d.Code).Append(',')
                   .Append(d.Lo.ToString("0.#", inv)).Append(',')
-                  .Append(d.Hi.ToString("0.#", inv));
-                if (d.UvMax >= 0) sb.Append(',').Append(d.UvMax.ToString("0.#", inv));
+                  .Append(d.Hi.ToString("0.#", inv)).Append(',');
+                if (d.UvMax >= 0) sb.Append(d.UvMax.ToString("0.#", inv));
+                sb.Append(',');
+                if (d.Aqi >= 0) sb.Append(d.Aqi.ToString("0", inv));
+                sb.Append(',');
+                if (d.Pm25 >= 0) sb.Append(d.Pm25.ToString("0", inv));
             }
             return sb.ToString();
         }
@@ -10156,6 +11711,14 @@ static class CsUi
                         if (p.Length > 4)
                         {
                             double uv; if (double.TryParse(p[4], System.Globalization.NumberStyles.Float, inv, out uv)) d.UvMax = uv;
+                        }
+                        if (p.Length > 5)
+                        {
+                            int aq; if (int.TryParse(p[5], out aq)) d.Aqi = aq;
+                        }
+                        if (p.Length > 6)
+                        {
+                            int pm; if (int.TryParse(p[6], out pm)) d.Pm25 = pm;
                         }
                         info.Daily.Add(d);
                     }
@@ -10223,7 +11786,7 @@ static class CsUi
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
                 string u = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" +
                     lat.ToString("0.####", inv) + "&longitude=" + lon.ToString("0.####", inv) +
-                    "&current=us_aqi,pm2_5&timezone=auto";
+                    "&current=us_aqi,pm2_5&hourly=us_aqi,pm2_5&forecast_days=7&timezone=auto";
                 string js = GetResilient(u, 6000);
                 Match mc = Regex.Match(js, "\"current\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
                 string b = mc.Success ? mc.Groups[1].Value : js;
@@ -10232,6 +11795,48 @@ static class CsUi
                 double v;
                 if (ma.Success && double.TryParse(ma.Groups[1].Value, System.Globalization.NumberStyles.Float, inv, out v)) info.Aqi = (int)Math.Round(v);
                 if (mp.Success && double.TryParse(mp.Groups[1].Value, System.Globalization.NumberStyles.Float, inv, out v)) info.Pm25 = (int)Math.Round(v);
+                // 分日空气质量（取每日小时最大值，供日历按日期查看；最多未来 7 天）
+                Match mh = Regex.Match(js, "\"hourly\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
+                if (mh.Success)
+                {
+                    string hb = mh.Groups[1].Value;
+                    string[] times = CleanArr(ArrOf(hb, "time"));
+                    string[] aqis = CleanArr(ArrOf(hb, "us_aqi"));
+                    string[] pms = CleanArr(ArrOf(hb, "pm2_5"));
+                    Dictionary<DateTime, int> maxAqi = new Dictionary<DateTime, int>();
+                    Dictionary<DateTime, int> maxPm = new Dictionary<DateTime, int>();
+                    int nh = Math.Min(times.Length, Math.Max(aqis.Length, pms.Length));
+                    for (int i = 0; i < nh; i++)
+                    {
+                        DateTime dt;
+                        if (!DateTime.TryParseExact(times[i], "yyyy-MM-ddTHH:mm", inv, System.Globalization.DateTimeStyles.None, out dt))
+                            if (!DateTime.TryParse(times[i], inv, System.Globalization.DateTimeStyles.None, out dt)) continue;
+                        if (i < aqis.Length)
+                        {
+                            double av;
+                            if (double.TryParse(aqis[i], System.Globalization.NumberStyles.Float, inv, out av))
+                            {
+                                int iv = (int)Math.Round(av);
+                                int prev; if (!maxAqi.TryGetValue(dt.Date, out prev) || iv > prev) maxAqi[dt.Date] = iv;
+                            }
+                        }
+                        if (i < pms.Length)
+                        {
+                            double pv;
+                            if (double.TryParse(pms[i], System.Globalization.NumberStyles.Float, inv, out pv))
+                            {
+                                int iv = (int)Math.Round(pv);
+                                int prev; if (!maxPm.TryGetValue(dt.Date, out prev) || iv > prev) maxPm[dt.Date] = iv;
+                            }
+                        }
+                    }
+                    foreach (CsDay d in info.Daily)
+                    {
+                        int av, pv;
+                        if (maxAqi.TryGetValue(d.Date.Date, out av)) d.Aqi = av;
+                        if (maxPm.TryGetValue(d.Date.Date, out pv)) d.Pm25 = pv;
+                    }
+                }
             }
             catch { }
         }
@@ -10294,7 +11899,7 @@ static class CsUi
                         "&current=temperature_2m,weather_code,uv_index" +
                         "&hourly=temperature_2m,weather_code,precipitation_probability,uv_index" +
                         "&daily=weather_code,temperature_2m_max,temperature_2m_min,uv_index_max" +
-                        "&forecast_days=7&timezone=auto";
+                        "&forecast_days=8&timezone=auto";
                     string js = GetResilient(u, 7000);
                     Match mcur = Regex.Match(js, "\"current\"\\s*:\\s*\\{([^}]*)\\}", RegexOptions.Singleline);
                     string cblock = mcur.Success ? mcur.Groups[1].Value : js;
@@ -10306,7 +11911,10 @@ static class CsUi
                         int code = 3;
                         if (mw.Success) int.TryParse(mw.Groups[1].Value, out code);
                         CsWeatherInfo info = new CsWeatherInfo();
-                        info.City = city;
+                        info.City = CleanCity(city);
+                        if (info.City.Length == 0)
+                            info.City = ReverseCity(lat.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) + "," +
+                                lon.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture));
                         info.Temp = Math.Round(double.Parse(mt.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToString("0") + "°";
                         info.Text = TextOf(code);
                         info.Glyph = GlyphOf(code);
@@ -10333,7 +11941,9 @@ static class CsUi
                 if (p.Length >= 3)
                 {
                     CsWeatherInfo info = new CsWeatherInfo();
-                    info.City = p[0].Trim();
+                    string rawLoc = p[0].Trim();
+                    info.City = CleanCity(rawLoc);
+                    if (info.City.Length == 0) info.City = ReverseCity(rawLoc);
                     info.Text = ZhOf(p[1].Trim());
                     string dg = System.Text.RegularExpressions.Regex.Replace(p[2], "[^0-9-]", "");
                     info.Temp = dg.Length == 0 ? "" : dg + "°";
@@ -11204,8 +12814,9 @@ pullMsgs();setInterval(pullMsgs,2500);
             if (weatherBtn == null) return;
             CsWeatherInfo w = CsWeather.Current;
             if (weatherTipTip == null) weatherTipTip = new ToolTip();
+            string wc = CsWeather.CityName();
             if (w == null || string.IsNullOrEmpty(w.Temp)) weatherTipTip.SetToolTip(weatherBtn, I18n.T("csMenuTooltip"));
-            else weatherTipTip.SetToolTip(weatherBtn, (string.IsNullOrEmpty(w.City) ? "" : w.City + " · ") + w.Text + " " + w.Temp + I18n.T("csWeatherTipSuffix"));
+            else weatherTipTip.SetToolTip(weatherBtn, (wc.Length == 0 ? "" : wc + " · ") + w.Text + " " + w.Temp + I18n.T("csWeatherTipSuffix"));
             weatherBtn.Invalidate();
         }
 
@@ -11530,8 +13141,9 @@ pullMsgs();setInterval(pullMsgs,2500);
         void ShowMainMenu(Button anchor)
         {
             ContextMenuStrip m = new ContextMenuStrip();
-            if (!AppData.IntranetMode)
-                AddItem(m, I18n.T("csWeatherCity") + (string.IsNullOrEmpty(AppData.WeatherCityManual) ? I18n.T("csAutoLoc") : AppData.WeatherCityManual), delegate { SetWeatherCity(); });
+            string wc = CsWeather.MenuCityName;
+            if (wc.Length > 0)
+                AddItem(m, I18n.T("csWeatherCity") + wc, delegate { SetWeatherCity(); });
             AddItem(m, I18n.T("csProfile"), delegate { ChuanShu.OpenProfile(); });
             AddItem(m, I18n.T("csFriendMgr"), delegate { ChuanShu.OpenFriendManager(); });
             AddItem(m, I18n.T("csBroadcast"), delegate { PromptBroadcast(); });
@@ -11704,9 +13316,6 @@ pullMsgs();setInterval(pullMsgs,2500);
             headAvatar = new AvatarView();
             headAvatar.Size = new Size(Dpi.S(40), Dpi.S(40));
             headAvatar.Location = new Point(Dpi.S(14), Dpi.S(16));
-            headAvatar.ShowArrows = true;
-            headAvatar.OnSwitch = delegate(bool female) { CsUi.SwitchFigure("self", female); };
-            new ToolTip().SetToolTip(headAvatar, I18n.T("csAvatarSwitch"));
             header.Controls.Add(headAvatar);
             headAvatar.Cursor = Cursors.Hand;
             headAvatar.DoubleClick += delegate { ChuanShu.OpenProfile(); };
@@ -11823,12 +13432,19 @@ pullMsgs();setInterval(pullMsgs,2500);
             tree.HideSelection = false;
             tree.ShowNodeToolTips = true;
             tree.DrawNode += Tree_DrawNode;
-            tree.DoubleClick += delegate { OnDoubleClick(); };
             tree.MouseDown += delegate(object s, MouseEventArgs e)
             {
-                if (e.Button != MouseButtons.Right) return;
-                TreeNode hit = tree.GetNodeAt(e.X, e.Y);
-                if (hit != null) tree.SelectedNode = hit;
+                TreeNode hit = HitNodeAt(e.X, e.Y);
+                if (hit == null) return;
+                if (e.Button == MouseButtons.Right) { tree.SelectedNode = hit; return; }
+                if (e.Button != MouseButtons.Left) return;
+                // 整行单击即选中并打开会话：不再依赖容易漏判的双击，点行内右侧空白也能响应
+                tree.SelectedNode = hit;
+                ActivateNode(hit);
+            };
+            tree.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; ActivateNode(tree.SelectedNode); }
             };
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.Opening += delegate { BuildMenu(menu); };
@@ -12150,6 +13766,9 @@ pullMsgs();setInterval(pullMsgs,2500);
         {
             if (tree == null) return;
             RefreshHeader();
+            string selKey = TreeNodeKey(tree.SelectedNode);
+            string topKey = null;
+            try { if (tree.IsHandleCreated && tree.TopNode != null) topKey = TreeNodeKey(tree.TopNode); } catch { }
             string q = (searchBox == null ? "" : searchBox.Text.Trim().ToLowerInvariant());
             tree.BeginUpdate();
             tree.Nodes.Clear();
@@ -12213,6 +13832,7 @@ pullMsgs();setInterval(pullMsgs,2500);
                     tree.Nodes.Add(none);
                 }
                 tree.EndUpdate();
+                RestoreTreeState(selKey, topKey);
                 return;
             }
 
@@ -12364,6 +13984,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             tree.Nodes.Add(root);
             root.ExpandAll();
             tree.EndUpdate();
+            RestoreTreeState(selKey, topKey);
         }
 
         // S1：QQ 式分组段（可折叠、加粗、带计数）
@@ -12396,14 +14017,78 @@ pullMsgs();setInterval(pullMsgs,2500);
             root.Nodes.Add(gn);
         }
 
-        void OnDoubleClick()
+        // 整行命中：默认 TreeView 点在文本右侧空白区会判为空白；这里按行的 Y 范围兜底，
+        // 让好友行内任意位置（头像、昵称、右侧留白）都能一次点中。
+        TreeNode HitNodeAt(int x, int y)
         {
-            TreeNode n = tree.SelectedNode;
+            TreeNode n = tree.GetNodeAt(x, y);
+            if (n != null) return n;
+            return HitNodeByRow(tree.Nodes, y);
+        }
+
+        TreeNode HitNodeByRow(TreeNodeCollection nodes, int y)
+        {
+            foreach (TreeNode n in nodes)
+            {
+                if (n.IsVisible)
+                {
+                    Rectangle r = n.Bounds;
+                    if (r.Height > 0 && y >= r.Top && y < r.Bottom) return n;
+                }
+                if (n.IsExpanded && n.Nodes.Count > 0)
+                {
+                    TreeNode child = HitNodeByRow(n.Nodes, y);
+                    if (child != null) return child;
+                }
+            }
+            return null;
+        }
+
+        void ActivateNode(TreeNode n)
+        {
             if (n == null || n.Tag == null) return;
             string tag = n.Tag.ToString();
             if (tag == "self") { ChuanShu.OpenChat(CsNet.Uid()); return; }
             if (tag.StartsWith("p:")) ChuanShu.OpenChat(tag.Substring(2));
             else if (tag.StartsWith("g:")) ChuanShu.OpenChat(tag.Substring(2));
+        }
+
+        // 刷新/在线状态变化重建列表时保留当前选中项和滚动位置，避免点选瞬间被刷新冲掉
+        static string TreeNodeKey(TreeNode n)
+        {
+            if (n == null) return null;
+            return n.Tag != null ? "t:" + n.Tag.ToString() : "x:" + (n.Text ?? "");
+        }
+
+        TreeNode FindNodeByKey(TreeNodeCollection nodes, string key)
+        {
+            if (key == null) return null;
+            foreach (TreeNode n in nodes)
+            {
+                if (TreeNodeKey(n) == key) return n;
+                TreeNode c = FindNodeByKey(n.Nodes, key);
+                if (c != null) return c;
+            }
+            return null;
+        }
+
+        void RestoreTreeState(string selKey, string topKey)
+        {
+            if (selKey != null)
+            {
+                TreeNode n = FindNodeByKey(tree.Nodes, selKey);
+                if (n != null) tree.SelectedNode = n;
+            }
+            if (topKey != null && tree.IsHandleCreated)
+            {
+                try
+                {
+                    TreeNode tn = FindNodeByKey(tree.Nodes, topKey);
+                    if (tn != null) tree.TopNode = tn;
+                }
+                catch { }
+            }
+            tree.Invalidate();
         }
 
         void BuildMenu(ContextMenuStrip menu)
@@ -12581,6 +14266,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             AppData.WeatherText = ""; AppData.WeatherTemp = ""; AppData.WeatherGlyph = "";
             AppData.WeatherStamp = 0;
             CsWeather.Current = null;
+            CsWeather.Online = false;
             try { AppData.SaveSettings(); } catch { }
             UpdateWeatherButton();
             CsWeather.Refresh(this, true);
@@ -12636,6 +14322,8 @@ pullMsgs();setInterval(pullMsgs,2500);
     class BubblePanel : Panel
     {
         bool mine;
+        Bitmap bubbleCache;
+        string bubbleCacheKey = "";
         public BubblePanel(bool mine)
         {
             this.mine = mine;
@@ -12657,17 +14345,25 @@ pullMsgs();setInterval(pullMsgs,2500);
             p.CloseFigure();
             return p;
         }
-        protected override void OnPaint(PaintEventArgs e)
+        void DropCache()
         {
-            Graphics g = e.Graphics;
+            try { if (bubbleCache != null) bubbleCache.Dispose(); } catch { }
+            bubbleCache = null;
+            bubbleCacheKey = "";
+        }
+        protected override void OnResize(EventArgs e) { base.OnResize(e); DropCache(); Invalidate(); }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) DropCache();
+            base.Dispose(disposing);
+        }
+        // 气泡渐变/造型/纹章缓存成位图，滚动重绘时直接贴图，不再每条消息重复走矢量路径
+        void RenderBubble(Graphics g, Rectangle r, ChatSkin skin)
+        {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = ClientRectangle;
-            if (r.Width < 4 || r.Height < 4) return;
-            ChatSkin skin = ChatSkin.Current;
             if (ElementArt.Is(skin.Key))
             {
                 ElementArt.PaintBubble(g, r, mine, skin);
-                base.OnPaint(e);
                 return;
             }
             using (GraphicsPath p = RoundRect(r, Dpi.S(8)))
@@ -12678,6 +14374,32 @@ pullMsgs();setInterval(pullMsgs,2500);
                     using (Pen pen = new Pen(FQ.Border, 1))
                         g.DrawPath(pen, p);
             }
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Rectangle r = ClientRectangle;
+            if (r.Width < 4 || r.Height < 4) return;
+            ChatSkin skin = ChatSkin.Current;
+            string key = skin.Key + "|" + r.Width + "x" + r.Height + "|" + (mine ? "1" : "0");
+            if (bubbleCache == null || bubbleCacheKey != key)
+            {
+                DropCache();
+                try
+                {
+                    Bitmap bmp = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
+                    using (Graphics bg = Graphics.FromImage(bmp))
+                    {
+                        bg.Clear(Color.Transparent);
+                        RenderBubble(bg, r, skin);
+                    }
+                    bubbleCache = bmp;
+                    bubbleCacheKey = key;
+                }
+                catch { }
+            }
+            if (bubbleCache != null) g.DrawImage(bubbleCache, 0, 0);
+            else RenderBubble(g, r, skin);
             base.OnPaint(e);
         }
     }
@@ -12688,54 +14410,49 @@ pullMsgs();setInterval(pullMsgs,2500);
         public bool Active;
         public InputCard()
         {
+            // 伸缩时整卡重绘（ResizeRedraw）并走双缓冲：
+            // 否则拖高后旧位置的圆角边残留在新卡内部，形成多层弧形「毛边」。
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw
+                | ControlStyles.SupportsTransparentBackColor, true);
             DoubleBuffered = true;
             BackColor = ChatSkin.Current.Card;
-            Resize += delegate { UpdateShape(); };
+            Resize += delegate { Invalidate(); };
         }
         int Radius { get { return Dpi.S(10); } }
-        // 用圆角路径裁剪子控件（工具条 / 待发送托盘），底角不会被方形子面板盖成缺角
-        void UpdateShape()
-        {
-            Rectangle r = ClientRectangle;
-            if (r.Width < 8 || r.Height < 8) { Region = null; return; }
-            using (GraphicsPath p = BubblePanel.RoundRect(r, Radius))
-                Region = new Region(p);
-        }
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            UpdateShape();
-        }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = ClientRectangle;
             if (r.Width < 8 || r.Height < 8) return;
+            // 先整幅铺父容器底色（四角露出底色），再画圆角卡；
+            // 不再用 Region 做 1bit 裁剪：抗锯齿边框落在 Region 边界会被切出锯齿，且改 Region 只重绘局部。
+            using (SolidBrush outer = new SolidBrush(Parent != null ? Parent.BackColor : BackColor))
+                g.FillRectangle(outer, r);
+            // 边框路径内缩 1px：描边完整落在画布内，左右上下对称，圆角抗锯齿不被窗口边界裁掉。
+            Rectangle ibr = new Rectangle(1, 1, Math.Max(2, r.Width - 2), Math.Max(2, r.Height - 2));
             ChatSkin s = ChatSkin.Current;
             if (ElementArt.Is(s.Key))
             {
-                using (GraphicsPath p = BubblePanel.RoundRect(r, Radius))
-                using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(2, r.Width), Math.Max(2, r.Height)),
-                    Color.White, ElementArt.Mix(s.Accent, Color.White, 0.92f), 90f))
-                    g.FillPath(lb, p);
-                // 边框与填充共用同一圆角路径并内缩 1px，保证圆角闭合完整；
-                // 不再依赖父容器额外画一圈（两者半径/位置不同，缩放后会留下断弧「毛边」）。
-                Rectangle ibr = new Rectangle(0, 0, Math.Max(1, r.Width - 1), Math.Max(1, r.Height - 1));
                 using (GraphicsPath bp = BubblePanel.RoundRect(ibr, Radius))
-                using (Pen pen = new Pen(ElementArt.Mix(s.Accent, Color.Black, 0.18f), Active ? 1.6f : 1.2f))
-                    g.DrawPath(pen, bp);
+                {
+                    using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(2, r.Width), Math.Max(2, r.Height)),
+                        Color.White, ElementArt.Mix(s.Accent, Color.White, 0.92f), 90f))
+                        g.FillPath(lb, bp);
+                    using (Pen pen = new Pen(ElementArt.Mix(s.Accent, Color.Black, 0.18f), Active ? 1.6f : 1.2f))
+                        g.DrawPath(pen, bp);
+                }
                 ElementArt.PaintInputTrim(g, r, s);
                 return;
             }
-            using (GraphicsPath p = BubblePanel.RoundRect(r, Radius))
-            using (SolidBrush b = new SolidBrush(Color.White))
-                g.FillPath(b, p);
-            // 边框与填充共用圆角矩形并内缩 1px，圆角闭合完整，缩放 / 聚焦重绘时不会出现断线
-            Rectangle br = new Rectangle(0, 0, Math.Max(1, r.Width - 1), Math.Max(1, r.Height - 1));
-            using (GraphicsPath bp = BubblePanel.RoundRect(br, Radius))
-            using (Pen pen = new Pen(Active ? FQ.Accent : (Color.FromArgb(226, 228, 233)), Active ? 1.6f : 1f))
-                g.DrawPath(pen, bp);
+            using (GraphicsPath bp = BubblePanel.RoundRect(ibr, Radius))
+            {
+                using (SolidBrush b = new SolidBrush(Color.White))
+                    g.FillPath(b, bp);
+                using (Pen pen = new Pen(Active ? FQ.Accent : (Color.FromArgb(226, 228, 233)), Active ? 1.6f : 1f))
+                    g.DrawPath(pen, bp);
+            }
         }
     }
 
@@ -13359,9 +15076,9 @@ class CsGroupFilesForm : Form
         class MemberRow { public string Uid; public string Name; public bool Online; public int Role; }  // Role 0成员/1群主/2管理员
         readonly List<MemberRow> _members = new List<MemberRow>();
         Label titleLab, infoLab, topTitle, subTitle, placeholder;
-        AvatarView avatarBox;               // 资料栏默认动画形象（悬停箭头切换男/女）
+        AvatarView avatarBox;               // 资料栏默认动画形象（固定展示）
         PictureBox levelPic2;
-        AvatarView headAvatar;              // 标题条头像（默认形象时带动画和切换箭头）
+        AvatarView headAvatar;              // 标题条头像（默认形象时固定展示）
         Panel inputGrip;                    // 输入区顶部的拖动分隔条
         InputCard inputCard;                // 输入卡（五行皮肤时顶部留出装饰条）
         ToolTip gripTip;
@@ -13787,9 +15504,6 @@ class CsGroupFilesForm : Form
             headAvatar.Size = new Size(Dpi.S(36), Dpi.S(36));
             headAvatar.Location = new Point(Dpi.S(15), Dpi.S(8));
             headAvatar.BackColor = Color.Transparent;
-            headAvatar.ShowArrows = true;
-            headAvatar.OnSwitch = delegate(bool female) { CsUi.SwitchFigure(conv == "self" ? "self" : conv, female); };
-            headAvatar.Cursor = Cursors.Hand;
             top.Controls.Add(headAvatar);
 
             // 顶部工具栏（QQ 风格：远程控制 / 发起群聊 / 更多，右侧竖居中）
@@ -13890,10 +15604,6 @@ class CsGroupFilesForm : Form
             avatarBox = new AvatarView();
             avatarBox.Size = new Size(Dpi.S(56), Dpi.S(56));
             avatarHome = avatarBox.Size; avatarLoc = avatarBox.Location;
-            avatarBox.ShowArrows = true;
-            avatarBox.OnSwitch = delegate(bool female) { CsUi.SwitchFigure(conv == "self" ? "self" : conv, female); };
-            new ToolTip().SetToolTip(avatarBox, I18n.T("csAvatarSwitch"));
-            avatarBox.Cursor = Cursors.Hand;
             avatarBox.DoubleClick += delegate { if (conv == "self") ChuanShu.OpenProfile(); };
             infoContent.Controls.Add(avatarBox);
             titleLab = new Label();
@@ -14018,7 +15728,7 @@ class CsGroupFilesForm : Form
             // 消息记录区（浅灰底，QQ 聊天区观感）
             // 不用 AutoScroll：横竖两条滚动条会互相锁死（出现竖条→客户区变窄→又冒出横条），
             // 这里自己放一条竖滚动条，位置和显隐完全可控
-            scroll = new Panel();
+            scroll = new BufferedScrollPanel();
             scroll.Dock = DockStyle.None; scroll.AutoScroll = false;
             scroll.BackColor = ChatBg(); scroll.BorderStyle = BorderStyle.None;
             scroll.Resize += delegate { LayoutRows(); };
@@ -14030,7 +15740,7 @@ class CsGroupFilesForm : Form
             vScroll.SetBounds(0, 0, Dpi.S(16), 10);
             vScroll.Visible = false;
             vScroll.SmallChange = Dpi.S(40);
-            vScroll.ValueChanged += delegate { if (rowsPanel != null) rowsPanel.Top = -vScroll.Value; };
+            vScroll.ValueChanged += delegate { if (rowsPanel != null) rowsPanel.Top = -vScroll.Value; SyncScrollPaint(); };
             scroll.Controls.Add(vScroll);
             vScroll.BringToFront();
             scroll.MouseWheel += delegate(object s, MouseEventArgs e) { WheelRows(e.Delta); };
@@ -14227,7 +15937,7 @@ class CsGroupFilesForm : Form
         static Color CardBg() { return ChatSkin.Current.Card; }
         static Color LineCol() { return ChatSkin.Current.Line; }
         // 五行皮肤：消息行透明，让底纹透出来；输入框用极淡的同色系底
-        static Color RowBg() { ChatSkin s = ChatSkin.Current; return ElementArt.Is(s.Key) ? Color.Transparent : s.Body; }
+        static Color RowBg() { return ChatSkin.Current.Body; }   // 五行皮肤的底纹由 RowPanel 自己画
         static Color InputBg() { ChatSkin s = ChatSkin.Current; return ElementArt.Is(s.Key) ? ElementArt.Mix(s.Accent, Color.White, 0.955f) : s.Card; }
 
         // 自己的个人形象改了：只刷新自己的会话窗口（标题头像 / 右侧我的形象）
@@ -14903,10 +16613,11 @@ class CsGroupFilesForm : Form
             // 自己的默认形象按「个人形象」设置固定（昵称带「我」后缀，不能走昵称哈希）
             if (selfCard && FigureArt.IsDefaultKey(avKey0) && string.IsNullOrEmpty(avData0))
                 avKey0 = AppData.CsAvatarGender == "female" ? "female" : "male";
+            avatarBox.RotateAllowed = false;   // 好友/自己头像都固定，不再自动轮播
             avatarBox.SetAvatar(nm, avFile0, avData0, avKey0,
                 !(conv == "self" || (p != null && CsUi.IsOnline(p.Status))), conv == "self" ? "online" : (p != null ? p.Status : "offline"));
             peerStatus = p != null ? p.Status : "offline";
-            headAvatar.RotateAllowed = true;   // 单聊标题头像：对方未设置形象时参与男女轮播
+            headAvatar.RotateAllowed = false;  // 单聊标题头像固定显示，不再男女轮播
             SetHeadAvatar(nm, avFile0, avData0, avKey0,
                 conv == "self" || CsUi.IsOnline(peerStatus));
             avatarBox.Invalidate();
@@ -14964,12 +16675,13 @@ class CsGroupFilesForm : Form
                 }
                 else
                 {
-                    // 男女形象：设置过就固定，没设置过才轮播
+                    // 默认形象固定展示，不再自动男女轮播；手动切换过默认头像男/女时右侧形象同步跟随
                     shapeFigure = true;
-                    shapeRotate = selfCard ? false : !(p != null && p.FigureSet);
+                    shapeRotate = false;
                     shapeFemale = selfCard
                         ? (AppData.CsAvatarGender == "female")
-                        : ((p != null && p.FigureSet) ? p.FigureGender == "female" : FigureArt.FemaleOf("", nm));
+                        : ((p != null && p.FigureSet) ? p.FigureGender == "female"
+                            : ((p != null && (p.AvatarKey == "female" || p.AvatarKey == "male")) ? p.AvatarKey == "female" : FigureArt.FemaleOf("", nm)));
                     shapeOutfit = selfCard
                         ? CsUi.FigureOutfitKey()
                         : FigureArt.OutfitOf(p != null ? p.FigureOutfit : "");
@@ -15078,7 +16790,7 @@ class CsGroupFilesForm : Form
             if (one.Length > 120) one = one.Substring(0, 120) + "…";
             lab.Text = I18n.T("csGroupNoticeTitle") + "：" + one;
             lab.ForeColor = FQ.Accent;
-            lab.BackColor = RowBg();
+            lab.BackColor = Color.Transparent;
             lab.Font = new Font("Microsoft YaHei", 9f);
             lab.AutoEllipsis = true;
             lab.TextAlign = ContentAlignment.MiddleLeft;
@@ -15143,6 +16855,7 @@ class CsGroupFilesForm : Form
             Label l = new Label();
             l.Text = I18n.T("csNoHistory");
             l.ForeColor = FQ.Hint;
+            l.BackColor = Color.Transparent;
             l.Font = new Font("Microsoft YaHei", 9f);
             l.Dock = DockStyle.Fill;
             l.TextAlign = ContentAlignment.MiddleCenter;
@@ -15284,9 +16997,6 @@ class CsGroupFilesForm : Form
 
             AvatarView av = new AvatarView();
             av.Size = new Size(avatar, avatar);
-            av.ShowArrows = true;
-            string switchUid = mine ? "self" : m.From;
-            av.OnSwitch = delegate(bool female) { CsUi.SwitchFigure(switchUid, female); };
             if (mine)
             {
                 av.SetAvatar(CsNet.DisplayName(), AppData.CsAvatar, "", AppData.CsAvatarKey, false, AppData.CsStatus);
@@ -15306,6 +17016,7 @@ class CsGroupFilesForm : Form
             Label whoLab = new Label();
             whoLab.Font = new Font("Microsoft YaHei", 8.5f);
             whoLab.ForeColor = FQ.Hint;
+            whoLab.BackColor = Color.Transparent;
             whoLab.AutoSize = true;
             // 昵称等级色 + 会员式角标：角标拼进名字一起省略，避免增加控件打乱气泡定位
             int whoRank = mine ? Level.Index() : CsUi.ParseRank(m.Level);
@@ -15616,6 +17327,15 @@ class CsGroupFilesForm : Form
         }
 
         // 滚轮：一格约 3 行，滚动条不存在时忽略
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+        // 拖动滑条/滚轮后立即把已失效的消息区连同子控件刷掉，不让 WM_PAINT 排在连续鼠标移动后面导致气泡慢半拍
+        void SyncScrollPaint()
+        {
+            if (layingOut || scroll == null || !scroll.IsHandleCreated) return;
+            try { RedrawWindow(scroll.Handle, IntPtr.Zero, IntPtr.Zero, 0x0080 | 0x0100); }   // RDW_ALLCHILDREN | RDW_UPDATENOW
+            catch { }
+        }
         void WheelRows(int delta)
         {
             if (vScroll == null || !rowsScrollable) return;
@@ -16127,6 +17847,7 @@ class CsGroupFilesForm : Form
             row.BackColor = RowBg(); row.Width = RowWidthNow(); row.Height = Dpi.S(24);
             Label lab = new Label();
             lab.Text = s; lab.ForeColor = FQ.Hint; lab.AutoSize = true;
+            lab.BackColor = Color.Transparent;
             lab.Font = new Font("Microsoft YaHei", 8.5f);
             row.Controls.Add(lab);
             AddRow(row);
@@ -16135,6 +17856,24 @@ class CsGroupFilesForm : Form
         }
 
         // QQ 式表情面板：下拉弹层承载网格，点选插入输入框（与托盘菜单同机制，点外部自动收起）
+        // 表情面板打开时按光标位置接管滚轮：上滚上一套、下滚下一套表情包（WM_MOUSEWHEEL 只发给焦点窗口）
+        class EmojiPickerWheelFilter : IMessageFilter
+        {
+            public Control Host;
+            public Action<int> OnWheel;
+            public bool PreFilterMessage(ref Message m)
+            {
+                if (m.Msg != 0x020A) return false;
+                Control h = Host;
+                if (h == null || h.IsDisposed || !h.Visible) return false;
+                if (!h.RectangleToScreen(h.ClientRectangle).Contains(Control.MousePosition)) return false;
+                int delta = (short)((long)m.WParam >> 16);
+                if (delta == 0 || OnWheel == null) return false;
+                OnWheel(delta);
+                return true;
+            }
+        }
+
         void PickEmoji(Control anchor)
         {
             Panel host = new Panel();
@@ -16142,55 +17881,89 @@ class CsGroupFilesForm : Form
 
             Label title = new Label();
             title.AutoSize = false;
+            title.AutoEllipsis = true;
             title.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
             title.ForeColor = FQ.Text;
             title.BackColor = CardBg();
             title.TextAlign = ContentAlignment.MiddleLeft;
             host.Controls.Add(title);
 
-            Label sw = new Label();
-            sw.AutoSize = false;
-            sw.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
-            sw.ForeColor = FQ.Accent;
-            sw.BackColor = CardBg();
-            sw.TextAlign = ContentAlignment.MiddleCenter;
-            sw.Text = ">";
-            sw.Cursor = Cursors.Hand;
-            host.Controls.Add(sw);
-
-            Label prev = new Label();
-            prev.AutoSize = false;
-            prev.Font = new Font("Microsoft YaHei", 10f, FontStyle.Bold);
-            prev.ForeColor = FQ.Accent;
-            prev.BackColor = CardBg();
-            prev.TextAlign = ContentAlignment.MiddleCenter;
-            prev.Text = "<";
-            prev.Cursor = Cursors.Hand;
-            host.Controls.Add(prev);
+            // 悬停文案：放在表情包名称右侧（带间距），仅十二生肖贴纸包显示；默认灰色提示，悬停贴纸时以强调色显示该枚四字文案
+            Label cap = new Label();
+            cap.AutoSize = false;
+            cap.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+            cap.ForeColor = FQ.Hint;
+            cap.BackColor = CardBg();
+            cap.TextAlign = ContentAlignment.MiddleLeft;
+            cap.Visible = false;
+            host.Controls.Add(cap);
 
             Panel grid = new Panel();
             grid.BackColor = CardBg();
             host.Controls.Add(grid);
 
+            // 上下隐式滑条翻页：极简胶囊滑条表示当前表情包位置，替代原左右箭头
+            ThinScrollBar pager = new ThinScrollBar();
+            pager.Minimum = 0;
+            pager.LargeChange = 1;
+            pager.SmallChange = 1;
+            pager.Visible = false;
+            host.Controls.Add(pager);
+
+            bool pagerSync = false;
             ToolStripDropDown dd = null;
             ToolStripControlHost tsh = null;
             Action fill = null;
+            Action<int> go = null;
+
+            pager.ValueChanged += delegate
+            {
+                if (pagerSync) return;
+                int idx = pager.Value;
+                if (go != null) go(idx);
+            };
+
             fill = delegate
             {
                 CsEmojiPack pack = CsEmoji.Current;
-                // 十二生肖是 240×240 插画贴纸，格子放大到 60px（8 列 × 6 行），小黄脸等矢量表情保持 38px / 10 列
-                bool stickerPack = pack.Key == "zodiac";
+                CsEmojiPack[] packs = CsEmoji.Packs;
+                int total = packs.Length;
+                int curIdx = CsEmoji.IndexOfKey(pack.Key);
+                // 十二生肖与双旦是 240×240 插画贴纸，格子放大到 60px（8 列），小黄脸等矢量表情保持 38px / 10 列
+                bool stickerPack = pack.Key == "zodiac" || pack.Key == "festive";
                 int cell = stickerPack ? Dpi.S(60) : Dpi.S(38);
                 int cols = stickerPack ? 8 : 10;
                 int rows = (pack.Items.Length + cols - 1) / cols;
-                int w = cols * cell + Dpi.S(16);
+                int gutter = Dpi.S(12);                     // 右侧窄槽用于隐式滑条
+                int w = cols * cell + Dpi.S(16) + gutter;
                 host.Size = new Size(w, rows * cell + Dpi.S(48));
-                int pi = CsEmoji.IndexOfKey(pack.Key) + 1;
-                title.Text = I18n.T("csEmojiTitle") + " · " + CsEmoji.Label(pack) + " (" + pi + "/" + CsEmoji.Packs.Length + ")";
-                title.SetBounds(Dpi.S(12), Dpi.S(4), w - Dpi.S(76), Dpi.S(24));
-                prev.SetBounds(w - Dpi.S(60), Dpi.S(4), Dpi.S(24), Dpi.S(24));
-                sw.SetBounds(w - Dpi.S(32), Dpi.S(4), Dpi.S(24), Dpi.S(24));
+                // 简化标题：只显示「表情包名 (当前/总数)」，不再叠加「表情 · 长名称」
+                string packTitle = CsEmoji.Label(pack) + " (" + (curIdx + 1) + "/" + total + ")";
+                title.Text = packTitle;
+                int titleW = TextRenderer.MeasureText(packTitle, title.Font, new Size(2000, 100), TextFormatFlags.NoPadding).Width + Dpi.S(8);
+                int capX = Dpi.S(12) + titleW + Dpi.S(16);
+                title.SetBounds(Dpi.S(12), Dpi.S(4), titleW, Dpi.S(24));
                 grid.SetBounds(0, Dpi.S(30), w, rows * cell + Dpi.S(14));
+                if (stickerPack)
+                {
+                    cap.Visible = true;
+                    cap.ForeColor = FQ.Hint;
+                    cap.Text = I18n.T("csEmojiHoverHint");
+                    cap.SetBounds(capX, Dpi.S(4), w - capX - Dpi.S(10), Dpi.S(24));
+                }
+                else
+                {
+                    cap.Visible = false;
+                }
+                pagerSync = true;
+                pager.Maximum = Math.Max(0, total - 1);
+                pager.Value = curIdx;
+                pager.SetBounds(w - Dpi.S(15), Dpi.S(32), Dpi.S(16), rows * cell + Dpi.S(10));
+                pager.Visible = total > 1;
+                pagerSync = false;
+                pager.BringToFront();
+                // 切包时销毁旧格子（同时注销动效登记），避免旧控件残留
+                for (int oi = grid.Controls.Count - 1; oi >= 0; oi--) grid.Controls[oi].Dispose();
                 grid.Controls.Clear();
                 int x = Dpi.S(8), y = Dpi.S(6);
                 for (int i = 0; i < pack.Items.Length; i++)
@@ -16198,29 +17971,53 @@ class CsGroupFilesForm : Form
                     string tok = pack.Items[i];
                     EmojiTile b = new EmojiTile(tok);
                     b.SetBounds(x, y, cell, cell);
+                    if (stickerPack)
+                    {
+                        b.Tag = i;
+                        b.MouseEnter += delegate(object s, EventArgs ev)
+                        {
+                            int ti = (int)((EmojiTile)s).Tag;
+                            cap.ForeColor = FQ.Accent;
+                            cap.Text = pack.Key == "zodiac" ? EmojiArt.ZodiacCaption(ti) : EmojiArt.FestiveCaption(ti);
+                        };
+                        b.MouseLeave += delegate(object s, EventArgs ev)
+                        {
+                            cap.ForeColor = FQ.Hint;
+                            cap.Text = I18n.T("csEmojiHoverHint");
+                        };
+                    }
                     b.Click += delegate { input.AppendText(tok); input.Focus(); if (dd != null) dd.Close(); };
                     grid.Controls.Add(b);
                     x += cell;
-                    if (x + cell > w - Dpi.S(8)) { x = Dpi.S(8); y += cell; }
+                    if (x + cell > w - Dpi.S(8) - gutter) { x = Dpi.S(8); y += cell; }
                 }
                 if (tsh != null) tsh.Size = host.Size;
                 if (dd != null) dd.PerformLayout();
             };
-            Action<int> turn = delegate(int delta)
+            go = delegate(int idx)
             {
-                int i0 = CsEmoji.IndexOfKey(CsEmoji.Current.Key);
-                CsEmojiPack next = CsEmoji.Packs[(i0 + delta + CsEmoji.Packs.Length) % CsEmoji.Packs.Length];
+                CsEmojiPack[] packs = CsEmoji.Packs;
+                if (idx < 0) idx = 0;
+                if (idx >= packs.Length) idx = packs.Length - 1;
+                CsEmojiPack next = packs[idx];
+                if (next.Key == CsEmoji.Current.Key) return;
                 AppData.CsEmotePack = next.Key;
                 AppData.SaveSettings();
                 fill();
             };
-            sw.Click += delegate { turn(1); };
-            prev.Click += delegate { turn(-1); };
+            Action<int> wheelTurn = delegate(int delta)
+            {
+                int i0 = CsEmoji.IndexOfKey(CsEmoji.Current.Key);
+                int ni = i0 + (delta > 0 ? -1 : 1);
+                if (ni < 0 || ni >= CsEmoji.Packs.Length) return;
+                go(ni);
+            };
             fill();
 
             host.Paint += delegate(object s, PaintEventArgs pe)
             {
-                using (Pen pen = new Pen(LineCol(), 1)) pe.Graphics.DrawRectangle(pen, 0, 0, host.Width - 1, host.Height - 1);
+                using (Pen pen = new Pen(LineCol(), 1))
+                    pe.Graphics.DrawRectangle(pen, 0, 0, host.Width - 1, host.Height - 1);
             };
 
             tsh = new ToolStripControlHost(host);
@@ -16231,6 +18028,12 @@ class CsGroupFilesForm : Form
             dd.DropShadowEnabled = true;
             dd.BackColor = CardBg();
             dd.Items.Add(tsh);
+            EmojiPickerWheelFilter wf = new EmojiPickerWheelFilter();
+            wf.Host = host;
+            wf.OnWheel = wheelTurn;
+            Application.AddMessageFilter(wf);
+            dd.Closed += delegate { Application.RemoveMessageFilter(wf); };
+            host.Disposed += delegate { Application.RemoveMessageFilter(wf); };
             dd.Show(anchor, new Point(0, 0), ToolStripDropDownDirection.AboveRight);
         }
 
@@ -16739,7 +18542,7 @@ class CsGroupFilesForm : Form
             list.ForeColor = FQ.Text;
             list.Font = bodyFont;
             list.DrawMode = DrawMode.OwnerDrawFixed;
-            list.ItemHeight = Dpi.S(60);
+            list.ItemHeight = Dpi.S(72);
             list.IntegralHeight = false;
             list.DrawItem += delegate(object s, DrawItemEventArgs e) { DrawHistoryItem(e); };
             list.DoubleClick += delegate
@@ -16934,12 +18737,13 @@ class CsGroupFilesForm : Form
             if (e.Index < 0 || e.Index >= list.Items.Count) return;
             HistoryItem it = (HistoryItem)list.Items[e.Index];
             Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
             bool sel = (e.State & DrawItemState.Selected) != 0;
             using (SolidBrush bg = new SolidBrush(sel ? SelBg() : CardBg()))
                 g.FillRectangle(bg, e.Bounds);
             int left = e.Bounds.Left + Dpi.S(16);
             int right = e.Bounds.Right - Dpi.S(16);
-            int top = e.Bounds.Top + Dpi.S(9);
+            int top = e.Bounds.Top + Dpi.S(6);
             int w = right - left;
             TextRenderer.DrawText(g, it.Who, whoFont,
                 new Rectangle(left, top, Math.Max(10, w - Dpi.S(100)), Dpi.S(20)),
@@ -16948,11 +18752,86 @@ class CsGroupFilesForm : Form
             TextRenderer.DrawText(g, it.When, timeFont,
                 new Rectangle(right - ws.Width, top, ws.Width, Dpi.S(20)),
                 FQ.Hint, TextFormatFlags.Right | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, it.Body, bodyFont,
-                new Rectangle(left, top + Dpi.S(23), w, Dpi.S(20)),
-                sel ? FQ.Text : BodyCol(), TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            // 内容行：自绘表情直接画缩略图（纯表情大图、图文混排小图），不再只显示“[表情]”占位
+            int contentTop = top + Dpi.S(21);
+            int contentH = Dpi.S(40);
+            Color bodyCol = sel ? FQ.Text : BodyCol();
+            if (it.PureEmoji)
+                DrawEmojiThumbs(g, it, left, right, contentTop, contentH);
+            else if (it.HasTokens)
+                DrawMixedHistoryContent(g, it, left, right, contentTop, contentH, bodyCol);
+            else
+                TextRenderer.DrawText(g, it.Body, bodyFont,
+                    new Rectangle(left, contentTop, w, contentH), bodyCol,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             using (Pen p = new Pen(LineCol(), 1))
                 g.DrawLine(p, left, e.Bounds.Bottom - 1, right, e.Bounds.Bottom - 1);
+        }
+
+        // 纯表情消息：横向排开表情缩略图（40px），放不下时末尾显示省略号
+        void DrawEmojiThumbs(Graphics g, HistoryItem it, int left, int right, int top, int h)
+        {
+            int side = Math.Max(Dpi.S(30), h);
+            int gap = Dpi.S(6);
+            int x = left;
+            bool cut = false;
+            for (int i = 0; i < it.Tokens.Length; i++)
+            {
+                if (x + side > right) { cut = true; break; }
+                EmojiArt.DrawTokenStatic(g, it.Tokens[i], new Rectangle(x, top, side, side));
+                x += side + gap;
+            }
+            if (cut)
+                TextRenderer.DrawText(g, "…", bodyFont, new Rectangle(x, top, Math.Max(1, right - x), h),
+                    BodyCol(), TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        }
+
+        // 图文混排：按原文顺序画文字与 24px 表情小图，超出宽度用省略号截断
+        void DrawMixedHistoryContent(Graphics g, HistoryItem it, int left, int right, int top, int h, Color col)
+        {
+            int x = left;
+            int em = Dpi.S(24);
+            int emY = top + Math.Max(0, (h - em) / 2);
+            StringBuilder run = new StringBuilder();
+            string raw = it.RawText ?? "";
+            for (int i = 0; i <= raw.Length; i++)
+            {
+                bool token = i < raw.Length && EmojiArt.IsToken(raw[i]);
+                if (i < raw.Length && !token)
+                {
+                    char c = raw[i];
+                    if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+                    run.Append(c);
+                    continue;
+                }
+                if (run.Length > 0)
+                {
+                    string seg = run.ToString();
+                    run.Length = 0;
+                    Size sz = TextRenderer.MeasureText(g, seg, bodyFont, new Size(100000, Dpi.S(28)),
+                        TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    if (x + sz.Width > right)
+                    {
+                        TextRenderer.DrawText(g, seg, bodyFont, new Rectangle(x, top, Math.Max(1, right - x), h), col,
+                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                        return;
+                    }
+                    TextRenderer.DrawText(g, seg, bodyFont, new Rectangle(x, top, sz.Width + 2, h), col,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    x += sz.Width;
+                }
+                if (token)
+                {
+                    if (x + em > right)
+                    {
+                        TextRenderer.DrawText(g, "…", bodyFont, new Rectangle(x, top, Math.Max(1, right - x), h), col,
+                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                        return;
+                    }
+                    EmojiArt.DrawTokenStatic(g, raw[i].ToString(), new Rectangle(x, emY, em, em));
+                    x += em + Dpi.S(2);
+                }
+            }
         }
 
         void DrawEmpty(Graphics g, Size s)
@@ -16993,9 +18872,24 @@ class CsGroupFilesForm : Form
             public readonly string Who;
             public readonly string When;
             public readonly string Body;
+            public readonly string RawText;
+            public readonly string PlainText;
+            public readonly string[] Tokens;
+            public bool HasTokens { get { return Tokens != null && Tokens.Length > 0; } }
+            public bool PureEmoji { get { return HasTokens && PlainText.Length == 0; } }
             public HistoryItem(CsMessage m, string who, string when, string body)
             {
                 Msg = m; Who = who; When = when; Body = body;
+                RawText = m != null ? (m.Text ?? "") : "";
+                List<string> toks = new List<string>();
+                StringBuilder sb = new StringBuilder();
+                foreach (char c in RawText)
+                {
+                    if (EmojiArt.IsToken(c)) toks.Add(c.ToString());
+                    else if (!char.IsWhiteSpace(c)) sb.Append(c);
+                }
+                Tokens = toks.ToArray();
+                PlainText = sb.ToString();
             }
             public override string ToString() { return Who + "  " + Body; }
         }

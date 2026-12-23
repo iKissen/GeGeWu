@@ -329,15 +329,18 @@ static class IslandPalette
     }
 }
 
-// 消息来源：待办(活动+喝水) › 微信 › 钉钉 › 飞书 › QQ › 格格传书
+// 消息来源：待办(活动+喝水) › 微信 › 钉钉 › 飞书 › QQ › 企业微信 › 格格传书
 // 待办 / 传书读原生计数；微信 / 钉钉 / 飞书读窗口标题里的未读数字 (3) / (12)；
-// QQ 经典版读标题，QQ NT 读会话列表无障碍未读角标（不读聊天内容），读不到不显示，不装钩子
+// QQ 经典版读标题，QQ NT 读会话列表无障碍未读角标；企业微信 5.x 读左侧“消息”导航角标
+// （PrintWindow 后台抓图 + 红色角标 OCR，只读未读数字，不接触聊天内容，不装钩子，读不到不显示）
 static class IslandMsgs
 {
     public class Src { public string Key; public int Count; public bool Hot; public string Label; public bool Newest; }
 
-    public static readonly string[] Order = { "todo", "wechat", "ding", "feishu", "qq", "chuanshu" };
+    public static readonly string[] Order = { "todo", "wechat", "ding", "feishu", "qq", "wecom", "chuanshu" };
     static readonly Dictionary<string, int> outside = new Dictionary<string, int>();
+    static readonly Dictionary<string, bool> runningExt = new Dictionary<string, bool>();
+    public static List<string> RunningOverrideForProbe; // 探针注入运行中的外部软件
     static readonly Dictionary<string, int> knownCounts = new Dictionary<string, int>();
     static readonly Dictionary<string, long> changeSeq = new Dictionary<string, long>();
     static long seqCounter;
@@ -350,6 +353,10 @@ static class IslandMsgs
     static int qqScanBusy, qqScanGen;
     static bool qqUiaActive;
     static IntPtr qqMainHwnd = IntPtr.Zero;
+    static int wecomScanBusy, wecomScanGen;
+    static bool wecomActive;
+    static IntPtr wecomMainHwnd = IntPtr.Zero;
+    static IntPtr wecomMainHint = IntPtr.Zero;
 
     delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
@@ -362,7 +369,7 @@ static class IslandMsgs
 
     public static bool IsExternalSource(string key)
     {
-        return key == "wechat" || key == "ding" || key == "feishu" || key == "qq";
+        return key == "wechat" || key == "ding" || key == "feishu" || key == "qq" || key == "wecom";
     }
 
     // 用户是否勾选了该来源（配置持久化，不随内网模式改写）
@@ -373,7 +380,7 @@ static class IslandMsgs
         return false;
     }
 
-    // 内网模式：微信 / 钉钉 / 飞书 / QQ 等外部消息来源受约束，不轮询、不显示
+    // 内网模式：微信 / 钉钉 / 飞书 / QQ / 企业微信 等外部消息来源受约束，不轮询、不显示
     public static bool BlockedByIntranet(string key)
     {
         return AppData.IntranetMode && IsExternalSource(key);
@@ -390,14 +397,18 @@ static class IslandMsgs
         qqScanGen++;
         qqUiaActive = false;
         qqMainHwnd = IntPtr.Zero;
+        wecomScanGen++;
+        wecomActive = false;
+        wecomMainHwnd = IntPtr.Zero;
         lock (outside)
         {
             outside.Clear();
             knownCounts.Clear();
             changeSeq.Clear();
             newestKey = "";
-            foreach (string k in new string[] { "wechat", "ding", "feishu", "qq" }) outside[k] = 0;
+            foreach (string k in new string[] { "wechat", "ding", "feishu", "qq", "wecom" }) outside[k] = 0;
         }
+        lock (runningExt) runningExt.Clear();
         lastPoll = DateTime.MinValue;
         if (Island.Form != null) Island.Form.RefreshMsgs();
     }
@@ -477,7 +488,7 @@ static class IslandMsgs
     // 收集进程的所有顶层窗口标题（含主窗口之外的隐藏窗口/独立会话窗口）。
     // 新版 QQ（NT）常把未读数放在非 MainWindowTitle 的窗口上，只看主窗口会漏报；
     // 同时收集 QQ 窗口句柄，供后台线程通过 UI Automation 读取会话列表未读角标。
-    static Dictionary<int, List<string>> TopTitlesOf(Process[] procs, Dictionary<int, string> pidKey, List<IntPtr> qqHandles)
+    static Dictionary<int, List<string>> TopTitlesOf(Process[] procs, Dictionary<int, string> pidKey, List<IntPtr> qqHandles, List<IntPtr> wecomHandles)
     {
         Dictionary<int, List<string>> res = new Dictionary<int, List<string>>();
         try
@@ -491,6 +502,10 @@ static class IslandMsgs
                 if (qqHandles != null && key == "qq")
                 {
                     lock (qqHandles) { if (!qqHandles.Contains(hWnd)) qqHandles.Add(hWnd); }
+                }
+                if (wecomHandles != null && key == "wecom")
+                {
+                    lock (wecomHandles) { if (!wecomHandles.Contains(hWnd)) wecomHandles.Add(hWnd); }
                 }
                 string t = WindowTitleOf(hWnd);
                 if (t.Length == 0) return true;
@@ -510,6 +525,7 @@ static class IslandMsgs
         if (key == "ding") return proc == "dingtalk";
         if (key == "feishu") return proc == "feishu" || proc == "lark";
         if (key == "qq") return proc == "qq" || proc == "tim";
+        if (key == "wecom") return proc == "wxwork" || proc == "wecom";
         return false;
     }
 
@@ -520,17 +536,21 @@ static class IslandMsgs
         {
             lock (outside)
             {
-                outside["wechat"] = 0; outside["ding"] = 0; outside["feishu"] = 0; outside["qq"] = 0;
+                outside["wechat"] = 0; outside["ding"] = 0; outside["feishu"] = 0; outside["qq"] = 0; outside["wecom"] = 0;
             }
+            lock (runningExt) runningExt.Clear();
             return;
         }
         DateTime now = DateTime.Now;
         if (!force && (now - lastPoll).TotalMilliseconds < 4500) return;
         lastPoll = now;
         Dictionary<string, int> found = new Dictionary<string, int>();
-        found["wechat"] = 0; found["ding"] = 0; found["feishu"] = 0; found["qq"] = 0;
+        found["wechat"] = 0; found["ding"] = 0; found["feishu"] = 0; found["qq"] = 0; found["wecom"] = 0;
+        Dictionary<string, bool> foundRunning = new Dictionary<string, bool>();
         bool qqRunning = false;
+        bool wecomRunning = false;
         List<IntPtr> qqHandles = new List<IntPtr>();
+        List<IntPtr> wecomHandles = new List<IntPtr>();
         try
         {
             Process[] ps = Process.GetProcesses();
@@ -541,14 +561,20 @@ static class IslandMsgs
                 {
                     string pn = (p.ProcessName ?? "").ToLowerInvariant();
                     string key = null;
-                    foreach (string k in new string[] { "wechat", "ding", "feishu", "qq" })
+                    foreach (string k in new string[] { "wechat", "ding", "feishu", "qq", "wecom" })
                         if (IsProc(pn, k)) { key = k; break; }
                     if (key == null) continue;
+                    foundRunning[key] = true;
                     if (key == "qq") qqRunning = true;
+                    if (key == "wecom")
+                    {
+                        wecomRunning = true;
+                        try { if (p.MainWindowHandle != IntPtr.Zero) wecomMainHint = p.MainWindowHandle; } catch { }
+                    }
                     pidKey[p.Id] = key;
                     string t = "";
                     try { t = p.MainWindowTitle ?? ""; } catch { }
-                    int n = ParseUnreadCore(t, key == "qq");
+                    int n = ParseUnreadCore(t, key == "qq" || key == "wecom");
                     if (n > found[key]) found[key] = n;
                 }
                 catch { }
@@ -557,13 +583,13 @@ static class IslandMsgs
             // 主窗口标题读不到时，再扫一遍该进程的全部顶层窗口（QQ NT / TIM 多窗口场景）
             if (pidKey.Count > 0)
             {
-                Dictionary<int, List<string>> extra = TopTitlesOf(ps, pidKey, qqHandles);
+                Dictionary<int, List<string>> extra = TopTitlesOf(ps, pidKey, qqHandles, wecomHandles);
                 foreach (KeyValuePair<int, List<string>> kv in extra)
                 {
                     string key = pidKey[kv.Key];
                     foreach (string t in kv.Value)
                     {
-                        int n = ParseUnreadCore(t, key == "qq");
+                        int n = ParseUnreadCore(t, key == "qq" || key == "wecom");
                         if (n > found[key]) found[key] = n;
                     }
                 }
@@ -575,6 +601,12 @@ static class IslandMsgs
             qqUiaActive = false;
             qqMainHwnd = IntPtr.Zero;
         }
+        if (!wecomRunning)
+        {
+            wecomActive = false;
+            wecomMainHwnd = IntPtr.Zero;
+            wecomMainHint = IntPtr.Zero;
+        }
         lock (outside)
         {
             outside["wechat"] = found["wechat"];
@@ -582,10 +614,20 @@ static class IslandMsgs
             outside["feishu"] = found["feishu"];
             if (found["qq"] > 0) outside["qq"] = found["qq"];
             else if (!qqRunning || !qqUiaActive) outside["qq"] = 0;
+            if (found["wecom"] > 0) outside["wecom"] = found["wecom"];
+            else if (!wecomRunning || !wecomActive) outside["wecom"] = 0;
+        }
+        lock (runningExt)
+        {
+            runningExt.Clear();
+            foreach (KeyValuePair<string, bool> rkv in foundRunning) runningExt[rkv.Key] = rkv.Value;
         }
         // QQ NT 的窗口标题恒为 "QQ"，未读数只存在于会话列表无障碍角标里；后台线程扫描避免卡 UI
         if (qqRunning && qqHandles.Count > 0 && Configured("qq") && !BlockedByIntranet("qq"))
             StartQqUiaScan(qqHandles, qqScanGen);
+        // 企业微信 5.x 的窗口标题不带未读数，后台抓图识别左侧“消息”导航红底数字角标
+        if (wecomRunning && wecomHandles.Count > 0 && Configured("wecom") && !BlockedByIntranet("wecom"))
+            StartWecomScan(wecomHandles, wecomScanGen);
     }
 
     static void StartQqUiaScan(List<IntPtr> handles, int gen)
@@ -632,6 +674,29 @@ static class IslandMsgs
             }
             catch { }
             finally { System.Threading.Interlocked.Exchange(ref qqScanBusy, 0); }
+        });
+    }
+
+    static void StartWecomScan(List<IntPtr> handles, int gen)
+    {
+        if (System.Threading.Interlocked.CompareExchange(ref wecomScanBusy, 1, 0) != 0) return;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                IntPtr main = WecomBadge.PickMain(handles, wecomMainHint);
+                if (main == IntPtr.Zero) main = wecomMainHwnd;
+                if (main == IntPtr.Zero) return;
+                if (wecomScanGen != gen || AppData.IntranetMode) return;
+                int n = WecomBadge.Scan(main);
+                if (wecomScanGen != gen || AppData.IntranetMode) return;
+                if (n < 0) return;
+                wecomMainHwnd = main;
+                wecomActive = true;
+                lock (outside) { outside["wecom"] = n > 99 ? 100 : n; }
+            }
+            catch { }
+            finally { System.Threading.Interlocked.Exchange(ref wecomScanBusy, 0); }
         });
     }
 
@@ -699,6 +764,35 @@ static class IslandMsgs
             if (s.Count > 0) l.Add(s);
         }
         ApplyTracking(l);
+        return l;
+    }
+
+    // 无未读时，列出探测到正在运行的外部消息软件和格格传书（受来源设置与内网模式约束）
+    public static List<Src> RunningSources()
+    {
+        List<string> ov = RunningOverrideForProbe;
+        if (ov == null) Poll(false);
+        List<Src> l = new List<Src>();
+        foreach (string k in Order)
+        {
+            if (k == "todo") continue;
+            if (!Enabled(k)) continue;
+            bool run = false;
+            if (k == "chuanshu")
+            {
+                if (ov != null) run = ov.Contains(k);
+                else { try { run = ChuanShu.IsRunning(); } catch { run = false; } }
+            }
+            else if (ov != null) run = ov.Contains(k);
+            else lock (runningExt) { runningExt.TryGetValue(k, out run); }
+            if (!run) continue;
+            Src s = new Src();
+            s.Key = k;
+            s.Label = I18n.T("islandSrc_" + k);
+            s.Count = 0;
+            s.Hot = false;
+            l.Add(s);
+        }
         return l;
     }
 
@@ -880,6 +974,522 @@ static class QqUia
         }
         catch { }
         return 0;
+    }
+}
+
+
+// 企业微信 5.x（DuiLib 自绘）：UIA 树为空，窗口标题也不带未读数。
+// 左侧导航“消息”图标右上角红色数字角标即总未读数（与分组未读合计一致）。
+// 后台 PrintWindow 抓窗口左上区域 -> 红色连通域定位角标 -> 白色数字分割 + 微软雅黑粗体模板匹配。
+// 只识别角标数字，不读取会话列表和聊天内容；抓图失败/登录页/无角标返回 0，下次轮询继续。
+static class WecomBadge
+{
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct WINDOWPLACEMENT
+    {
+        public int length, flags, showCmd;
+        public POINT ptMinPosition, ptMaxPosition;
+        public RECT rcNormalPosition;
+    }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT wp);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
+
+    const int GW = 12, GH = 16;
+    static double[][] tpl;
+    static readonly object tplLock = new object();
+
+    public static int ParseUnreadTitleForProbe(string title) { return IslandMsgs.ParseUnreadForProbe(title, true); }
+
+    public static IntPtr PickMain(List<IntPtr> handles, IntPtr hint)
+    {
+        try
+        {
+            if (hint != IntPtr.Zero && IsWindow(hint))
+            {
+                lock (handles) { if (handles.Contains(hint)) return hint; }
+            }
+        }
+        catch { }
+        IntPtr bestVis = IntPtr.Zero, bestAny = IntPtr.Zero;
+        long bestVisArea = 0, bestAnyArea = 0;
+        try
+        {
+            lock (handles)
+            {
+                foreach (IntPtr h in handles)
+                {
+                    if (h == IntPtr.Zero || !IsWindow(h)) continue;
+                    StringBuilder cn = new StringBuilder(128);
+                    try { GetClassName(h, cn, cn.Capacity); } catch { }
+                    string cls = cn.ToString();
+                    if (cls.IndexOf("Shadow", StringComparison.OrdinalIgnoreCase) >= 0
+                        || cls.IndexOf("ToolTip", StringComparison.OrdinalIgnoreCase) >= 0
+                        || cls.IndexOf("IME", StringComparison.OrdinalIgnoreCase) >= 0
+                        || cls.IndexOf("Notify", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    int w, hgt;
+                    if (!WindowSize(h, out w, out hgt)) continue;
+                    if (w < 240 || hgt < 240) continue;
+                    long area = (long)w * hgt;
+                    bool vis = IsWindowVisible(h);
+                    if (vis && area > bestVisArea) { bestVisArea = area; bestVis = h; }
+                    if (area > bestAnyArea) { bestAnyArea = area; bestAny = h; }
+                }
+            }
+        }
+        catch { }
+        // 优先取可见窗口：企业微信常驻多个进程，同 class 的隐藏窗口可能是旧占位图，不选
+        return bestVis != IntPtr.Zero ? bestVis : bestAny;
+    }
+
+    static bool WindowSize(IntPtr h, out int w, out int hgt)
+    {
+        w = 0; hgt = 0;
+        try
+        {
+            RECT r;
+            if (!GetWindowRect(h, out r)) return false;
+            w = r.Right - r.Left; hgt = r.Bottom - r.Top;
+            if (IsIconic(h))
+            {
+                WINDOWPLACEMENT wp = new WINDOWPLACEMENT();
+                wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+                if (GetWindowPlacement(h, ref wp))
+                {
+                    w = wp.rcNormalPosition.Right - wp.rcNormalPosition.Left;
+                    hgt = wp.rcNormalPosition.Bottom - wp.rcNormalPosition.Top;
+                }
+            }
+            return w > 0 && hgt > 0;
+        }
+        catch { return false; }
+    }
+
+    public static int Scan(IntPtr hwnd)
+    {
+        try
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return -1;
+            int w, hgt;
+            if (!WindowSize(hwnd, out w, out hgt)) return -1;
+            if (w < 120 || hgt < 100) return -1;
+            float scale = 1f;
+            try
+            {
+                uint dpi = GetDpiForWindow(hwnd);
+                if (dpi >= 72 && dpi <= 480) scale = dpi / 96f;
+            }
+            catch { }
+            using (Bitmap bmp = new Bitmap(w, hgt, PixelFormat.Format32bppArgb))
+            {
+                Capture(hwnd, bmp, 2);
+                if (!HasContent(bmp))
+                {
+                    Capture(hwnd, bmp, 0);
+                    if (!HasContent(bmp)) return -1;
+                }
+                return ScanBitmap(bmp, scale);
+            }
+        }
+        catch { return -1; }
+    }
+
+    static void Capture(IntPtr hwnd, Bitmap bmp, uint flags)
+    {
+        using (Graphics g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Black);
+            IntPtr hdc = g.GetHdc();
+            try { PrintWindow(hwnd, hdc, flags); }
+            finally { g.ReleaseHdc(hdc); }
+        }
+    }
+
+    static bool HasContent(Bitmap bmp)
+    {
+        try
+        {
+            int hits = 0;
+            int stepX = Math.Max(8, bmp.Width / 24), stepY = Math.Max(8, bmp.Height / 18);
+            for (int y = 2; y < bmp.Height; y += stepY)
+                for (int x = 2; x < bmp.Width; x += stepX)
+                {
+                    Color c = bmp.GetPixel(x, y);
+                    if (c.R + c.G + c.B > 36 || c.A > 24)
+                    {
+                        if (++hits >= 4) return true;
+                    }
+                }
+            return false;
+        }
+        catch { return false; }
+    }
+
+    // 供探针直接对截图/合成图做识别：返回 -1 无效，0 无未读，>0 未读数（>99 归为 100 显示 99+）
+    public static int ScanBitmap(Bitmap src, float scale)
+    {
+        if (src == null || scale <= 0.2f) return -1;
+        Bitmap bmp = src;
+        Bitmap copy = null;
+        try
+        {
+            if (src.PixelFormat != PixelFormat.Format32bppArgb)
+            {
+                copy = src.Clone(new Rectangle(0, 0, src.Width, src.Height), PixelFormat.Format32bppArgb);
+                bmp = copy;
+            }
+            int fw = bmp.Width, fh = bmp.Height;
+            if (fw < 100 || fh < 80) return -1;
+            int cw = Math.Min(fw, (int)Math.Ceiling(180f * scale) + 4);
+            int ch = Math.Min(fh, (int)Math.Ceiling(132f * scale) + 4);
+            BitmapData bd = bmp.LockBits(new Rectangle(0, 0, cw, ch), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            byte[] buf = new byte[bd.Stride * ch];
+            Marshal.Copy(bd.Scan0, buf, 0, buf.Length);
+            int stride = bd.Stride;
+            bmp.UnlockBits(bd);
+            return RecognizeRegion(buf, stride, cw, ch, scale);
+        }
+        catch { return -1; }
+        finally { if (copy != null) try { copy.Dispose(); } catch { } }
+    }
+
+    static int RecognizeRegion(byte[] buf, int stride, int cw, int ch, float scale)
+    {
+        bool[] red = new bool[cw * ch];
+        for (int y = 0; y < ch; y++)
+        {
+            int row = y * stride;
+            for (int x = 0; x < cw; x++)
+            {
+                int i = row + x * 4;
+                int b = buf[i], g = buf[i + 1], r = buf[i + 2];
+                if (r >= 190 && g <= 130 && b <= 135 && r - g >= 70 && r - b >= 60)
+                    red[y * cw + x] = true;
+            }
+        }
+        bool[] seen = new bool[cw * ch];
+        int[] q = new int[cw * ch];
+        List<int[]> cands = new List<int[]>(); // minx,miny,maxx,maxy,count
+        for (int sy = 0; sy < ch; sy++)
+        {
+            for (int sx = 0; sx < cw; sx++)
+            {
+                int si = sy * cw + sx;
+                if (!red[si] || seen[si]) continue;
+                int head = 0, tail = 0;
+                q[tail++] = si; seen[si] = true;
+                int minx = sx, maxx = sx, miny = sy, maxy = sy, count = 0;
+                while (head < tail)
+                {
+                    int cur = q[head++];
+                    int x = cur % cw, y = cur / cw;
+                    count++;
+                    if (x < minx) minx = x; if (x > maxx) maxx = x;
+                    if (y < miny) miny = y; if (y > maxy) maxy = y;
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (dx == 0 && dy == 0) continue;
+                            int nx = x + dx, ny = y + dy;
+                            if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) continue;
+                            int ni = ny * cw + nx;
+                            if (red[ni] && !seen[ni]) { seen[ni] = true; q[tail++] = ni; }
+                        }
+                }
+                int bw = maxx - minx + 1, bh = maxy - miny + 1;
+                float cx = (minx + maxx) * 0.5f, cy = (miny + maxy) * 0.5f;
+                // 左侧导航首项“消息”在 5.x 位于 y≈75–83（随缩放/折叠略有变化）；限制在 45–98 之间，
+                // 避开更下方的“邮件”角标、智能表格红点以及顶部头像角标
+                if (cy < 45f * scale || cy > 98f * scale) continue;
+                if (cx > 176f * scale) continue;
+                if (bw < 4 || bh < 4) continue;
+                if (bw > 46f * scale || bh > 27f * scale) continue;
+                if (bw < bh * 0.70f || bw > bh * 3.2f) continue;
+                if (count < Math.Max(6, (int)(5f * scale * scale))) continue;
+                if ((float)count / (float)(bw * bh) < 0.33f) continue;
+                cands.Add(new int[] { minx, miny, maxx, maxy, count });
+            }
+        }
+        // 去掉落在其它角标内部的红色空洞（例如数字 9 / 8 / 0 的封闭内孔）
+        int bestMinX = -1, bestMinY = -1, bestMaxX = -1, bestMaxY = -1;
+        float bestKeyY = float.MaxValue, bestKeyX = float.MaxValue;
+        for (int i = 0; i < cands.Count; i++)
+        {
+            int[] ci = cands[i];
+            bool hole = false;
+            for (int j = 0; j < cands.Count; j++)
+            {
+                if (i == j) continue;
+                int[] cj = cands[j];
+                if (cj[4] <= ci[4]) continue;
+                if (ci[0] >= cj[0] && ci[1] >= cj[1] && ci[2] <= cj[2] && ci[3] <= cj[3]) { hole = true; break; }
+            }
+            if (hole) continue;
+            float cy = (ci[1] + ci[3]) * 0.5f, cx = (ci[0] + ci[2]) * 0.5f;
+            if (cy < bestKeyY - 2f || (Math.Abs(cy - bestKeyY) <= 2f && cx < bestKeyX))
+            {
+                bestKeyY = cy; bestKeyX = cx;
+                bestMinX = ci[0]; bestMinY = ci[1]; bestMaxX = ci[2]; bestMaxY = ci[3];
+            }
+        }
+        if (bestMinX < 0) return 0;
+        int blobW = bestMaxX - bestMinX + 1, blobH = bestMaxY - bestMinY + 1;
+        List<int[]> comps = WhiteDigitBoxes(buf, stride, cw, ch, bestMinX, bestMinY, blobW, blobH, scale);
+        if (comps.Count == 0) return 1; // 纯红点
+        EnsureTemplates();
+        int value = 0;
+        bool plus = false;
+        int digits = 0;
+        foreach (int[] box in comps)
+        {
+            double[] v = ComponentVector(buf, stride, cw, ch, bestMinX + box[0], bestMinY + box[1], box[2], box[3], blobW, blobH);
+            if (v == null) continue;
+            int best = -1; double bestScore = -2;
+            for (int d = 0; d < tpl.Length; d++)
+            {
+                double sc = 0;
+                double[] tv = tpl[d];
+                for (int i = 0; i < v.Length; i++) sc += v[i] * tv[i];
+                if (sc > bestScore) { bestScore = sc; best = d; }
+            }
+            if (bestScore < 0.22) continue;
+            if (best == 10) { plus = true; continue; }
+            value = value * 10 + best;
+            digits++;
+            if (value > 999) value = 999;
+        }
+        if (digits == 0) return 1;
+        if (plus) return 100;
+        if (value <= 0) return 1;
+        return value > 99 ? 100 : value;
+    }
+
+    static bool IsWhite(byte[] buf, int stride, int cw, int ch, int x, int y)
+    {
+        if (x < 0 || y < 0 || x >= cw || y >= ch) return false;
+        int i = y * stride + x * 4;
+        int b = buf[i], g = buf[i + 1], r = buf[i + 2];
+        return g > 145 && b > 135 && r > 185 && (r - g) < 62 && (r - b) < 72 && (r + g + b) > 535;
+    }
+
+    static List<int[]> WhiteDigitBoxes(byte[] buf, int stride, int cw, int ch, int ox, int oy, int bw, int bh, float scale)
+    {
+        List<int[]> boxes = new List<int[]>();
+        bool[] wm = new bool[bw * bh];
+        // 排除角标外圈 1–2px 抗锯齿粉边（红底与浅色界面混合后容易被误判为白字）
+        int margin = Math.Max(1, (int)Math.Round(1.5f * scale));
+        for (int y = margin; y < bh - margin; y++)
+            for (int x = margin; x < bw - margin; x++)
+                if (IsWhite(buf, stride, cw, ch, ox + x, oy + y)) wm[y * bw + x] = true;
+        bool[] seen = new bool[bw * bh];
+        int[] q = new int[bw * bh];
+        int minArea = Math.Max(2, (int)(1.2f * scale * scale));
+        for (int sy = 0; sy < bh; sy++)
+        {
+            for (int sx = 0; sx < bw; sx++)
+            {
+                int si = sy * bw + sx;
+                if (!wm[si] || seen[si]) continue;
+                int head = 0, tail = 0;
+                q[tail++] = si; seen[si] = true;
+                int minx = sx, maxx = sx, miny = sy, maxy = sy, count = 0;
+                while (head < tail)
+                {
+                    int cur = q[head++];
+                    int x = cur % bw, y = cur / bw;
+                    count++;
+                    if (x < minx) minx = x; if (x > maxx) maxx = x;
+                    if (y < miny) miny = y; if (y > maxy) maxy = y;
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (dx == 0 && dy == 0) continue;
+                            int nx = x + dx, ny = y + dy;
+                            if (nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+                            int ni = ny * bw + nx;
+                            if (wm[ni] && !seen[ni]) { seen[ni] = true; q[tail++] = ni; }
+                        }
+                }
+                if (count < minArea) continue;
+                int w = maxx - minx + 1, h = maxy - miny + 1;
+                if (h < bh * 0.17f || h > bh * 0.95f) continue;
+                if (w < 1) continue;
+                if (minx == 0 || maxx == bw - 1) continue;
+                // 两个数字粘连时按列投影在中间低谷处拆开
+                if (w > h * 1.05f)
+                {
+                    int split = FindSplitColumn(wm, bw, bh, minx, maxx, miny, maxy);
+                    if (split > minx && split < maxx)
+                    {
+                        AddSubBox(wm, bw, bh, minx, miny, split, maxy, boxes, minArea, bh);
+                        AddSubBox(wm, bw, bh, split + 1, miny, maxx, maxy, boxes, minArea, bh);
+                        continue;
+                    }
+                }
+                boxes.Add(new int[] { minx, miny, w, h });
+            }
+        }
+        boxes.Sort(delegate(int[] a, int[] b) { return a[0].CompareTo(b[0]); });
+        return boxes;
+    }
+
+    static int FindSplitColumn(bool[] wm, int bw, int bh, int x0, int x1, int y0, int y1)
+    {
+        int w = x1 - x0 + 1;
+        if (w < 4) return -1;
+        int bestX = -1, bestCnt = int.MaxValue;
+        int from = x0 + Math.Max(1, w / 4), to = x1 - Math.Max(1, w / 4);
+        for (int x = from; x <= to; x++)
+        {
+            int cnt = 0;
+            for (int y = y0; y <= y1; y++) if (wm[y * bw + x]) cnt++;
+            if (cnt < bestCnt) { bestCnt = cnt; bestX = x; }
+        }
+        if (bestX < 0) return -1;
+        if (bestCnt <= Math.Max(1, (int)((y1 - y0 + 1) * 0.42f))) return bestX;
+        return -1;
+    }
+
+    static void AddSubBox(bool[] wm, int bw, int bh, int x0, int y0, int x1, int y1, List<int[]> boxes, int minArea, int blobH)
+    {
+        if (x1 < x0) return;
+        int minx = x1 + 1, maxx = x0 - 1, miny = y1 + 1, maxy = y0 - 1, count = 0;
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
+                if (wm[y * bw + x])
+                {
+                    count++;
+                    if (x < minx) minx = x; if (x > maxx) maxx = x;
+                    if (y < miny) miny = y; if (y > maxy) maxy = y;
+                }
+        if (count < minArea || minx > maxx) return;
+        int h = maxy - miny + 1;
+        if (h < blobH * 0.17f || h > blobH * 0.95f) return;
+        boxes.Add(new int[] { minx, miny, maxx - minx + 1, h });
+    }
+
+    static double[] ComponentVector(byte[] buf, int stride, int cw, int ch, int x0, int y0, int bw, int bh, int blobW, int blobH)
+    {
+        if (bw < 1 || bh < 1 || x0 < 0 || y0 < 0 || x0 + bw > cw || y0 + bh > ch) return null;
+        double[] crop = new double[bw * bh];
+        double min = 255, max = 0;
+        for (int y = 0; y < bh; y++)
+        {
+            for (int x = 0; x < bw; x++)
+            {
+                int i = (y0 + y) * stride + (x0 + x) * 4;
+                double gray = (buf[i + 2] * 299 + buf[i + 1] * 587 + buf[i] * 114) / 1000.0;
+                crop[y * bw + x] = gray;
+                if (gray < min) min = gray;
+                if (gray > max) max = gray;
+            }
+        }
+        double range = Math.Max(1.0, max - min);
+        for (int i = 0; i < crop.Length; i++) crop[i] = (crop[i] - min) / range;
+        double[] v = Resample(crop, bw, bh);
+        return Normalize(v);
+    }
+
+    static double[] Resample(double[] crop, int sw, int sh)
+    {
+        double[] v = new double[GW * GH];
+        for (int gy = 0; gy < GH; gy++)
+        {
+            double sy = ((gy + 0.5) / GH) * sh - 0.5;
+            if (sy < 0) sy = 0;
+            if (sy > sh - 1) sy = sh - 1;
+            int y0 = (int)Math.Floor(sy);
+            int y1 = Math.Min(sh - 1, y0 + 1);
+            double ty = sy - y0;
+            for (int gx = 0; gx < GW; gx++)
+            {
+                double sx = ((gx + 0.5) / GW) * sw - 0.5;
+                if (sx < 0) sx = 0;
+                if (sx > sw - 1) sx = sw - 1;
+                int x0 = (int)Math.Floor(sx);
+                int x1 = Math.Min(sw - 1, x0 + 1);
+                double tx = sx - x0;
+                double a = crop[y0 * sw + x0] * (1 - tx) + crop[y0 * sw + x1] * tx;
+                double b = crop[y1 * sw + x0] * (1 - tx) + crop[y1 * sw + x1] * tx;
+                v[gy * GW + gx] = a * (1 - ty) + b * ty;
+            }
+        }
+        return v;
+    }
+
+    static double[] Normalize(double[] v)
+    {
+        double mean = 0;
+        for (int i = 0; i < v.Length; i++) mean += v[i];
+        mean /= v.Length;
+        double norm = 0;
+        for (int i = 0; i < v.Length; i++) { v[i] -= mean; norm += v[i] * v[i]; }
+        norm = Math.Sqrt(norm);
+        if (norm < 1e-6) return null;
+        for (int i = 0; i < v.Length; i++) v[i] /= norm;
+        return v;
+    }
+
+    static void EnsureTemplates()
+    {
+        if (tpl != null) return;
+        lock (tplLock)
+        {
+            if (tpl != null) return;
+            double[][] t = new double[11][];
+            FontFamily ff = null;
+            foreach (string fn in new string[] { "Microsoft YaHei", "Arial" })
+            {
+                try { ff = new FontFamily(fn); break; } catch { }
+            }
+            if (ff == null) ff = FontFamily.GenericSansSerif;
+            using (Font f = new Font(ff, 72f, FontStyle.Bold, GraphicsUnit.Pixel))
+            {
+                for (int d = 0; d < 11; d++)
+                {
+                    string ch = d == 10 ? "+" : d.ToString();
+                    using (Bitmap b = new Bitmap(128, 128, PixelFormat.Format32bppArgb))
+                    {
+                        using (Graphics g = Graphics.FromImage(b))
+                        {
+                            g.Clear(Color.Black);
+                            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                            g.DrawString(ch, f, Brushes.White, 16, 12, StringFormat.GenericTypographic);
+                        }
+                        int minx = 128, maxx = -1, miny = 128, maxy = -1;
+                        for (int y = 0; y < 128; y++)
+                            for (int x = 0; x < 128; x++)
+                            {
+                                Color c = b.GetPixel(x, y);
+                                if (c.R > 120)
+                                {
+                                    if (x < minx) minx = x; if (x > maxx) maxx = x;
+                                    if (y < miny) miny = y; if (y > maxy) maxy = y;
+                                }
+                            }
+                        if (maxx < minx || maxy < miny) { t[d] = new double[GW * GH]; continue; }
+                        int bw = maxx - minx + 1, bh = maxy - miny + 1;
+                        double[] crop = new double[bw * bh];
+                        for (int y = 0; y < bh; y++)
+                            for (int x = 0; x < bw; x++)
+                            {
+                                Color c = b.GetPixel(minx + x, miny + y);
+                                crop[y * bw + x] = (c.R * 299 + c.G * 587 + c.B * 114) / 255000.0;
+                            }
+                        double[] v = Resample(crop, bw, bh);
+                        t[d] = Normalize(v);
+                        if (t[d] == null) t[d] = new double[GW * GH];
+                    }
+                }
+            }
+            tpl = t;
+        }
     }
 }
 
@@ -1655,6 +2265,7 @@ class IslandForm : HubForm
     public bool IsThin { get { return thin; } }
     public bool MsgCenterOpenForProbe { get { return msgCenterOpen; } }
     public void SetMsgTickForProbe(int v) { msgTick = v; }
+    public void OpenMsgCenterForProbe() { OpenMsgCenter(); Invalidate(); }
     public bool HasHitForProbe(string kind)
     {
         foreach (HitItem h in hits) if (h.Kind == kind) return true;
@@ -1664,6 +2275,12 @@ class IslandForm : HubForm
     {
         foreach (HitItem h in hits) if (h.Kind == kind) return h.R;
         return Rectangle.Empty;
+    }
+    public List<Rectangle> HitRectsForProbe(string kind)
+    {
+        List<Rectangle> l = new List<Rectangle>();
+        foreach (HitItem h in hits) if (h.Kind == kind) l.Add(h.R);
+        return l;
     }
     public bool TriggerHitKindForProbe(string kind)
     {
@@ -1675,6 +2292,7 @@ class IslandForm : HubForm
     public int ProgramDeleteSelectedForProbe { get { return ProgramDeleteSelectedCount(); } }
     public Func<GridCfg, int, bool> ProgramDeleteConfirmForProbe;
     public Action DeskSearchJumpForProbe;
+    public Action TodoCalendarJumpForProbe;
     public bool TriggerItemPathForProbe(string path)
     {
         foreach (HitItem h in hits)
@@ -2934,6 +3552,11 @@ class IslandForm : HubForm
             }));
             cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagUp"), null, delegate { if (IslandGrids.MoveTag(g, -1)) RefreshAll(true); }));
             cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagDown"), null, delegate { if (IslandGrids.MoveTag(g, 1)) RefreshAll(true); }));
+            // 自定义标签里的程序/文件/文件夹实际存放于标签目录，打开所在文件夹即可在资源管理器中查看
+            cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagShowInExplorer"), null, delegate
+            {
+                try { IslandGrids.Open(AppData.GridDir(g)); } catch { }
+            }));
             cm.Items.Add(new ToolStripSeparator());
             cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagNew"), null, delegate
             {
@@ -3130,17 +3753,37 @@ void ShowItemMenu(HitItem h)
     // 消息来源小图标（品牌色圆角块 + 白色符号），r 为图标方框
     void DrawMsgIcon(Graphics g, string key, RectangleF r)
     {
+        if (key == "chuanshu")
+        {
+            // 格格传书与主程序共用白鸽衔橄榄枝品牌 logo
+            try
+            {
+                using (Bitmap logo = Ui.AppIconBitmap(Math.Max(1, (int)Math.Round(r.Width))))
+                {
+                    InterpolationMode oldI = g.InterpolationMode;
+                    PixelOffsetMode oldP = g.PixelOffsetMode;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(logo, r.X, r.Y, r.Width, r.Height);
+                    g.InterpolationMode = oldI;
+                    g.PixelOffsetMode = oldP;
+                }
+                return;
+            }
+            catch { }
+        }
         int rad = Math.Max(2, (int)Math.Round(r.Width * 0.27f));
         Color bg = Color.FromArgb(122, 90, 240);
         if (key == "wechat") bg = Color.FromArgb(7, 193, 96);
         else if (key == "ding") bg = Color.FromArgb(0, 137, 255);
-        else if (key == "feishu") bg = Color.FromArgb(51, 112, 255);
+        else if (key == "feishu") bg = Color.FromArgb(250, 252, 255);
         else if (key == "qq") bg = Color.FromArgb(250, 252, 255);
+        else if (key == "wecom") bg = Color.FromArgb(43, 140, 245);
         else if (key == "todo") bg = Color.FromArgb(255, 158, 10);
         using (GraphicsPath gp = HubForm.RoundedPath(Rectangle.Round(r), rad))
         {
             using (SolidBrush b = new SolidBrush(bg)) g.FillPath(b, gp);
-            if (key == "qq")
+            if (key == "qq" || key == "feishu")
             {
                 SmoothingMode oldB = g.SmoothingMode;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -3176,15 +3819,29 @@ void ShowItemMenu(HitItem h)
         }
         else if (key == "feishu")
         {
-            using (SolidBrush b = new SolidBrush(wh))
-            {
-                g.FillPolygon(b, new PointF[] { new PointF(x + w * 0.18f, y + h * 0.33f), new PointF(x + w * 0.82f, y + h * 0.18f), new PointF(x + w * 0.54f, y + h * 0.46f) });
-                g.FillPolygon(b, new PointF[] { new PointF(x + w * 0.54f, y + h * 0.46f), new PointF(x + w * 0.82f, y + h * 0.47f), new PointF(x + w * 0.18f, y + h * 0.78f), new PointF(x + w * 0.38f, y + h * 0.54f) });
-            }
+            DrawFeishuLogo(g, r);
         }
         else if (key == "qq")
         {
             DrawQqPenguin(g, r);
+        }
+        else if (key == "wecom")
+        {
+            // 企业微信：蓝色圆角块 + 白色气泡环（左下带尾）+ 右下三色节点
+            using (Pen p = new Pen(wh, Math.Max(1.2f, w * 0.115f)))
+            {
+                p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                using (GraphicsPath bp = new GraphicsPath())
+                {
+                    bp.AddArc(x + w * 0.16f, y + h * 0.16f, w * 0.50f, h * 0.52f, 125, 265);
+                    g.DrawPath(p, bp);
+                }
+            }
+            using (SolidBrush tb = new SolidBrush(wh))
+                g.FillPolygon(tb, new PointF[] { new PointF(x + w * 0.20f, y + h * 0.62f), new PointF(x + w * 0.16f, y + h * 0.80f), new PointF(x + w * 0.36f, y + h * 0.69f) });
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(124, 211, 33))) g.FillEllipse(b, x + w * 0.64f, y + h * 0.48f, w * 0.15f, h * 0.15f);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 196, 0))) g.FillEllipse(b, x + w * 0.52f, y + h * 0.62f, w * 0.14f, h * 0.14f);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, 112, 67))) g.FillEllipse(b, x + w * 0.68f, y + h * 0.68f, w * 0.14f, h * 0.14f);
         }
         else if (key == "todo")
         {
@@ -3206,6 +3863,59 @@ void ShowItemMenu(HitItem h)
             }
         }
         g.SmoothingMode = old;
+    }
+
+    // 飞书 logo：白底圆角块 + 青绿/亮蓝/深蓝三片羽翼
+    static PointF FeishuPt(RectangleF s, float px, float py)
+    {
+        return new PointF(s.X + s.Width * (px / 256f), s.Y + s.Height * (py / 256f));
+    }
+
+    void DrawFeishuLogo(Graphics g, RectangleF r)
+    {
+        float inset = r.Width * 0.025f;
+        RectangleF s = new RectangleF(r.X + inset, r.Y + inset, r.Width - inset * 2f, r.Height - inset * 2f);
+        SmoothingMode oldSm = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            using (GraphicsPath tp = new GraphicsPath())
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(0, 214, 188)))
+            {
+                tp.StartFigure();
+                tp.AddBezier(FeishuPt(s, 43, 2), FeishuPt(s, 80, 0), FeishuPt(s, 130, 0), FeishuPt(s, 158, 2));
+                tp.AddBezier(FeishuPt(s, 158, 2), FeishuPt(s, 176, 25), FeishuPt(s, 194, 54), FeishuPt(s, 187, 78));
+                tp.AddBezier(FeishuPt(s, 187, 78), FeishuPt(s, 178, 106), FeishuPt(s, 154, 122), FeishuPt(s, 132, 136));
+                tp.AddBezier(FeishuPt(s, 132, 136), FeishuPt(s, 118, 108), FeishuPt(s, 76, 48), FeishuPt(s, 43, 2));
+                tp.CloseFigure();
+                g.FillPath(tb, tp);
+            }
+            using (GraphicsPath bp = new GraphicsPath())
+            using (SolidBrush bb = new SolidBrush(Color.FromArgb(51, 112, 255)))
+            {
+                bp.StartFigure();
+                bp.AddLine(FeishuPt(s, 2, 76), FeishuPt(s, 2, 206));
+                bp.AddBezier(FeishuPt(s, 2, 206), FeishuPt(s, 3, 222), FeishuPt(s, 16, 235), FeishuPt(s, 36, 241));
+                bp.AddBezier(FeishuPt(s, 36, 241), FeishuPt(s, 58, 250), FeishuPt(s, 80, 253), FeishuPt(s, 98, 252));
+                bp.AddBezier(FeishuPt(s, 98, 252), FeishuPt(s, 150, 250), FeishuPt(s, 190, 218), FeishuPt(s, 214, 174));
+                bp.AddBezier(FeishuPt(s, 214, 174), FeishuPt(s, 175, 190), FeishuPt(s, 140, 184), FeishuPt(s, 124, 176));
+                bp.AddBezier(FeishuPt(s, 124, 176), FeishuPt(s, 75, 160), FeishuPt(s, 30, 115), FeishuPt(s, 2, 76));
+                bp.CloseFigure();
+                g.FillPath(bb, bp);
+            }
+            using (GraphicsPath dp = new GraphicsPath())
+            using (SolidBrush db = new SolidBrush(Color.FromArgb(19, 59, 154)))
+            {
+                dp.StartFigure();
+                dp.AddBezier(FeishuPt(s, 104, 162), FeishuPt(s, 125, 136), FeishuPt(s, 160, 100), FeishuPt(s, 187, 80));
+                dp.AddBezier(FeishuPt(s, 187, 80), FeishuPt(s, 206, 75), FeishuPt(s, 232, 76), FeishuPt(s, 248, 82));
+                dp.AddBezier(FeishuPt(s, 248, 82), FeishuPt(s, 250, 105), FeishuPt(s, 222, 150), FeishuPt(s, 206, 176));
+                dp.AddBezier(FeishuPt(s, 206, 176), FeishuPt(s, 180, 192), FeishuPt(s, 140, 188), FeishuPt(s, 104, 162));
+                dp.CloseFigure();
+                g.FillPath(db, dp);
+            }
+        }
+        finally { g.SmoothingMode = oldSm; }
     }
 
     // QQ 企鹅头像：白底圆角方块 + 黑身白肚、红围巾、橙黄嘴脚，小尺寸也能认出是 QQ
@@ -3910,7 +4620,9 @@ void ShowItemMenu(HitItem h)
     // 统一消息中心（方格页子视图）：每个来源一张卡片，显示图标/未读数；最新消息来源的图标闪烁并带「最新」标记
     void PaintMsgCenterPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
     {
-        List<IslandMsgs.Src> ms = IslandMsgs.Active();
+        List<IslandMsgs.Src> activeMs = IslandMsgs.Active();
+        bool runningOnly = activeMs.Count == 0;
+        List<IslandMsgs.Src> ms = runningOnly ? IslandMsgs.RunningSources() : activeMs;
         int total = IslandMsgs.TotalCount(ms);
         Point mp;
         try { mp = PointToClient(Cursor.Position); } catch { mp = new Point(-1, -1); }
@@ -3924,7 +4636,7 @@ void ShowItemMenu(HitItem h)
             {
                 using (Font fs = F(10.5f, FontStyle.Regular))
                 {
-                    string sub = I18n.F("islandMsgCenterSubFmt", ms.Count, total);
+                    string sub = runningOnly ? I18n.F("islandMsgRunningFmt", ms.Count) : I18n.F("islandMsgCenterSubFmt", ms.Count, total);
                     Txt(g, sub, fs, pal.Sub, left + S(2) + tw + S(8), cy - fs.GetHeight() / 2f + S(1f));
                 }
             }
@@ -3956,22 +4668,23 @@ void ShowItemMenu(HitItem h)
             }
             return;
         }
-        IslandMsgs.Src newest = IslandMsgs.NewestSrc(ms);
+        IslandMsgs.Src newest = runningOnly ? null : IslandMsgs.NewestSrc(ms);
         bool pulse = (msgTick % 2 == 0);
-        int cols = 3, gapX = S(9), gapY = S(8), cardH = S(62);
+        int cols = Math.Min(5, Math.Max(3, ms.Count)), gapX = S(9), gapY = S(8), cardH = S(62);
         int cardW = Math.Max(1, (right - left - (cols - 1) * gapX) / cols);
-        int rows = Math.Min(2, (ms.Count + cols - 1) / cols);
-        int blockH = rows * cardH + (rows - 1) * gapY;
-        int startY = bodyTop + Math.Max(0, (bodyBottom - bodyTop - blockH) / 2);
+        int startY = bodyTop + S(2);
         Color cardBg = pal.Tile;
         Color cardBd = light ? Color.FromArgb(22, pal.Text) : Color.FromArgb(22, 255, 255, 255);
 
-        for (int i = 0; i < ms.Count && i < cols * 2; i++)
+        int showMax = cols * 2;
+        for (int i = 0; i < ms.Count && i < showMax; i++)
         {
             IslandMsgs.Src s = ms[i];
+            int row = i / cols;
             int cx = left + (i % cols) * (cardW + gapX);
-            int cyy = startY + (i / cols) * (cardH + gapY);
+            int cyy = startY + row * (cardH + gapY);
             Rectangle cr = new Rectangle(cx, cyy, cardW, cardH);
+            bool compact = cardW < S(140);
             bool isNew = (s == newest);
             bool hov = cr.Contains(mp);
             using (GraphicsPath gp = HubForm.RoundedPath(cr, S(12)))
@@ -3988,7 +4701,7 @@ void ShowItemMenu(HitItem h)
                 }
             }
 
-            int ib = S(36), ix = cr.X + S(10), iy = cr.Y + (cr.Height - ib) / 2;
+            int ib = compact ? S(28) : S(36), ix = cr.X + (compact ? S(8) : S(10)), iy = cr.Y + (cr.Height - ib) / 2;
             if (isNew)
             {
                 Rectangle hr = Rectangle.Inflate(new Rectangle(ix, iy, ib, ib), S(2), S(2));
@@ -3996,19 +4709,25 @@ void ShowItemMenu(HitItem h)
                 using (GraphicsPath hp = HubForm.RoundedPath(hr, S(14)))
                 using (Pen pen = new Pen(Color.FromArgb(ha, pal.Accent), Math.Max(1f, Sf(2f)))) g.DrawPath(pen, hp);
             }
-            int isz = isNew ? (pulse ? S(34) : S(28)) : S(32);
+            int isz = compact ? (isNew ? (pulse ? S(26) : S(22)) : S(25)) : (isNew ? (pulse ? S(34) : S(28)) : S(32));
             RectangleF ir = new RectangleF(ix + (ib - isz) / 2f, iy + (ib - isz) / 2f, isz, isz);
             DrawMsgIcon(g, s.Key, ir);
 
-            int tx = ix + ib + S(9);
-            using (Font fn = F(12f, FontStyle.Bold))
-                Txt(g, s.Label, fn, pal.Text, tx, cr.Y + S(10));
-            using (Font fc = F(10f, FontStyle.Regular))
+            int tx = ix + ib + (compact ? S(6) : S(9));
+            int textMax = Math.Max(S(16), cr.Right - tx - S(6));
+            using (Font fn = F(compact ? 10.5f : 12f, FontStyle.Bold))
             {
-                string ct = I18n.F("islandMsgUnreadFmt", s.Count);
-                Txt(g, ct, fc, isNew ? pal.Accent : pal.Sub, tx, cr.Y + S(32));
+                float labMax = (isNew && !compact) ? Math.Max(S(16), textMax - Sf(38f)) : textMax;
+                string labShow = ClipToWidth(g, s.Label, fn, labMax);
+                Txt(g, labShow, fn, pal.Text, tx, cr.Y + (compact ? S(12) : S(10)));
             }
-            if (isNew)
+            using (Font fc = F(compact ? 8.5f : 10f, FontStyle.Regular))
+            {
+                string ct = s.Count > 0 ? I18n.F("islandMsgUnreadFmt", s.Count) : I18n.T(compact ? "islandMsgRunningShort" : "islandMsgRunningState");
+                string ctShow = ClipToWidth(g, ct, fc, textMax);
+                Txt(g, ctShow, fc, isNew ? pal.Accent : pal.Sub, tx, cr.Y + S(32));
+            }
+            if (isNew && !compact)
             {
                 using (Font fb = F(9f, FontStyle.Bold))
                 {
@@ -4574,6 +5293,7 @@ void ShowItemMenu(HitItem h)
         ClearProgramDelete(); hoverTagKey = "";
         try
         {
+            if (key == "msg") { OpenMsgCenter(); return; }
             if (key == "grid" || key == "music" || key == "todo" || key == "weather")
             {
                 string next = (key != "grid" && modulePage == key) ? "grid" : key;
@@ -4593,10 +5313,10 @@ void ShowItemMenu(HitItem h)
     List<RailItem> BuildRailItems()
     {
         // 左侧竖栏固定顺序（关闭的组件自动跳过，后续入口顺位前移）：
-        // 格格桌面 → 格格提醒 → 格格天气 → 格格传书 → 格格搜索 → 格格极磁 → 格格音乐 → 格格宝盒
-        // 每页 4 项，滚轮隐式翻页；过滤后仍保持此顺序。
+        // 格格桌面 → 格格提醒 → 消息提醒 → 格格天气 → 格格传书 → 格格搜索 → 格格极磁 → 格格音乐 → 格格宝盒
+        // 每页默认 4 项，9 项时自动 5+4 分两页；滚轮隐式翻页；过滤后仍保持此顺序。
         List<RailItem> l = new List<RailItem>();
-        l.Add(MakeRail("grid", "grid", I18n.T("islandRailGrid"), I18n.T("islandRailGridSub"), "", modulePage == "grid", false));
+        l.Add(MakeRail("grid", "grid", I18n.T("islandRailGrid"), I18n.T("islandRailGridSub"), "", modulePage == "grid" && !msgCenterOpen, false));
         if (AppData.EventsEnabled)
         {
             int en = (AppData.RemindActivity ? 1 : 0) + (AppData.RemindWater ? 1 : 0);
@@ -4606,6 +5326,14 @@ void ShowItemMenu(HitItem h)
             else if (ReminderEngine.ActiveKind == 2) sub = I18n.T("islandRemindWater");
             else sub = I18n.F("islandPageEnabledFmt", en);
             l.Add(MakeRail("todo", "bell", I18n.T("islandRailTodo"), sub, badge, modulePage == "todo", false));
+        }
+        {
+            // 消息提醒入口：左侧竖栏直接显示最新来源的微信/钉钉/飞书等品牌图标与未读总数
+            List<IslandMsgs.Src> ms = IslandMsgs.Active();
+            int total = IslandMsgs.TotalCount(ms);
+            string badge = total > 0 ? IslandMsgs.CountText(total) : "";
+            string sub = ms.Count > 0 ? IslandMsgs.Summary() : I18n.T("islandMsgEmpty");
+            l.Add(MakeRail("msg", "mail", I18n.T("islandMsgCenter"), sub, badge, msgCenterOpen, false));
         }
         if (AppData.WeatherEnabled && !AppData.IntranetMode)
         {
@@ -4694,7 +5422,9 @@ void ShowItemMenu(HitItem h)
     {
         List<List<RailItem>> pages = new List<List<RailItem>>();
         List<RailItem> cur = new List<RailItem>();
-        foreach (RailItem it in BuildRailItems())
+        List<RailItem> all = BuildRailItems();
+        int per = all.Count > 8 ? 5 : RailViewSlots;
+        foreach (RailItem it in all)
         {
             if (it == null)
             {
@@ -4702,7 +5432,7 @@ void ShowItemMenu(HitItem h)
                 continue;
             }
             cur.Add(it);
-            if (cur.Count >= RailViewSlots) { pages.Add(cur); cur = new List<RailItem>(); }
+            if (cur.Count >= per) { pages.Add(cur); cur = new List<RailItem>(); }
         }
         if (cur.Count > 0) pages.Add(cur);
         return pages;
@@ -4782,7 +5512,10 @@ void ShowItemMenu(HitItem h)
         int slotW = S(RailSlotW), dockX = r.X + S(RailDockX);
         int insetY = S(RailInsetY);
         int areaTop = r.Y + insetY, areaH = Math.Max(1, r.Height - insetY * 2);
-        int slotH = Math.Max(1, areaH / RailViewSlots);
+        int slots = RailViewSlots;
+        foreach (List<RailItem> pg in pages) if (pg.Count > slots) slots = pg.Count;
+        if (slots > 5) slots = 5;
+        int slotH = Math.Max(1, areaH / slots);
         int cx = dockX + slotW / 2;
         railBarRect = Rectangle.Empty;
 
@@ -4792,12 +5525,14 @@ void ShowItemMenu(HitItem h)
 
         // 图标列：无底板、无描边、无单项方框，纯图标上下均匀撑满
         Color railRing = light ? MixColor(pal.Bg1, pal.Bg2, 0.45f) : MixColor(pal.Bg1, pal.Bg2, 0.28f);
-        int tileSz = S(RailTileSz);
+        int tileSz = Math.Min(S(RailTileSz), Math.Max(S(16), slotH - S(4)));
         int contentH = pageItems.Count * slotH;
         int y = areaTop + Math.Max(0, (areaH - contentH) / 2);
         float glyphSz = Sf(RailGlyphSz);
         float sw = Math.Max(1.2f, Sf(1.65f));
         Color idleGlyph = light ? MixColor(pal.Sub, pal.Text, 0.25f) : Color.FromArgb(174, 189, 210);
+        List<IslandMsgs.Src> railMsgs = null;
+        IslandMsgs.Src railNewest = null;
 
         foreach (RailItem it in pageItems)
         {
@@ -4810,7 +5545,24 @@ void ShowItemMenu(HitItem h)
 
             Color fg = it.Active ? pal.Accent : (hov ? pal.Text : idleGlyph);
             RectangleF gr = new RectangleF(cx - glyphSz / 2f, y + (slotH - glyphSz) / 2f, glyphSz, glyphSz);
-            DrawRailIcon(g, it.Icon, gr, fg, sw);
+            if (it.Key == "msg")
+            {
+                if (railMsgs == null) { railMsgs = IslandMsgs.Active(); railNewest = IslandMsgs.NewestSrc(railMsgs); }
+                if (railNewest != null)
+                {
+                    float bsz = Math.Min(Sf(RailGlyphSz + 2f), Math.Max(Sf(14f), slotH - Sf(4f)));
+                    RectangleF br = new RectangleF(cx - bsz / 2f, y + (slotH - bsz) / 2f, bsz, bsz);
+                    if (it.Active)
+                    {
+                        RectangleF ar = RectangleF.Inflate(br, Sf(2.5f), Sf(2.5f));
+                        using (GraphicsPath ap = HubForm.RoundedPath(Rectangle.Round(ar), Math.Max(3, (int)Math.Round(ar.Width * 0.32f))))
+                        using (Pen pen = new Pen(pal.Accent, Math.Max(1f, Sf(1.5f)))) g.DrawPath(pen, ap);
+                    }
+                    DrawMsgIcon(g, railNewest.Key, br);
+                }
+                else DrawRailIcon(g, it.Icon, gr, fg, sw);
+            }
+            else DrawRailIcon(g, it.Icon, gr, fg, sw);
             if (it.Eq) DrawRailEq(g, it.Tile, pal);
             else if (!string.IsNullOrEmpty(it.Badge)) DrawRailBadge(g, it.Tile, it.Badge, pal, railRing);
 
@@ -4986,6 +5738,44 @@ void ShowItemMenu(HitItem h)
                     g.FillRectangle(b, r.X + r.Width * 0.26f, r.Y + r.Height * 0.22f, r.Width * 0.16f, r.Height * 0.56f);
                     g.FillRectangle(b, r.X + r.Width * 0.58f, r.Y + r.Height * 0.22f, r.Width * 0.16f, r.Height * 0.56f);
                 }
+                else if (kind == "mode_seq")
+                {
+                    using (Pen p = new Pen(col, Math.Max(1.3f, r.Width * 0.12f)))
+                    {
+                        p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                        float cy0 = r.Y + r.Height * 0.5f;
+                        g.DrawLine(p, r.X + r.Width * 0.14f, cy0, r.X + r.Width * 0.68f, cy0);
+                    }
+                    DrawArrowHead(g, b, r.X + r.Width * 0.86f, r.Y + r.Height * 0.5f, 1f, 0f, r.Width * 0.30f);
+                }
+                else if (kind == "mode_shuffle")
+                {
+                    using (Pen p = new Pen(col, Math.Max(1.2f, r.Width * 0.11f)))
+                    {
+                        p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                        g.DrawLine(p, r.X + r.Width * 0.12f, r.Y + r.Height * 0.24f, r.X + r.Width * 0.68f, r.Y + r.Height * 0.76f);
+                        g.DrawLine(p, r.X + r.Width * 0.12f, r.Y + r.Height * 0.76f, r.X + r.Width * 0.68f, r.Y + r.Height * 0.24f);
+                    }
+                    DrawArrowHead(g, b, r.X + r.Width * 0.88f, r.Y + r.Height * 0.90f, 1f, 0.62f, r.Width * 0.28f);
+                    DrawArrowHead(g, b, r.X + r.Width * 0.88f, r.Y + r.Height * 0.10f, 1f, -0.62f, r.Width * 0.28f);
+                }
+                else if (kind == "mode_repeat")
+                {
+                    using (Pen p = new Pen(col, Math.Max(1.2f, r.Width * 0.11f)))
+                    {
+                        p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                        RectangleF er = new RectangleF(r.X + r.Width * 0.12f, r.Y + r.Height * 0.12f, r.Width * 0.76f, r.Height * 0.76f);
+                        g.DrawArc(p, er, 48f, 300f);
+                        float ang = 348f * (float)Math.PI / 180f;
+                        float ax = er.X + er.Width / 2f + (float)Math.Cos(ang) * er.Width / 2f;
+                        float ay = er.Y + er.Height / 2f + (float)Math.Sin(ang) * er.Height / 2f;
+                        DrawArrowHead(g, b, ax, ay, -(float)Math.Sin(ang), (float)Math.Cos(ang), r.Width * 0.30f);
+                        // 中间的小「1」：单曲循环
+                        float sx = r.X + r.Width * 0.50f;
+                        g.DrawLine(p, sx, r.Y + r.Height * 0.38f, sx, r.Y + r.Height * 0.64f);
+                        g.DrawLine(p, r.X + r.Width * 0.40f, r.Y + r.Height * 0.44f, sx, r.Y + r.Height * 0.37f);
+                    }
+                }
                 else
                 {
                     g.FillPolygon(b, new PointF[] { new PointF(r.X + r.Width * 0.30f, r.Y + r.Height * 0.20f), new PointF(r.X + r.Width * 0.30f, r.Y + r.Height * 0.80f), new PointF(r.X + r.Width * 0.80f, cy) });
@@ -4993,6 +5783,16 @@ void ShowItemMenu(HitItem h)
             }
         }
         finally { g.SmoothingMode = old; }
+    }
+
+    void DrawArrowHead(Graphics g, SolidBrush b, float x, float y, float dx, float dy, float size)
+    {
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 0.0001) return;
+        float ux = (float)(dx / len), uy = (float)(dy / len);
+        float bx = x - ux * size, by = y - uy * size;
+        float px = -uy * size * 0.58f, py = ux * size * 0.58f;
+        g.FillPolygon(b, new PointF[] { new PointF(x, y), new PointF(bx + px, by + py), new PointF(bx - px, by - py) });
     }
 
     void DrawRoundButton(Graphics g, Rectangle r, bool primary, bool big, Action act, string kind, string iconKind, string label, IslandPalette.Spec pal, Point mp, string tip)
@@ -5243,7 +6043,14 @@ void ShowItemMenu(HitItem h)
         Rectangle nr = new Rectangle(plr.Right + gap, pr.Y, prevS, prevS);
         DrawRoundButton(g, nr, false, false, delegate { if (Music.Next != null) Music.Next(); Invalidate(); }, "music_next", "next", "", pal, mp, I18n.T("islandMusicTipNext"));
 
-        int bx = nr.Right + S(14);
+        int pMode = Music.PlayMode;
+        string pModeIcon = pMode == 1 ? "mode_shuffle" : (pMode == 2 ? "mode_repeat" : "mode_seq");
+        string pModeTip = I18n.T(pMode == 1 ? "islandMusicTipModeShuffle" : (pMode == 2 ? "islandMusicTipModeRepeat" : "islandMusicTipModeSeq"));
+        int modeS = S(24);
+        Rectangle mr = new Rectangle(nr.Right + S(6), by + (playS - modeS) / 2, modeS, modeS);
+        DrawRoundButton(g, mr, false, false, delegate { Music.CyclePlayMode(); Invalidate(); }, "music_mode", pModeIcon, "", pal, mp, pModeTip);
+
+        int bx = mr.Right + S(14);
         int bw = S(54), bh = S(24);
         if (bx + bw <= tx0 + tw0)
         {
@@ -5305,6 +6112,80 @@ void ShowItemMenu(HitItem h)
         float d = r.Height - S(4);
         float dx = on ? r.Right - d - S(2) : r.X + S(2);
         using (SolidBrush kb = new SolidBrush(Color.White)) g.FillEllipse(kb, dx, r.Y + S(2), d, d);
+    }
+
+    // 格格提醒页头：打开日历的小图标按钮（暖橙渐变日历徽标，悬停抬起 + 柔光）
+    void DrawTodoCalendarButton(Graphics g, Rectangle r, IslandPalette.Spec pal, bool hover)
+    {
+        SmoothingMode old = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        try
+        {
+            int inset = hover ? S(1) : 0;
+            Rectangle br = Rectangle.Inflate(r, -inset, -inset);
+            if (hover)
+            {
+                using (GraphicsPath hp = HubForm.RoundedPath(Rectangle.Inflate(r, S(4), S(4)), S(13)))
+                using (SolidBrush hb = new SolidBrush(Color.FromArgb(48, 255, 136, 78)))
+                    g.FillPath(hb, hp);
+            }
+            using (GraphicsPath sp = HubForm.RoundedPath(new Rectangle(r.X, r.Y + S(2), r.Width, r.Height), S(9)))
+            using (SolidBrush sb = new SolidBrush(Color.FromArgb(hover ? 74 : 46, 28, 12, 8)))
+                g.FillPath(sb, sp);
+
+            Color c1 = hover ? Color.FromArgb(255, 187, 108) : Color.FromArgb(255, 158, 90);
+            Color c2 = hover ? Color.FromArgb(246, 95, 62) : Color.FromArgb(226, 70, 52);
+            using (GraphicsPath gp = HubForm.RoundedPath(br, S(9)))
+            {
+                using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(br.X, br.Y, br.Width, br.Height + 1), c1, c2, 55f))
+                    g.FillPath(bg, gp);
+                GraphicsState st = g.Save();
+                try
+                {
+                    g.SetClip(gp, CombineMode.Intersect);
+                    using (LinearGradientBrush gl = new LinearGradientBrush(new Rectangle(br.X, br.Y, br.Width, br.Height / 2 + 1), Color.FromArgb(118, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                        g.FillRectangle(gl, br.X, br.Y, br.Width, br.Height / 2 + 1);
+                }
+                finally { g.Restore(st); }
+                using (Pen rim = new Pen(Color.FromArgb(hover ? 165 : 100, 255, 255, 255), Math.Max(1f, Sf(1f)))) g.DrawPath(rim, gp);
+                using (Pen edge = new Pen(Color.FromArgb(42, 118, 24, 12), Math.Max(1f, Sf(0.8f)))) g.DrawPath(edge, gp);
+            }
+
+            // 白色日历：圆角页身 + 顶部两个挂环 + 日期圆点（带细微投影）
+            float isz = Sf(hover ? 15.6f : 14.4f);
+            RectangleF ir = new RectangleF(br.X + (br.Width - isz) / 2f, br.Y + (br.Height - isz) / 2f, isz, isz);
+            DrawTodoCalendarGlyph(g, ir, Color.FromArgb(62, 104, 22, 10), Sf(0.8f));
+            DrawTodoCalendarGlyph(g, ir, Color.White, 0f);
+        }
+        finally { g.SmoothingMode = old; }
+    }
+
+    void DrawTodoCalendarGlyph(Graphics g, RectangleF ir, Color col, float dy)
+    {
+        float x = ir.X, y = ir.Y + dy, w = ir.Width, h = ir.Height;
+        RectangleF bodyF = new RectangleF(x + w * 0.08f, y + h * 0.17f, w * 0.84f, h * 0.75f);
+        Rectangle bodyR = Rectangle.Round(bodyF);
+        float sw = Math.Max(1.2f, Sf(1.35f));
+        using (GraphicsPath bp = HubForm.RoundedPath(bodyR, Math.Max(2, (int)Math.Round(w * 0.16f))))
+        {
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(38, col.R, col.G, col.B))) g.FillPath(fill, bp);
+            using (Pen pen = new Pen(col, sw)) { pen.LineJoin = LineJoin.Round; g.DrawPath(pen, bp); }
+        }
+        using (Pen pen = new Pen(col, sw))
+        {
+            pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+            g.DrawLine(pen, x + w * 0.30f, y + h * 0.05f, x + w * 0.30f, y + h * 0.23f);
+            g.DrawLine(pen, x + w * 0.70f, y + h * 0.05f, x + w * 0.70f, y + h * 0.23f);
+            g.DrawLine(pen, x + w * 0.10f, y + h * 0.40f, x + w * 0.90f, y + h * 0.40f);
+        }
+        using (SolidBrush db = new SolidBrush(Color.FromArgb(230, col.R, col.G, col.B)))
+        {
+            float dd = Math.Max(1.4f, w * 0.105f);
+            float ddy = y + h * 0.58f;
+            g.FillEllipse(db, x + w * 0.29f - dd / 2f, ddy, dd, dd);
+            g.FillEllipse(db, x + w * 0.50f - dd / 2f, ddy, dd, dd);
+            g.FillEllipse(db, x + w * 0.71f - dd / 2f, ddy, dd, dd);
+        }
     }
 
     void DrawTodoCard(Graphics g, Rectangle card, bool water, IslandPalette.Spec pal)
@@ -5492,10 +6373,31 @@ void ShowItemMenu(HitItem h)
         });
     }
 
-    void PaintTodoPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top)
+    void PaintTodoPage(Graphics g, Rectangle r, IslandPalette.Spec pal, int left, int right, int top, Point mp)
     {
         int en = (AppData.RemindActivity ? 1 : 0) + (AppData.RemindWater ? 1 : 0);
-        DrawPageHeader(g, left, right - S(32), top, I18n.T("islandPageTodoTitle"), I18n.T("islandPageTodoSub"), I18n.F("islandPageEnabledFmt", en), false, pal);
+        string pillText = I18n.F("islandPageEnabledFmt", en);
+        int headerRight = right - S(32);
+        DrawPageHeader(g, left, headerRight, top, I18n.T("islandPageTodoTitle"), I18n.T("islandPageTodoSub"), pillText, false, pal);
+
+        // 页头「打开日历」小图标：排在状态胶囊左侧，悬停显示提示
+        int pillW;
+        using (Font fp = F(10f, FontStyle.Regular)) pillW = (int)Math.Ceiling(MW(g, pillText, fp)) + S(18);
+        int headerCy = top + S(11);
+        Rectangle calR = new Rectangle(headerRight - pillW - S(8) - S(26), headerCy - S(13), S(26), S(26));
+        Rectangle calHit = Rectangle.Inflate(calR, S(3), S(3));
+        bool calHover = calHit.Contains(mp);
+        DrawTodoCalendarButton(g, calR, pal, calHover);
+        AddHit(calHit, "todo_calendar", delegate
+        {
+            if (TodoCalendarJumpForProbe != null) TodoCalendarJumpForProbe();
+            if (AppData.EventsEnabled && TrayApp.Current != null)
+            {
+                TrayApp.Current.OpenCalendar();
+                CollapseNow();
+            }
+        });
+
         int gap = S(14);
         int cw = (right - left - gap) / 2;
         int cardH = Math.Min(S(139), r.Bottom - S(14) - (top + S(31)));
@@ -5513,6 +6415,7 @@ void ShowItemMenu(HitItem h)
                 Txt(g, s, f, pal.Sub, left + (right - left - tw) / 2f, r.Bottom - S(16));
             }
         }
+        if (calHover) DrawTipBox(g, I18n.T("islandTodoCalendarTip"), calR, pal);
     }
 
     // ---- 岛内页：天气（今日时段 / 未来 7 天）----
@@ -5704,7 +6607,7 @@ void ShowItemMenu(HitItem h)
     static bool OutfitRainy(CsWeatherInfo w) { return WeatherRainLikely(w); }
 
     // 指定日期的出行建议：今天沿用实时/逐小时判断；未来某天按当日天气码与当日最高紫外线
-    static bool WeatherRainLikelyDay(CsWeatherInfo w, CsDay d, bool today)
+    public static bool WeatherRainLikelyDay(CsWeatherInfo w, CsDay d, bool today)
     {
         if (today)
         {
@@ -5716,7 +6619,7 @@ void ShowItemMenu(HitItem h)
         return IsRainCode(d.Code) || d.Glyph == "☂" || d.Glyph == "⚡";
     }
 
-    static bool SunUmbrellaRecommendedDay(CsWeatherInfo w, CsDay d, bool today)
+    public static bool SunUmbrellaRecommendedDay(CsWeatherInfo w, CsDay d, bool today)
     {
         if (today) return SunUmbrellaRecommended(w);
         if (d == null || d.UvMax < 0) return false;
@@ -6212,10 +7115,10 @@ void ShowItemMenu(HitItem h)
         Color fill = Color.FromArgb(64, 255, 255, 255);
         float sw = Math.Max(1.1f, Sf(1.35f));
         float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f;
-        if (kind == "umbrella")
+        if (kind == "umbrella" || kind == "sunhat")
         {
             RectangleF ib = new RectangleF(box.X + box.Width * 0.15f, box.Y + box.Height * 0.13f, box.Width * 0.70f, box.Height * 0.70f);
-            DrawOutfitItem(g, ib, "umbrella", fill, stroke);
+            DrawOutfitItem(g, ib, kind, fill, stroke);
         }
         else if (kind == "sun")
         {
@@ -6293,7 +7196,9 @@ void ShowItemMenu(HitItem h)
         string aSub = (hasAqi && w.Pm25 >= 0) ? I18n.F("islandAdvicePmFmt", w.Pm25.ToString()) : "";
 
         int segW = area.Width / 3;
-        string[] kinds = { "umbrella", "sun", "air" };
+        // 晴雨防护图标随建议切换：下雨用雨伞，强紫外线用遮阳帽（文案同时给出遮阳帽/口罩，也可带太阳伞）
+        string guardKind = rainy ? "umbrella" : (sunUmb ? "sunhat" : "umbrella");
+        string[] kinds = { guardKind, "sun", "air" };
         Color[] tints = { uTint, uvTint, aTint };
         string[] titles = { I18n.T("islandAdviceUmbrellaTitle"), I18n.T("islandAdviceUvTitle"), I18n.T("islandAdviceAirTitle") };
         string[] vals = { uVal, uvVal, aVal };
@@ -6642,7 +7547,7 @@ void ShowItemMenu(HitItem h)
         tagSlots.Clear();
 
         if (modulePage == "music") PaintMusicPage(g, r, pal, left, right, top, mp);
-        else if (modulePage == "todo") PaintTodoPage(g, r, pal, left, right, top);
+        else if (modulePage == "todo") PaintTodoPage(g, r, pal, left, right, top, mp);
         else if (modulePage == "weather") PaintWeatherPage(g, r, pal, left, right, top);
         else if (msgCenterOpen) PaintMsgCenterPage(g, r, pal, left, right, top);
         else PaintGridPage(g, r, pal, left, right, top, mp);

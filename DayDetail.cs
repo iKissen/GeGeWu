@@ -1,9 +1,359 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using DesktopGrids;
+
+// 日历天气：按选中日期构建当日天气快照（分时段 / 防护建议 / 紫外线 / 空气质量）
+class DayWeatherHour
+{
+    public string TimeLabel = "";
+    public string Glyph = "";
+    public string Temp = "";
+    public int Precip;
+    public bool IsNow;
+}
+
+class DayWeatherInfo
+{
+    public DateTime Date;
+    public bool Available;
+    public bool IsToday;
+    public string Glyph = "☀";
+    public string Text = "";
+    public string Temp = "";
+    public double Hi = -999, Lo = -999;
+    public bool HasHourly;
+    public List<DayWeatherHour> Hours = new List<DayWeatherHour>();
+    public bool Rainy;
+    public bool SunProtect;
+    public string AdviceValue = "";
+    public string AdviceSub = "";
+    public bool HasUv;
+    public double UvShown = -1;
+    public double UvMax = -1;
+    public string UvKey = "";
+    public bool HasAqi;
+    public int Aqi = -1;
+    public int Pm25 = -1;
+    public string AqiKey = "";
+    public string City = "";
+}
+
+static class CalendarWeather
+{
+    static string Num(double v) { return Math.Round(v).ToString("0", System.Globalization.CultureInfo.InvariantCulture); }
+    static string Deg(double v) { return Num(v) + "°"; }
+
+    static CsDay FindDay(CsWeatherInfo w, DateTime date)
+    {
+        if (w == null || w.Daily == null) return null;
+        foreach (CsDay d in w.Daily)
+            if (d.Date.Date == date.Date) return d;
+        return null;
+    }
+
+    public static DayWeatherInfo Build(CsWeatherInfo w, DateTime day)
+    {
+        DateTime date = day.Date;
+        DateTime today = DateTime.Today;
+        DayWeatherInfo info = new DayWeatherInfo();
+        info.Date = date;
+        info.IsToday = date == today;
+        if (w == null) return info;
+        // 仅当天及未来 7 天提供天气联动；历史日期不借用今日天气
+        if (date < today || date > today.AddDays(7)) return info;
+        CsDay d = FindDay(w, date);
+        if (!info.IsToday && d == null) return info;
+        info.Available = true;
+        info.City = w.City ?? "";
+        if (info.IsToday)
+        {
+            info.Glyph = string.IsNullOrEmpty(w.Glyph) ? (d != null ? d.Glyph : "☀") : w.Glyph;
+            info.Text = w.Text ?? "";
+            info.Temp = w.Temp ?? "";
+            if (d != null) { info.Hi = d.Hi; info.Lo = d.Lo; }
+        }
+        else
+        {
+            info.Glyph = d.Glyph;
+            info.Text = CsWeather.TextFor(d.Code);
+            info.Hi = d.Hi; info.Lo = d.Lo;
+            info.Temp = Deg(d.Hi) + " / " + Deg(d.Lo);
+        }
+        // 防护建议（与灵动岛一致）
+        info.Rainy = IslandForm.WeatherRainLikelyDay(w, d, info.IsToday);
+        info.SunProtect = !info.Rainy && IslandForm.SunUmbrellaRecommendedDay(w, d, info.IsToday);
+        info.AdviceValue = I18n.T(info.Rainy ? "islandAdviceUmbrellaRain" : (info.SunProtect ? "islandAdviceUmbrellaSun" : "islandAdviceUmbrellaNone"));
+        info.AdviceSub = I18n.T(info.Rainy ? "islandAdviceUmbrellaRainSub" : (info.SunProtect ? "islandAdviceUmbrellaSunSub" : "islandAdviceUmbrellaNoneSub"));
+        // 紫外线（今天实时 + 今日最高；未来日取当日最高）
+        if (info.IsToday)
+        {
+            double uvShow = w.Uv >= 0 ? w.Uv : w.UvMax;
+            double uvMax = w.UvMax >= 0 ? w.UvMax : (d != null ? d.UvMax : -1);
+            if (uvShow >= 0)
+            {
+                info.HasUv = true;
+                info.UvShown = uvShow;
+                info.UvMax = uvMax;
+                info.UvKey = IslandForm.UvLevelKey(uvShow);
+            }
+        }
+        else if (d != null && d.UvMax >= 0)
+        {
+            info.HasUv = true;
+            info.UvShown = d.UvMax;
+            info.UvMax = d.UvMax;
+            info.UvKey = IslandForm.UvLevelKey(d.UvMax);
+        }
+        // 空气质量（今天取实时 current；未来日取当日小时最大值聚合；无数据则暂无）
+        if (info.IsToday)
+        {
+            if (w.Aqi >= 0)
+            {
+                info.HasAqi = true;
+                info.Aqi = w.Aqi;
+                info.Pm25 = w.Pm25;
+                info.AqiKey = IslandForm.AqiLevelKey(w.Aqi);
+            }
+        }
+        else if (d != null && d.Aqi >= 0)
+        {
+            info.HasAqi = true;
+            info.Aqi = d.Aqi;
+            info.Pm25 = d.Pm25;
+            info.AqiKey = IslandForm.AqiLevelKey(d.Aqi);
+        }
+        // 分时段：每 3 小时一格（00/03/06/.../21），只取所选日期
+        if (w.Hourly != null)
+        {
+            int[] marks = { 0, 3, 6, 9, 12, 15, 18, 21 };
+            int nowH = DateTime.Now.Hour;
+            for (int k = 0; k < marks.Length; k++)
+            {
+                int target = marks[k];
+                CsHour hit = null;
+                for (int i = 0; i < w.Hourly.Count; i++)
+                {
+                    CsHour h = w.Hourly[i];
+                    if (h.Time.Date == date && h.Time.Hour == target) { hit = h; break; }
+                }
+                if (hit == null) continue;
+                DayWeatherHour dh = new DayWeatherHour();
+                dh.TimeLabel = target.ToString("00", System.Globalization.CultureInfo.InvariantCulture) + ":00";
+                dh.Glyph = string.IsNullOrEmpty(hit.Glyph) ? "☀" : hit.Glyph;
+                dh.Temp = hit.Temp;
+                dh.Precip = hit.Precip;
+                dh.IsNow = info.IsToday && nowH >= target && nowH < target + 3;
+                info.Hours.Add(dh);
+            }
+            info.HasHourly = info.Hours.Count > 0;
+        }
+        return info;
+    }
+}
+
+// 日历右上：当日天气预报卡片绘制
+static class CalendarWeatherPaint
+{
+    public static int BlockHeight() { return Dpi.S(164); }
+
+    public static void DrawGlyph(Graphics g, string glyph, RectangleF r, float px, Color color)
+    {
+        if (string.IsNullOrEmpty(glyph)) glyph = "☀";
+        using (Font f = new Font("Segoe UI Symbol", px, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (SolidBrush b = new SolidBrush(color))
+        using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            g.DrawString(glyph, f, b, r, sf);
+    }
+
+    static Color AdviceColor(DayWeatherInfo wi)
+    {
+        if (wi.Rainy) return Color.FromArgb(58, 132, 210);
+        if (wi.SunProtect) return Color.FromArgb(230, 140, 40);
+        return Color.FromArgb(58, 162, 128);
+    }
+
+    static Color UvColor(string key)
+    {
+        switch (key)
+        {
+            case "low": return Color.FromArgb(58, 168, 112);
+            case "moderate": return Color.FromArgb(214, 158, 40);
+            case "high": return Color.FromArgb(232, 124, 44);
+            case "veryhigh": return Color.FromArgb(220, 68, 64);
+            case "extreme": return Color.FromArgb(146, 72, 190);
+            default: return Color.FromArgb(150, 150, 150);
+        }
+    }
+
+    static Color AqiColor(string key)
+    {
+        switch (key)
+        {
+            case "excellent": return Color.FromArgb(48, 164, 112);
+            case "good": return Color.FromArgb(126, 170, 62);
+            case "light": return Color.FromArgb(220, 160, 48);
+            case "moderate": return Color.FromArgb(226, 110, 56);
+            case "heavy": return Color.FromArgb(196, 64, 90);
+            case "severe": return Color.FromArgb(132, 62, 138);
+            default: return Color.FromArgb(150, 150, 150);
+        }
+    }
+
+    public static void Paint(Graphics g, Rectangle r, DayWeatherInfo wi, WidgetPalette p)
+    {
+        if (r.Width < 60 || r.Height < 30) return;
+        if (wi == null) wi = new DayWeatherInfo();
+        Color accent = p.Accent;
+        using (GraphicsPath path = WidgetTheme.Round(new Rectangle(r.X, r.Y, r.Width - 1, r.Height - 1), Dpi.S(12)))
+        {
+            using (SolidBrush bg = new SolidBrush(Color.FromArgb(232, 255, 255, 255)))
+                g.FillPath(bg, path);
+            using (Pen pen = new Pen(Color.FromArgb(46, accent), 1f))
+                g.DrawPath(pen, path);
+        }
+        int pad = Dpi.S(10);
+        Rectangle inner = new Rectangle(r.X + pad, r.Y + pad, r.Width - pad * 2, r.Height - pad * 2);
+        Color ink = p.ListText;
+        Color soft = Color.FromArgb(150, ink);
+        if (!wi.Available)
+        {
+            using (Font f = new Font("Microsoft YaHei", Dpi.S(12), FontStyle.Regular, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, I18n.T("calWeatherNoData"), f, inner, soft,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            return;
+        }
+
+        int topH = Dpi.S(20);
+        int gap1 = Dpi.S(5);
+        int hourH = Dpi.S(60);
+        int gap2 = Dpi.S(6);
+        int metH = inner.Height - topH - gap1 - hourH - gap2;
+
+        // 顶部：图标 + 天气 + 温度 / 当天高低温
+        Rectangle topR = new Rectangle(inner.X, inner.Y, inner.Width, topH);
+        RectangleF glyphR = new RectangleF(topR.X, topR.Y, Dpi.S(22), topH);
+        DrawGlyph(g, wi.Glyph, glyphR, Dpi.S(18), Color.FromArgb(68, 104, 146));
+        using (Font condF = new Font("Microsoft YaHei", Dpi.S(12), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (Font tempF = new Font("Microsoft YaHei", Dpi.S(14), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (Font hiF = new Font("Microsoft YaHei", Dpi.S(11), FontStyle.Bold, GraphicsUnit.Pixel))
+        {
+            string cond = string.IsNullOrEmpty(wi.Text) ? "" : wi.Text;
+            int condX = topR.X + Dpi.S(24);
+            int condW = wi.IsToday ? Dpi.S(44) : Dpi.S(120);
+            TextRenderer.DrawText(g, cond, condF, new Rectangle(condX, topR.Y, condW, topH), ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            string temp = wi.IsToday ? wi.Temp : "";
+            if (!string.IsNullOrEmpty(temp))
+                TextRenderer.DrawText(g, temp, tempF, new Rectangle(condX + Dpi.S(48), topR.Y, Dpi.S(64), topH), Color.FromArgb(52, 88, 132),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            string right = "";
+            if (wi.IsToday)
+            {
+                if (wi.Hi > -900 && wi.Lo > -900)
+                    right = I18n.F("calWeatherHiLoFmt", Math.Round(wi.Hi).ToString("0") + "°", Math.Round(wi.Lo).ToString("0") + "°");
+            }
+            else
+            {
+                right = (Math.Round(wi.Hi).ToString("0") + "° / " + Math.Round(wi.Lo).ToString("0") + "°");
+            }
+            if (!string.IsNullOrEmpty(right))
+                TextRenderer.DrawText(g, right, hiF, new Rectangle(topR.X + Dpi.S(150), topR.Y, Math.Max(Dpi.S(40), topR.Width - Dpi.S(150)), topH), ink,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+        }
+
+        // 分时段 8 格
+        Rectangle hr = new Rectangle(inner.X, inner.Y + topH + gap1, inner.Width, hourH);
+        if (!wi.HasHourly)
+        {
+            using (Font f = new Font("Microsoft YaHei", Dpi.S(11), FontStyle.Regular, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, I18n.T("calWeatherHourlyNoData"), f, hr, soft,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+        else
+        {
+            int n = wi.Hours.Count;
+            int gap = Dpi.S(4);
+            int tw = Math.Max(Dpi.S(28), (hr.Width - gap * (n - 1)) / Math.Max(1, n));
+            int totalW = tw * n + gap * (n - 1);
+            int sx = hr.X + Math.Max(0, (hr.Width - totalW) / 2);
+            using (Font timeF = new Font("Microsoft YaHei", Dpi.S(9), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font tempF = new Font("Microsoft YaHei", Dpi.S(11), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font rainF = new Font("Microsoft YaHei", Dpi.S(9), FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    DayWeatherHour dh = wi.Hours[i];
+                    Rectangle tile = new Rectangle(sx + i * (tw + gap), hr.Y, tw, hr.Height);
+                    using (GraphicsPath tp = WidgetTheme.Round(tile, Dpi.S(7)))
+                    {
+                        using (SolidBrush tb = new SolidBrush(dh.IsNow ? Color.FromArgb(34, 70, 118, 196) : Color.FromArgb(18, 70, 110, 160)))
+                            g.FillPath(tb, tp);
+                        if (dh.IsNow)
+                            using (Pen tpen = new Pen(Color.FromArgb(120, 70, 118, 196), 1f)) g.DrawPath(tpen, tp);
+                    }
+                    Color timeC = dh.IsNow ? Color.FromArgb(46, 94, 168) : soft;
+                    TextRenderer.DrawText(g, dh.TimeLabel, timeF, new Rectangle(tile.X, tile.Y + Dpi.S(2), tile.Width, Dpi.S(13)), timeC,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    DrawGlyph(g, dh.Glyph, new RectangleF(tile.X, tile.Y + Dpi.S(14), tile.Width, Dpi.S(19)), Dpi.S(16), Color.FromArgb(70, 104, 146));
+                    TextRenderer.DrawText(g, dh.Temp, tempF, new Rectangle(tile.X, tile.Y + Dpi.S(31), tile.Width, Dpi.S(15)), ink,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                    if (dh.Precip > 0)
+                        TextRenderer.DrawText(g, dh.Precip.ToString() + "%", rainF, new Rectangle(tile.X, tile.Y + Dpi.S(46), tile.Width, Dpi.S(13)), Color.FromArgb(68, 128, 202),
+                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+            }
+        }
+
+        // 底部三列：防护建议 / 紫外线 / 空气质量
+        Rectangle mr = new Rectangle(inner.X, hr.Bottom + gap2, inner.Width, metH);
+        int colW = mr.Width / 3;
+        using (Pen sep = new Pen(Color.FromArgb(24, accent), 1f))
+        {
+            g.DrawLine(sep, mr.X + colW, mr.Y + Dpi.S(2), mr.X + colW, mr.Bottom - Dpi.S(2));
+            g.DrawLine(sep, mr.X + colW * 2, mr.Y + Dpi.S(2), mr.X + colW * 2, mr.Bottom - Dpi.S(2));
+        }
+        string uvVal = wi.HasUv
+            ? I18n.F("islandAdviceUvValueFmt", Math.Round(wi.UvShown).ToString("0"), I18n.T("islandAdviceUv_" + wi.UvKey))
+            : I18n.T("islandAdviceNoData");
+        string uvSub = wi.HasUv && wi.UvMax >= 0
+            ? I18n.F(wi.IsToday ? "islandAdviceUvMaxFmt" : "calWeatherUvMaxFmt", Math.Round(wi.UvMax).ToString("0"))
+            : "";
+        string aqiVal = wi.HasAqi
+            ? I18n.F("islandAdviceAqiValueFmt", I18n.T("islandAdviceAqi_" + wi.AqiKey), wi.Aqi.ToString())
+            : I18n.T("islandAdviceNoData");
+        string aqiSub = (wi.HasAqi && wi.Pm25 >= 0) ? I18n.F("islandAdvicePmFmt", wi.Pm25.ToString()) : "";
+        DrawMetric(g, new Rectangle(mr.X, mr.Y, colW - Dpi.S(6), mr.Height),
+            I18n.T("islandAdviceUmbrellaTitle"), wi.AdviceValue, wi.AdviceSub,
+            AdviceColor(wi), ink, soft);
+        DrawMetric(g, new Rectangle(mr.X + colW + Dpi.S(6), mr.Y, colW - Dpi.S(12), mr.Height),
+            I18n.T("islandAdviceUvTitle"), uvVal, uvSub,
+            wi.HasUv ? UvColor(wi.UvKey) : Color.FromArgb(150, 150, 150), ink, soft);
+        DrawMetric(g, new Rectangle(mr.X + colW * 2 + Dpi.S(6), mr.Y, colW - Dpi.S(6), mr.Height),
+            I18n.T("islandAdviceAirTitle"), aqiVal, aqiSub,
+            wi.HasAqi ? AqiColor(wi.AqiKey) : Color.FromArgb(150, 150, 150), ink, soft);
+    }
+
+    static void DrawMetric(Graphics g, Rectangle r, string title, string value, string sub, Color tint, Color ink, Color soft)
+    {
+        using (SolidBrush dot = new SolidBrush(tint))
+            g.FillEllipse(dot, r.X, r.Y + Dpi.S(4), Dpi.S(6), Dpi.S(6));
+        using (Font titleF = new Font("Microsoft YaHei", Dpi.S(9), FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font valF = new Font("Microsoft YaHei", Dpi.S(12), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (Font subF = new Font("Microsoft YaHei", Dpi.S(9), FontStyle.Regular, GraphicsUnit.Pixel))
+        {
+            TextRenderer.DrawText(g, title, titleF, new Rectangle(r.X + Dpi.S(10), r.Y, r.Width - Dpi.S(10), Dpi.S(15)), soft,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, value, valF, new Rectangle(r.X + Dpi.S(10), r.Y + Dpi.S(16), r.Width - Dpi.S(10), Dpi.S(18)), ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            if (!string.IsNullOrEmpty(sub))
+                TextRenderer.DrawText(g, sub, subF, new Rectangle(r.X + Dpi.S(10), r.Y + Dpi.S(35), r.Width - Dpi.S(10), Dpi.S(15)), soft,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+        }
+    }
+}
 
 // 日历右上：当天详情（背景图 + 排版 + 滚动）
 class DayDetailPanel : Control
@@ -11,6 +361,7 @@ class DayDetailPanel : Control
     public DateTime Day = DateTime.Today;
     public List<CalEvent> DayEvents = new List<CalEvent>();
     public string Weather = "";
+    public DayWeatherInfo WeatherInfo;
     public string HistoryCaption = "";
     public WidgetPalette Palette;
     public int Highlight = -1;
@@ -22,6 +373,8 @@ class DayDetailPanel : Control
         public Color Color;
         public int Gap;
         public int Indent;
+        public string Kind = "";
+        public int FixedH;
     }
 
     readonly List<Block> blocks = new List<Block>();
@@ -35,10 +388,22 @@ class DayDetailPanel : Control
         BackColor = Color.Transparent;
     }
 
+    public void SetDay(DateTime day, List<CalEvent> evs, DayWeatherInfo weather)
+    {
+        Day = day;
+        DayEvents = evs ?? new List<CalEvent>();
+        WeatherInfo = weather;
+        Weather = "";
+        scroll = 0;
+        Build();
+        Invalidate();
+    }
+
     public void SetDay(DateTime day, List<CalEvent> evs, string weather)
     {
         Day = day;
         DayEvents = evs ?? new List<CalEvent>();
+        WeatherInfo = null;
         Weather = weather ?? "";
         scroll = 0;
         Build();
@@ -64,6 +429,17 @@ class DayDetailPanel : Control
         string[] wd = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
         Add(Day.ToString("M月d日"), new Font("Microsoft YaHei", 20f, FontStyle.Bold), ink, 0, 0);
         Add(Day.ToString("yyyy") + " · " + wd[(int)Day.DayOfWeek], new Font("Microsoft YaHei", 9f), soft, 2, 2);
+        if (WeatherInfo != null)
+        {
+            Block wb = new Block();
+            wb.Kind = "weather";
+            wb.Gap = 10;
+            wb.Indent = 0;
+            wb.FixedH = CalendarWeatherPaint.BlockHeight();
+            blocks.Add(wb);
+            // 该日天气卡片已替代旧的一行天气文本
+            Weather = "";
+        }
 
         if (DayEvents.Count == 0)
             Add(I18n.T("calNoEvent"), new Font("Microsoft YaHei", 12f, FontStyle.Bold), ink, 12, 0);
@@ -114,6 +490,13 @@ class DayDetailPanel : Control
         {
             y += b.Gap;
             int w = TextWidth - b.Indent;
+            if (b.Kind == "weather")
+            {
+                if (y + b.FixedH >= 0 && y <= Height)
+                    CalendarWeatherPaint.Paint(g, new Rectangle(PadX + b.Indent, y, w, b.FixedH), WeatherInfo, p);
+                y += b.FixedH;
+                continue;
+            }
             Size sz = TextRenderer.MeasureText(g, b.Text, b.Font, new Size(w, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
             if (y + sz.Height >= 0 && y <= Height)
                 TextRenderer.DrawText(g, b.Text, b.Font, new Rectangle(PadX + b.Indent, y, w, sz.Height), b.Color,
