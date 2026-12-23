@@ -44,6 +44,39 @@ namespace GeGeWuSetup
             }
         }
 
+        // 自动更新：读取现有安装位置与开机启动/桌面快捷方式状态，原地静默覆盖程序文件并保留用户数据
+        public static string InstalledDir()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(UninstKey, false))
+                {
+                    if (k != null)
+                    {
+                        string s = (k.GetValue("InstallLocation") as string ?? "").Trim();
+                        if (s.Length > 0) return s;
+                    }
+                }
+            }
+            catch { }
+            return DefaultDir;
+        }
+
+        public static bool InstalledAutoStart()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+                    return k != null && k.GetValue(RunName) != null;
+            }
+            catch { return false; }
+        }
+
+        public static bool InstalledDesktopShortcut()
+        {
+            try { return File.Exists(DesktopLnk); } catch { return false; }
+        }
+
         public static string StartMenuLnk
         {
             get
@@ -84,10 +117,29 @@ namespace GeGeWuSetup
             return true;
         }
 
-        public static void KillApp()
+        public static void KillApp() { KillApp(false); }
+
+        public static void KillApp(bool updateMode)
         {
-            // 发布包可能改名为 GeGeWu.exe，进程名与主程序候选名相同；先排除安装包自身，避免静默退出
             int selfPid = Process.GetCurrentProcess().Id;
+            if (updateMode)
+            {
+                // 自动更新：先结束守护进程，避免主程序被杀时把已收纳的方格文件恢复到桌面；新版启动后继续使用原方格
+                foreach (Process p in Process.GetProcessesByName("GeGeWuGuard"))
+                {
+                    try { p.Kill(); p.WaitForExit(2000); } catch { }
+                }
+                foreach (string n in new string[] { "GeGeWu", "格格坞" })
+                {
+                    foreach (Process p in Process.GetProcessesByName(n))
+                    {
+                        if (p.Id == selfPid) continue;
+                        try { p.Kill(); p.WaitForExit(3000); } catch { }
+                    }
+                }
+                return;
+            }
+            // 发布包可能改名为 GeGeWu.exe，进程名与主程序候选名相同；先排除安装包自身，避免静默退出
             foreach (string n in new string[] { "GeGeWu", "格格坞" })
             {
                 foreach (Process p in Process.GetProcessesByName(n))
@@ -220,6 +272,11 @@ namespace GeGeWuSetup
 
         public static string Install(string dir, bool autostart, bool desktop, out string msg, ProgressHandler progress)
         {
+            return Install(dir, autostart, desktop, out msg, progress, false);
+        }
+
+        public static string Install(string dir, bool autostart, bool desktop, out string msg, ProgressHandler progress, bool updateMode)
+        {
             msg = "";
             try
             {
@@ -227,7 +284,7 @@ namespace GeGeWuSetup
                 string rtErr;
                 if (!EnsureRuntime(progress, out rtErr)) { msg = rtErr; return "fail"; }
                 Report(progress, 3, "正在准备安装环境…");
-                KillApp();
+                KillApp(updateMode);
                 Report(progress, 12, "正在创建安装目录…");
                 Directory.CreateDirectory(dir);
                 string mainPath = Path.Combine(dir, MainExe);
@@ -1986,6 +2043,19 @@ namespace GeGeWuSetup
 
     static class Program
     {
+        static string ArgValue(string[] args, string prefix)
+        {
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    string v = args[i].Substring(prefix.Length).Trim().Trim('"');
+                    if (v.Length > 0) return v;
+                }
+            }
+            return "";
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -1995,6 +2065,55 @@ namespace GeGeWuSetup
                 Application.SetCompatibleTextRenderingDefault(false);
 
                 bool silent = Array.IndexOf(args, "/S") >= 0;
+                bool update = Array.IndexOf(args, "/UPDATE") >= 0;
+                if (update)
+                {
+                    // 自动更新：不显示安装向导，原地静默覆盖程序目录，只弹出更新结果
+                    string dir = ArgValue(args, "/DIR=");
+                    if (dir.Length == 0) dir = Inst.InstalledDir();
+                    bool autostart = Inst.InstalledAutoStart();
+                    bool desktop = Inst.InstalledDesktopShortcut();
+                    bool quiet = Array.IndexOf(args, "/QUIET") >= 0;
+                    bool noLaunch = Array.IndexOf(args, "/NOLAUNCH") >= 0;
+                    string msg;
+                    string r = Inst.Install(dir, autostart, desktop, out msg, null, true);
+                    try
+                    {
+                        File.AppendAllText(Inst.LogPath, DateTime.Now + " update " + r + " " + msg + " -> " + dir + "\r\n", Encoding.UTF8);
+                    }
+                    catch { }
+                    string mainPath = Path.Combine(dir, Inst.MainExe);
+                    bool launched = false;
+                    if (!noLaunch)
+                    {
+                        try
+                        {
+                            if (!string.IsNullOrEmpty(mainPath) && File.Exists(mainPath))
+                            {
+                                ProcessStartInfo psi = new ProcessStartInfo(mainPath);
+                                psi.WorkingDirectory = dir;
+                                Process.Start(psi);
+                                launched = true;
+                            }
+                        }
+                        catch { }
+                    }
+                    if (!quiet)
+                    {
+                        if (r == "ok")
+                        {
+                            string body = "格格坞已更新到 v" + Inst.Ver + "。" + (launched ? "\n\n新版已自动启动。" : "");
+                            MessageBox.Show(body, "格格坞 更新完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            MessageBox.Show("更新失败：" + (string.IsNullOrEmpty(msg) ? "未知错误" : msg), "格格坞 更新失败",
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                    }
+                    Environment.ExitCode = r == "ok" ? 0 : 1;
+                    return;
+                }
                 if (silent)
                 {
                     string dir = Inst.DefaultDir;

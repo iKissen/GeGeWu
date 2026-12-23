@@ -111,8 +111,11 @@ namespace DesktopGrids
         public static bool DesktopShortcut = false;   // 是否在桌面创建快捷方式（默认不勾选）
 
         // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强（低占用：均为事件驱动或按需读取）=====
+        public const string DefaultUpdateUrl = "https://gitee.com/api/v5/repos/Kissen/GeGeWu/releases/latest";
         public static string AppVersion = "1.0.0 Beta";              // 本地版本号（关于页 / 检查更新比对）
-        public static string UpdateUrl = "";                    // 更新源：纯文本三行（版本号|更新日志|下载地址），空=未配置
+        public static string AppBuild = "20261223";             // 本地构建日期，与 Gitee 发行版 tag 的日期后缀比对
+        public static string UpdateUrl = DefaultUpdateUrl;      // 更新源：默认 Gitee 发行版 API；也兼容纯文本三行（版本号|更新日志|下载地址）
+        public static bool AutoUpdate = true;                   // 自动更新：启动后及定时静默检查，发现新版本自动下载安装
         public static bool RememberWindowPos = true;            // 窗口位置/尺寸记忆开关
         public static int ChatWinX = -1, ChatWinY = -1, ChatWinW = -1, ChatWinH = -1; // 聊天窗上次位置
         public static int CardRadius = 12;                      // 经典材质卡片圆角（px，4..28）
@@ -334,7 +337,8 @@ namespace DesktopGrids
                     }
                     // 主题三态：此前 Saved 却从不读取，导致用户选的深色/浅色重启后丢失
                     else if (k == "theme") { string v = p[1].Trim().ToLowerInvariant(); ThemeName = (v == "dark" || v == "light") ? v : "auto"; }
-                    else if (k == "updateUrl") UpdateUrl = p[1].Trim();
+                    else if (k == "updateUrl") { string uv = p[1].Trim(); UpdateUrl = uv.Length > 0 ? uv : DefaultUpdateUrl; }
+                    else if (k == "autoUpdate") AutoUpdate = p[1].Trim() != "0";
                     else if (k == "rememberWindowPos") RememberWindowPos = p[1].Trim() != "0";
                     else if (k == "chatWinX") { int v; if (int.TryParse(p[1].Trim(), out v)) ChatWinX = v; }
                     else if (k == "chatWinY") { int v; if (int.TryParse(p[1].Trim(), out v)) ChatWinY = v; }
@@ -549,6 +553,7 @@ namespace DesktopGrids
                 "lang=" + Lang + Environment.NewLine +
                 "theme=" + ThemeName + Environment.NewLine +
                 "updateUrl=" + UpdateUrl + Environment.NewLine +
+                "autoUpdate=" + (AutoUpdate ? "1" : "0") + Environment.NewLine +
                 "rememberWindowPos=" + (RememberWindowPos ? "1" : "0") + Environment.NewLine +
                 "chatWinX=" + ChatWinX + Environment.NewLine +
                 "chatWinY=" + ChatWinY + Environment.NewLine +
@@ -6099,7 +6104,7 @@ namespace DesktopGrids
             { "aboutEditionPersonal", "个人版", "Personal" },
             { "aboutContact",    "联系作者", "Contact author" },
             { "aboutAdvanced",   "高级", "Advanced" },
-            { "aboutAdvHint",    "检查更新 · 联系作者 · 卸载", "Update · Contact author · Uninstall" },
+            { "aboutAdvHint",    "联系作者 · 卸载", "Contact author · Uninstall" },
             { "aboutAuthorRole", "原创作者", "Author" },
             { "aboutAuthorName", "张庆彬", "Zhang Qingbin" },
             { "aboutAuthorEmailLabel", "邮箱", "Email" },
@@ -7063,11 +7068,21 @@ namespace DesktopGrids
             { "csFromChuanshu",  "来自格格传书", "from GeGe Messenger" },
             // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强 =====
             { "checkUpdate",     "检查更新", "Check for updates" },
+            { "autoUpdate",      "自动更新", "Auto-update" },
+            { "aboutUpdateTitle", "软件更新", "Software update" },
+            { "aboutUpdateHintFmt", "当前版本 v{0} · 默认检查 Gitee 发行版", "Current v{0} · checks Gitee releases by default" },
+            { "updateChecking",  "正在检查…", "Checking…" },
+            { "updateDownloading", "正在下载更新…", "Downloading update…" },
+            { "updateDownloadingPct", "正在下载 {0}%…", "Downloading {0}%…" },
+            { "updateApplying",  "正在安装更新…", "Installing update…" },
+            { "updateBusy",      "正在检查或安装更新，请稍候。", "An update check or install is already in progress." },
             { "updateNoSrc",     "未配置更新源。可在偏好设置里填写版本地址。", "No update source configured. Set a version URL in preferences." },
+            { "updateNoAsset",   "发行版中未找到安装包附件", "No installer asset found in this release" },
+            { "updateBadResponse", "更新源返回的内容无法识别", "The update source returned an unrecognized response" },
+            { "updateBadPackage", "下载的更新包无效", "The downloaded update package is invalid" },
             { "updateLatest",    "已是最新版本", "You are up to date" },
-            { "updateFound",     "发现新版本 {0}", "New version {0} available" },
             { "updateFail",      "检查更新失败：{0}", "Update check failed: {0}" },
-            { "updateGo",        "前往下载", "Download" },
+            { "updateInstallFail", "更新失败：{0}", "Update failed: {0}" },
             { "rememberPos",     "记住窗口位置与大小", "Remember window position & size" },
             { "appearanceEx",    "外观细节", "Appearance details" },
             { "cardRadius",      "卡片圆角", "Card corner radius" },
@@ -7101,7 +7116,7 @@ namespace DesktopGrids
             { "rulesEngine",     "条件联动", "Conditional rules" },
             { "rulesTip",        "格式：条件=值>动作;…  例：unread>3>闪动  多条件用分号隔开", "Format: condition=value>action;…  e.g. unread>3>flash" },
             { "rulesSaved",      "规则已保存", "Rules saved" },
-            { "updateSource",    "版本地址（纯文本三行：版本|日志|下载）", "Version URL (3 text lines: version|notes|download)" },
+            { "updateSource",    "更新源（默认 Gitee 发行版 API）", "Update source (default: Gitee releases API)" },
             { "preview",        "预览", "Preview" },
             { "previewTitle",   "预览", "Preview" },
             { "previewHint",    "← → 切换文件 · Esc 关闭", "← → switch file · Esc close" },
@@ -11195,6 +11210,7 @@ namespace DesktopGrids
         ToolStripMenuItem miTidy, miUndo, miLock, csRoot, miCsToggle, dmRoot, miDmProgress, miBox, miMusic, miEvents, miWeather, miIsland, miIslandPalette;
         bool fullscreenNow;
         System.Windows.Forms.Timer fullWatch;
+        System.Windows.Forms.Timer autoUpdateTimer;
         ShelfForm shelfForm;
         ClipHistoryForm clipForm;
         volatile bool displayChanged;
@@ -11335,6 +11351,16 @@ namespace DesktopGrids
                 Mem.Trim();
             };
             t1.Start();
+
+            // 自动更新：启动 15 秒后检查一次，之后每 6 小时检查一次；可在「设置 → 关于」关闭
+            autoUpdateTimer = new System.Windows.Forms.Timer();
+            autoUpdateTimer.Interval = 15000;
+            autoUpdateTimer.Tick += delegate
+            {
+                autoUpdateTimer.Interval = 6 * 60 * 60 * 1000;
+                try { UpdateService.AutoCheck(); } catch (Exception ex) { AppData.Log("自动更新调度异常：" + ex.Message); }
+            };
+            autoUpdateTimer.Start();
         }
 
         void RegisterHotkeys()
@@ -14302,55 +14328,251 @@ static class DesktopGuard
         }
     }
 
-    // 检查更新：仅用户手动点击时触发，短超时后台线程，无定时器/无轮询，退出即回收
+    // 检查更新：默认读取 Gitee 发行版 API，也兼容旧版纯文本三行更新源（版本|日志|下载地址）
     static class UpdateChecker
     {
-        public class Result { public bool Ok; public string Version; public string Notes; public string Url; public string Error; }
+        public const string GiteeReleaseApi = "https://gitee.com/api/v5/repos/Kissen/GeGeWu/releases/latest";
+        public class Result
+        {
+            public bool Ok;
+            public string Version;
+            public string Notes;
+            public string Url;
+            public string AssetName;
+            public string Error;
+        }
 
         public delegate void Done(Result r);
 
         public static void Check(Done done)
         {
             if (AppData.IntranetMode) { if (done != null) done(new Result { Error = I18n.T("netModeCheckUpdateBlocked") }); return; }
-            string url = AppData.UpdateUrl;
-            if (string.IsNullOrEmpty(url)) { if (done != null) done(new Result { Error = I18n.T("updateNoSrc") }); return; }
+            string url = (AppData.UpdateUrl ?? "").Trim();
+            if (url.Length == 0) url = AppData.DefaultUpdateUrl;
             Thread t = new Thread(delegate()
             {
-                Result r = new Result();
-                try
-                {
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                    req.Timeout = 6000; req.ReadWriteTimeout = 6000;
-                    req.UserAgent = "GeGeWu/" + AppData.AppVersion;
-                    req.Proxy = null;
-                    string text;
-                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                        text = sr.ReadToEnd();
-                    string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                    if (lines.Length == 0) throw new Exception("empty");
-                    r.Version = lines[0].Trim();
-                    r.Notes = lines.Length > 1 ? lines[1].Trim() : "";
-                    r.Url = lines.Length > 2 ? lines[2].Trim() : "";
-                    r.Ok = true;
-                }
-                catch (Exception ex) { r.Error = ex.Message; }
-                finally { if (done != null) done(r); }
+                Result r;
+                try { r = CheckSync(url); }
+                catch (Exception ex) { r = new Result { Error = ex.Message }; }
+                if (done != null) done(r);
             });
             t.IsBackground = true;
             t.Start();
         }
 
-        // 版本比较：a>b 返回正数；只比数字段，忽略 v 前缀与非数字后缀
+        public static void EnableTls()
+        {
+            try { ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | (SecurityProtocolType)3072; } catch { } // TLS 1.2（.NET 3.5 无枚举名，按数值启用）
+            try { ServicePointManager.SecurityProtocol = ServicePointManager.SecurityProtocol | (SecurityProtocolType)768; } catch { }
+        }
+
+        public static Result CheckSync(string url)
+        {
+            EnableTls();
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Timeout = 8000; req.ReadWriteTimeout = 10000;
+            req.UserAgent = "GeGeWu/" + AppData.AppVersion;
+            req.Accept = "application/json, text/plain, */*";
+            req.Proxy = null;
+            string text;
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                text = sr.ReadToEnd();
+            if (string.IsNullOrEmpty(text)) throw new Exception("empty");
+            string trimmed = text.TrimStart();
+            if (trimmed.StartsWith("{")) return ParseGiteeRelease(trimmed, IsWin7());
+            if (trimmed.StartsWith("["))
+            {
+                string first = FirstJsonObject(trimmed);
+                if (first != null) return ParseGiteeRelease(first, IsWin7());
+            }
+            // 兼容旧版纯文本更新源：三行（版本号、更新日志、下载地址）
+            string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0) throw new Exception("empty");
+            Result r = new Result();
+            r.Version = lines[0].Trim();
+            r.Notes = lines.Length > 1 ? lines[1].Trim() : "";
+            r.Url = lines.Length > 2 ? lines[2].Trim() : "";
+            r.Ok = true;
+            return r;
+        }
+
+        public static bool IsWin7()
+        {
+            try { Version v = Environment.OSVersion.Version; return v.Major == 6 && v.Minor == 1; }
+            catch { return false; }
+        }
+
+        public static Result ParseGiteeRelease(string json, bool win7)
+        {
+            string tag = JsonField(json, "tag_name");
+            string name = JsonField(json, "name");
+            string body = JsonField(json, "body");
+            string version = tag.Length > 0 ? tag : name;
+            if (version.Length == 0) throw new Exception(I18n.T("updateBadResponse"));
+
+            string assetName = "", assetUrl = "";
+            List<string> objs = JsonAssetObjects(json);
+            string[] prefs = win7
+                ? new string[] { "GeGeWu-Win7.exe", "GeGeWu.exe" }
+                : new string[] { "GeGeWu.exe", "GeGeWu-Win7.exe" };
+            for (int pi = 0; pi < prefs.Length && assetUrl.Length == 0; pi++)
+            {
+                for (int i = 0; i < objs.Count; i++)
+                {
+                    string nm = JsonField(objs[i], "name");
+                    string u = JsonField(objs[i], "browser_download_url");
+                    if (nm.Length > 0 && u.Length > 0 && string.Equals(nm, prefs[pi], StringComparison.OrdinalIgnoreCase))
+                    {
+                        assetName = nm; assetUrl = u; break;
+                    }
+                }
+            }
+            if (assetUrl.Length == 0)
+            {
+                for (int i = 0; i < objs.Count; i++)
+                {
+                    string nm = JsonField(objs[i], "name");
+                    string u = JsonField(objs[i], "browser_download_url");
+                    if (nm.Length > 0 && u.Length > 0 && nm.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                        && nm.IndexOf("GeGeWu", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        assetName = nm; assetUrl = u; break;
+                    }
+                }
+            }
+            if (assetUrl.Length == 0) throw new Exception(I18n.T("updateNoAsset"));
+            return new Result { Ok = true, Version = version, Notes = body, Url = assetUrl, AssetName = assetName };
+        }
+
+        static string FirstJsonObject(string s)
+        {
+            int start = s.IndexOf('{');
+            if (start < 0) return null;
+            int depth = 0; bool inStr = false, esc = false;
+            for (int i = start; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (inStr) { if (esc) esc = false; else if (c == '\\') esc = true; else if (c == '"') inStr = false; }
+                else
+                {
+                    if (c == '"') inStr = true;
+                    else if (c == '{') depth++;
+                    else if (c == '}') { depth--; if (depth == 0) return s.Substring(start, i - start + 1); }
+                }
+            }
+            return null;
+        }
+
+        static string JsonField(string json, string key)
+        {
+            if (string.IsNullOrEmpty(json)) return "";
+            string token = "\"" + key + "\"";
+            int pos = 0;
+            while (pos < json.Length)
+            {
+                int idx = json.IndexOf(token, pos, StringComparison.Ordinal);
+                if (idx < 0) return "";
+                int i = idx + token.Length;
+                while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+                if (i < json.Length && json[i] == ':')
+                {
+                    i++;
+                    while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+                    if (i < json.Length && json[i] == '"')
+                    {
+                        int end;
+                        return ReadJsonString(json, i, out end);
+                    }
+                }
+                pos = idx + token.Length;
+            }
+            return "";
+        }
+
+        static string ReadJsonString(string s, int quote, out int end)
+        {
+            StringBuilder sb = new StringBuilder();
+            int i = quote + 1;
+            while (i < s.Length)
+            {
+                char c = s[i++];
+                if (c == '"') { end = i; return sb.ToString(); }
+                if (c == '\\' && i < s.Length)
+                {
+                    char e = s[i++];
+                    if (e == 'n') sb.Append('\n');
+                    else if (e == 'r') sb.Append('\r');
+                    else if (e == 't') sb.Append('\t');
+                    else if (e == 'b') sb.Append('\b');
+                    else if (e == 'f') sb.Append('\f');
+                    else if (e == 'u' && i + 4 <= s.Length)
+                    {
+                        int code;
+                        if (int.TryParse(s.Substring(i, 4), System.Globalization.NumberStyles.HexNumber,
+                            System.Globalization.CultureInfo.InvariantCulture, out code))
+                            sb.Append((char)code);
+                        i += 4;
+                    }
+                    else sb.Append(e);
+                }
+                else sb.Append(c);
+            }
+            end = i;
+            return sb.ToString();
+        }
+
+        static List<string> JsonAssetObjects(string json)
+        {
+            List<string> list = new List<string>();
+            if (string.IsNullOrEmpty(json)) return list;
+            string token = "\"assets\"";
+            int pos = json.IndexOf(token, StringComparison.Ordinal);
+            if (pos < 0) return list;
+            int i = pos + token.Length;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            if (i >= json.Length || json[i] != ':') return list;
+            i++;
+            while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+            if (i >= json.Length || json[i] != '[') return list;
+            int depth = 0, objStart = -1; bool inStr = false, esc = false;
+            for (; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (inStr) { if (esc) esc = false; else if (c == '\\') esc = true; else if (c == '"') inStr = false; continue; }
+                if (c == '"') { inStr = true; continue; }
+                if (c == '[') { depth++; continue; }
+                if (c == ']') { depth--; if (depth == 0) break; continue; }
+                if (c == '{') { if (depth == 1) objStart = i; depth++; continue; }
+                if (c == '}') { depth--; if (depth == 1 && objStart >= 0) { list.Add(json.Substring(objStart, i - objStart + 1)); objStart = -1; } continue; }
+            }
+            return list;
+        }
+
+        // 版本比较：前 3 段版本号 + 第 4 段构建日期（如 20261223）；remote > local 返回正数
+        public static int CompareRelease(string remoteVersion, string localVersion, string localBuild)
+        {
+            int[] x = Parse(remoteVersion), y = Parse((localVersion ?? "") + "." + (localBuild ?? ""));
+            for (int i = 0; i < 4; i++) { if (x[i] != y[i]) return x[i] - y[i]; }
+            return 0;
+        }
+
+        public static int CompareWithLocal(string remoteVersion)
+        {
+            return CompareRelease(remoteVersion, AppData.AppVersion, AppData.AppBuild);
+        }
+
+        // 兼容旧探针：仅比前三段数字
         public static int Compare(string a, string b)
         {
             int[] x = Parse(a), y = Parse(b);
             for (int i = 0; i < 3; i++) { if (x[i] != y[i]) return x[i] - y[i]; }
             return 0;
         }
+
         static int[] Parse(string s)
         {
-            int[] v = new int[3];
+            int[] v = new int[4];
             if (string.IsNullOrEmpty(s)) return v;
             StringBuilder num = new StringBuilder();
             int k = 0;
@@ -14359,12 +14581,164 @@ static class DesktopGuard
                 if (c >= '0' && c <= '9') num.Append(c);
                 else
                 {
-                    if (num.Length > 0 && k < 3) { int.TryParse(num.ToString(), out v[k++]); num.Length = 0; }
-                    if (c == '.' && k >= 3) break;
+                    if (num.Length > 0 && k < 4) { int.TryParse(num.ToString(), out v[k++]); num.Length = 0; }
+                    if (k >= 4) break;
                 }
             }
-            if (num.Length > 0 && k < 3) int.TryParse(num.ToString(), out v[k]);
+            if (num.Length > 0 && k < 4) int.TryParse(num.ToString(), out v[k]);
             return v;
+        }
+    }
+
+    // 自动更新：下载 Gitee 发行包后调用安装包的 /S /UPDATE 静默原地更新，安装包只弹出更新结果
+    static class UpdateService
+    {
+        static int busy = 0;
+        public static Action<string, UpdateChecker.Result> ApplyHookForProbe;   // 探针用：拦截真实启动安装包
+        public static bool TryBegin() { return Interlocked.CompareExchange(ref busy, 1, 0) == 0; }
+        public static void End() { Interlocked.Exchange(ref busy, 0); }
+        public static bool IsBusyForProbe { get { return Interlocked.CompareExchange(ref busy, 0, 0) != 0; } }
+
+        static string AttemptFile { get { return Path.Combine(Path.Combine(AppData.Root, "update"), "auto_attempt.txt"); } }
+
+        static bool AutoAttemptRecent(string version)
+        {
+            try
+            {
+                if (!File.Exists(AttemptFile)) return false;
+                string[] p = File.ReadAllLines(AttemptFile, Encoding.UTF8);
+                if (p == null || p.Length < 2) return false;
+                if (!string.Equals((p[0] ?? "").Trim(), (version ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+                long ticks;
+                if (!long.TryParse((p[1] ?? "").Trim(), out ticks)) return false;
+                DateTime at = new DateTime(ticks, DateTimeKind.Utc);
+                return (DateTime.UtcNow - at).TotalHours < 6;
+            }
+            catch { return false; }
+        }
+
+        static void MarkAutoAttempt(string version)
+        {
+            try
+            {
+                string f = AttemptFile;
+                Directory.CreateDirectory(Path.GetDirectoryName(f));
+                File.WriteAllText(f, (version ?? "") + "\r\n" + DateTime.UtcNow.Ticks, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        public static void AutoCheck()
+        {
+            if (!AppData.AutoUpdate || AppData.IntranetMode) return;
+            if (!TryBegin()) return;
+            try
+            {
+                UpdateChecker.Check(delegate(UpdateChecker.Result r)
+                {
+                    if (r == null || !r.Ok)
+                    {
+                        End();
+                        AppData.Log("自动更新检查失败：" + (r == null ? "unknown" : r.Error));
+                        return;
+                    }
+                    if (UpdateChecker.CompareWithLocal(r.Version) <= 0) { End(); return; }
+                    if (AutoAttemptRecent(r.Version)) { End(); return; }
+                    MarkAutoAttempt(r.Version);
+                    ApplyAsync(r, null, delegate(string err)
+                    {
+                        if (!string.IsNullOrEmpty(err))
+                        {
+                            End();
+                            AppData.Log("自动更新失败：" + err);
+                        }
+                    });
+                });
+            }
+            catch (Exception ex) { End(); AppData.Log("自动更新异常：" + ex.Message); }
+        }
+
+        public static string DownloadInstaller(UpdateChecker.Result r, Action<int> progress)
+        {
+            if (r == null || string.IsNullOrEmpty(r.Url)) throw new Exception(I18n.T("updateBadPackage"));
+            string dir = Path.Combine(AppData.Root, "update");
+            Directory.CreateDirectory(dir);
+            string dest = Path.Combine(dir, "GeGeWu-update.exe");
+            try { if (File.Exists(dest)) File.Delete(dest); }
+            catch { dest = Path.Combine(dir, "GeGeWu-update-" + DateTime.Now.Ticks + ".exe"); }
+            string tmp = dest + ".tmp";
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            try
+            {
+                UpdateChecker.EnableTls();
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(r.Url);
+                req.Timeout = 15000; req.ReadWriteTimeout = 30000;
+                req.UserAgent = "GeGeWu/" + AppData.AppVersion;
+                req.Proxy = null;
+                req.AllowAutoRedirect = true;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream rs = resp.GetResponseStream())
+                using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+                {
+                    long total = resp.ContentLength;
+                    byte[] buf = new byte[65536];
+                    long got = 0; int lastPct = -5; int n;
+                    while ((n = rs.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        fs.Write(buf, 0, n);
+                        got += n;
+                        if (progress != null && total > 0)
+                        {
+                            int pct = (int)(got * 100 / total);
+                            if (pct >= lastPct + 5) { lastPct = pct; try { progress(Math.Min(100, pct)); } catch { } }
+                        }
+                    }
+                }
+                FileInfo fi = new FileInfo(tmp);
+                if (fi.Length < 100000) throw new Exception(I18n.T("updateBadPackage"));
+                using (FileStream chk = new FileStream(tmp, FileMode.Open, FileAccess.Read))
+                {
+                    int b0 = chk.ReadByte(), b1 = chk.ReadByte();
+                    if (b0 != 'M' || b1 != 'Z') throw new Exception(I18n.T("updateBadPackage"));
+                }
+                if (File.Exists(dest)) File.Delete(dest);
+                File.Move(tmp, dest);
+                if (progress != null) { try { progress(100); } catch { } }
+                return dest;
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
+
+        static void StartUpdateSetup(string path)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(path, "/S /UPDATE");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WorkingDirectory = Path.GetDirectoryName(path) ?? "";
+            Process.Start(psi);
+        }
+
+        // 调用方先 TryBegin()；成功启动安装包后保持 busy（主程序即将被安装包关闭），失败须 End()
+        public static void ApplyAsync(UpdateChecker.Result r, Action<int> progress, Action<string> onDone)
+        {
+            Thread t = new Thread(delegate()
+            {
+                string err = null;
+                try
+                {
+                    string path = DownloadInstaller(r, progress);
+                    if (ApplyHookForProbe != null) ApplyHookForProbe(path, r);
+                    else StartUpdateSetup(path);
+                }
+                catch (Exception ex) { err = ex.Message; }
+                if (onDone != null) { try { onDone(err); } catch { } }
+            });
+            t.IsBackground = true;
+            t.Start();
         }
     }
 
@@ -17011,8 +17385,50 @@ static class DesktopGuard
             Panel manualCard = BuildAboutEntry(rewardCard.Top + rewardCard.Height + Dpi.S(14), "aboutManualCard", "aboutManual", "aboutManualHint", "aboutManualButton",
                 delegate { using (UserManualForm mf = new UserManualForm()) mf.ShowDialog(this); });
 
+            // 软件更新：手动检查/安装 + 自动更新开关（常显，不再折叠进高级）
+            int updateTop = manualCard.Top + manualCard.Height + Dpi.S(14);
+            Panel updateCard = Card(updateTop, Dpi.S(74));
+            updateCard.Name = "aboutUpdateCard";
+            Label upTitle = new Label();
+            upTitle.Text = I18n.T("aboutUpdateTitle");
+            upTitle.Font = new Font("Microsoft YaHei", 10.5f, FontStyle.Bold);
+            upTitle.ForeColor = Theme.Text;
+            upTitle.AutoSize = true;
+            upTitle.Location = new Point(Dpi.S(22), Dpi.S(15));
+            updateCard.Controls.Add(upTitle);
+            Button chk = Ui.ModernButton(I18n.T("checkUpdate"), true);
+            chk.Name = "aboutUpdateButton";
+            chk.Size = new Size(Dpi.S(104), Dpi.S(36));
+            chk.Location = new Point(updateCard.Width - Dpi.S(104) - Dpi.S(22), (updateCard.Height - Dpi.S(36)) / 2);
+            updateCard.Controls.Add(chk);
+            CheckBox autoChk = new CheckBox();
+            autoChk.Name = "aboutAutoUpdateCheck";
+            autoChk.Text = I18n.T("autoUpdate");
+            autoChk.Checked = AppData.AutoUpdate;
+            autoChk.AutoSize = false;
+            autoChk.Size = new Size(Dpi.S(96), Dpi.S(24));
+            autoChk.Font = new Font("Microsoft YaHei", 9f);
+            autoChk.ForeColor = Theme.Text;
+            autoChk.BackColor = Theme.FieldBg;
+            autoChk.FlatStyle = FlatStyle.Flat;
+            autoChk.Cursor = Cursors.Hand;
+            autoChk.Location = new Point(chk.Left - Dpi.S(12) - Dpi.S(96), (updateCard.Height - Dpi.S(24)) / 2);
+            autoChk.CheckedChanged += delegate { AppData.AutoUpdate = autoChk.Checked; AppData.SaveSettings(); };
+            updateCard.Controls.Add(autoChk);
+            Label upHint = new Label();
+            upHint.Name = "aboutUpdateHint";
+            upHint.Text = I18n.F("aboutUpdateHintFmt", AppData.AppVersion);
+            upHint.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Regular);
+            upHint.ForeColor = Theme.Hint;
+            upHint.AutoSize = false;
+            upHint.AutoEllipsis = true;
+            upHint.Location = new Point(Dpi.S(22), Dpi.S(42));
+            upHint.Size = new Size(Math.Max(Dpi.S(80), autoChk.Left - Dpi.S(30)), Dpi.S(22));
+            updateCard.Controls.Add(upHint);
+            chk.Click += delegate { StartManualUpdate(chk); };
+
             // 朋友圈分享：放在入口卡片下方常显（不折叠进高级），自动生成带简书文章二维码的海报
-            int shareTop = manualCard.Top + manualCard.Height + Dpi.S(18);
+            int shareTop = updateCard.Top + updateCard.Height + Dpi.S(18);
             Panel shareCard = Card(shareTop, Dpi.S(74));
             shareCard.Name = "aboutShareCard";
             Label shareTitle = new Label();
@@ -17046,36 +17462,17 @@ static class DesktopGuard
             {
             Panel actCard = Card(actTop, Dpi.S(160));
 
-            // 入口行：检查更新 + 联系作者（纯文字按钮，不加 logo）+ 卸载；作者署名默认隐藏，悬停/点击联系作者才显示
-            int chkW = Dpi.S(150), ctcW = Dpi.S(168), unW = Dpi.S(120), btnH = Dpi.S(36), btnGap = Dpi.S(12);
-            int rowW = chkW + btnGap + ctcW + btnGap + unW;
+            // 入口行：联系作者（纯文字按钮，不加 logo）+ 卸载；作者署名默认隐藏，悬停/点击联系作者才显示
+            int ctcW = Dpi.S(168), unW = Dpi.S(120), btnH = Dpi.S(36), btnGap = Dpi.S(12);
+            int rowW = ctcW + btnGap + unW;
             int rowX = (actCard.Width - rowW) / 2;
             int rowY = Dpi.S(24);
-
-            Button chk = Ui.ModernButton(I18n.T("checkUpdate"), true);
-            chk.Size = new Size(chkW, btnH);
-            chk.Location = new Point(rowX, rowY);
-            chk.Click += delegate
-            {
-                chk.Enabled = false;
-                chk.Text = I18n.T("checkUpdate") + "…";
-                UpdateChecker.Check(delegate(UpdateChecker.Result r)
-                {
-                    try
-                    {
-                        if (InvokeRequired) { BeginInvoke(new MethodInvoker(delegate { ShowUpdateResult(this, r, chk); })); }
-                        else ShowUpdateResult(this, r, chk);
-                    }
-                    catch { }
-                });
-            };
-            actCard.Controls.Add(chk);
 
             Panel contact = new Panel();
             aboutContactChip = contact;
             contact.Name = "aboutContactChip";
             contact.Size = new Size(ctcW, btnH);
-            contact.Location = new Point(rowX + chkW + btnGap, rowY);
+            contact.Location = new Point(rowX, rowY);
             contact.BackColor = Theme.FieldBg;
             contact.Cursor = Cursors.Hand;
             bool contactHover = false;
@@ -17107,10 +17504,10 @@ static class DesktopGuard
             contact.Click += delegate { AboutToggleAuthorPop(); };
             actCard.Controls.Add(contact);
 
-            // 卸载按钮与更新 / 联系作者同一行
+            // 卸载按钮与联系作者同一行
             Button uninstall = Ui.ModernButton(I18n.T("uninstall"), false);
             uninstall.Size = new Size(unW, btnH);
-            uninstall.Location = new Point(rowX + chkW + btnGap + ctcW + btnGap, rowY);
+            uninstall.Location = new Point(rowX + ctcW + btnGap, rowY);
             uninstall.Click += delegate { TrayApp.Current.UninstallNow(); };
             actCard.Controls.Add(uninstall);
 
@@ -17264,31 +17661,90 @@ static class DesktopGuard
             }   // if (AdvOn("about.adv"))
         }
 
-        // 显示检查结果（在 UI 线程调用）
-        void ShowUpdateResult(Form owner, UpdateChecker.Result r, Button chk)
+        // 手动检查更新：检查 → 下载 → 启动安装包 /S /UPDATE，最终只由安装包弹出更新结果
+        void StartManualUpdate(Button chk)
+        {
+            if (chk == null || chk.IsDisposed) return;
+            if (AppData.IntranetMode)
+            {
+                MsgBox.Show(this, I18n.T("netModeCheckUpdateBlocked"), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!UpdateService.TryBegin())
+            {
+                MsgBox.Show(this, I18n.T("updateBusy"), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            chk.Enabled = false;
+            chk.Text = I18n.T("updateChecking");
+            try
+            {
+                UpdateChecker.Check(delegate(UpdateChecker.Result r)
+                {
+                    try
+                    {
+                        Action go = delegate { ContinueManualUpdate(chk, r); };
+                        if (InvokeRequired) BeginInvoke(new MethodInvoker(go)); else go();
+                    }
+                    catch { UpdateService.End(); }
+                });
+            }
+            catch { UpdateService.End(); ResetUpdateButton(chk); }
+        }
+
+        void ContinueManualUpdate(Button chk, UpdateChecker.Result r)
+        {
+            if (r == null || !r.Ok)
+            {
+                UpdateService.End();
+                ResetUpdateButton(chk);
+                MsgBox.Show(this, I18n.F("updateFail", r == null ? "" : r.Error), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (UpdateChecker.CompareWithLocal(r.Version) <= 0)
+            {
+                UpdateService.End();
+                ResetUpdateButton(chk);
+                MsgBox.Show(this, I18n.T("updateLatest") + "  v" + AppData.AppVersion, I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (chk != null && !chk.IsDisposed) chk.Text = I18n.T("updateDownloading");
+            UpdateService.ApplyAsync(r, delegate(int pct)
+            {
+                try
+                {
+                    if (IsDisposed) return;
+                    Action setText = delegate { if (chk != null && !chk.IsDisposed) chk.Text = I18n.F("updateDownloadingPct", pct); };
+                    if (InvokeRequired) BeginInvoke(new MethodInvoker(setText)); else setText();
+                }
+                catch { }
+            }, delegate(string err)
+            {
+                if (!string.IsNullOrEmpty(err)) UpdateService.End();
+                try
+                {
+                    if (IsDisposed) return;
+                    Action done = delegate
+                    {
+                        if (!string.IsNullOrEmpty(err))
+                        {
+                            ResetUpdateButton(chk);
+                            MsgBox.Show(this, I18n.F("updateInstallFail", err), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                        else if (chk != null && !chk.IsDisposed)
+                        {
+                            chk.Text = I18n.T("updateApplying");
+                        }
+                    };
+                    if (InvokeRequired) BeginInvoke(new MethodInvoker(done)); else done();
+                }
+                catch { }
+            });
+        }
+
+        void ResetUpdateButton(Button chk)
         {
             if (chk != null && !chk.IsDisposed) { chk.Enabled = true; chk.Text = I18n.T("checkUpdate"); }
-            if (r == null) return;
-            if (!r.Ok)
-            {
-                MsgBox.Show(owner, I18n.F("updateFail", r.Error), I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            int cmp = UpdateChecker.Compare(r.Version, AppData.AppVersion);
-            if (cmp <= 0)
-            {
-                MsgBox.Show(owner, I18n.T("updateLatest") + "  v" + AppData.AppVersion, I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            string msg = I18n.F("updateFound", "v" + r.Version);
-            if (!string.IsNullOrEmpty(r.Notes)) msg += "\n\n" + r.Notes;
-            if (string.IsNullOrEmpty(r.Url))
-                MsgBox.Show(owner, msg, I18n.T("appName"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-            else if (MsgBox.Show(owner, msg + "\n\n" + I18n.T("updateGo") + "?", I18n.T("appName"),
-                     MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
-            {
-                try { System.Diagnostics.Process.Start(r.Url); } catch { }
-            }
         }
     }
 
