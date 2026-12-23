@@ -10239,7 +10239,7 @@ static class CsUi
         static CsWeatherInfo Fetch()
         {
             if (AppData.IntranetMode) return null;
-            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
 
             string city = ""; double lat = 0, lon = 0; bool hasPos = false;
 

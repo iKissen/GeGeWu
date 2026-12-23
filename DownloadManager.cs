@@ -741,8 +741,19 @@ namespace DesktopGrids
         static double tokens = 0;
         static long lastFill = 0;
 
+        // .NET 2.0/3.5 默认只启用 Ssl3/Tls1.0，且每主机连接上限为 2：
+        // 1) 部分站点（如 work.weixin.qq.com）拒绝 TLS1.0，下载请求会直接失败；
+        // 2) HttpWebRequest 自动跳转后的新主机会使用默认值 2，Req 里设置的 ServicePoint.ConnectionLimit=64 不会带过去，
+        //    多分片会被排成 2 个一组串行下载，排队等待超过 20 秒超时的分片直接失败（大文件只下完前两个分片就报错）。
+        public static void ConfigureHttpNet()
+        {
+            try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
+            try { if (ServicePointManager.DefaultConnectionLimit < 64) ServicePointManager.DefaultConnectionLimit = 64; } catch { }
+        }
+
         public static void Init()
         {
+            ConfigureHttpNet();
             if (timer != null) return;
             timer = new System.Windows.Forms.Timer();
             timer.Interval = 600;
@@ -1498,10 +1509,12 @@ namespace DesktopGrids
             void DoRun()
             {
                 DmData.EnsureDirs();
+                ConfigureHttpNet();
                 HttpWebRequest probe = Req(t.Url);
                 probe.Method = "HEAD";
                 bool rangeOk = false;
                 string dispName = "";
+                Uri finalUri = null;
                 try
                 {
                     using (HttpWebResponse r = (HttpWebResponse)probe.GetResponse())
@@ -1509,6 +1522,7 @@ namespace DesktopGrids
                         total = r.ContentLength;
                         rangeOk = r.Headers[HttpResponseHeader.AcceptRanges] == "bytes" && total > 0;
                         dispName = NameFromDisposition(r.Headers["Content-Disposition"]);
+                        finalUri = r.ResponseUri;
                     }
                 }
                 catch { }
@@ -1530,6 +1544,7 @@ namespace DesktopGrids
                             }
                             if (total <= 0) total = r.ContentLength;
                             if (dispName == "") dispName = NameFromDisposition(r.Headers["Content-Disposition"]);
+                            if (finalUri == null) finalUri = r.ResponseUri;
                         }
                     }
                     catch { }
@@ -1538,6 +1553,46 @@ namespace DesktopGrids
                 if (total > 0) t.Size = total;
                 // 服务器给了文件名且推断出的名字没有扩展名时，采用服务器的文件名
                 if (dispName != "" && t.FileName.IndexOf('.') < 0) { t.FileName = dispName; t.Category = DmCat.Of(dispName); }
+                // 302 跳转后的最终地址常带真实文件名（如 commdownload → WeCom_5.0.16.6016.exe），补全无扩展名的任务名并迁移临时文件
+                else if (t.FileName.IndexOf('.') < 0)
+                {
+                    string finalName = NameFromUri(finalUri);
+                    if (finalName.IndexOf('.') >= 0)
+                    {
+                        string oldFileName = t.FileName, oldCategory = t.Category;
+                        string oldTemp = t.TempPath;
+                        t.FileName = finalName;
+                        t.Category = DmCat.Of(finalName);
+                        string newTemp = t.TempPath;
+                        if (!string.Equals(oldTemp, newTemp, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try
+                            {
+                                if (File.Exists(oldTemp))
+                                {
+                                    Directory.CreateDirectory(t.Dir);
+                                    if (!File.Exists(newTemp)) File.Move(oldTemp, newTemp);
+                                    else { try { File.Delete(oldTemp); } catch { } }
+                                }
+                            }
+                            catch
+                            {
+                                t.FileName = oldFileName;
+                                t.Category = oldCategory;
+                                finalName = "";
+                            }
+                        }
+                    }
+                }
+
+                // 直接使用 302 后的最终地址：每个分片不再重复跳转，且按最终主机应用 64 连接上限
+                string downloadUrl = t.Url;
+                if (finalUri != null && (finalUri.Scheme == Uri.UriSchemeHttp || finalUri.Scheme == Uri.UriSchemeHttps))
+                {
+                    try { ServicePointManager.FindServicePoint(finalUri).ConnectionLimit = 64; } catch { }
+                    string fu = finalUri.AbsoluteUri;
+                    if (!string.IsNullOrEmpty(fu)) downloadUrl = fu;
+                }
 
                 DmData.EnsureDirs();
                 string target = t.FullPath;
@@ -1631,7 +1686,7 @@ namespace DesktopGrids
                 for (int i = 0; i < parts; i++)
                 {
                     int idx = i;
-                    ths[i] = new Thread(delegate() { Part(idx, temp); });
+                    ths[i] = new Thread(delegate() { Part(idx, temp, downloadUrl); });
                     ths[i].IsBackground = true;
                     ths[i].Start();
                 }
@@ -1687,7 +1742,7 @@ namespace DesktopGrids
                 catch (Exception ex) { throw new Exception("下载已完成，但保存文件失败（文件可能被其他程序占用）：" + ex.Message + "；请关闭占用它的程序后点「继续」重试保存"); }
             }
 
-            void Part(int idx, string temp)
+            void Part(int idx, string temp, string url)
             {
                 long start = 0, end = total > 0 ? total - 1 : 0;
                 if (parts > 1 && total > 0)
@@ -1706,7 +1761,7 @@ namespace DesktopGrids
                 {
                     fs = new FileStream(temp, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
                     fs.Seek(pos, SeekOrigin.Begin);
-                    HttpWebRequest rq = Req(t.Url);
+                    HttpWebRequest rq = Req(url);
                     bool askedRange = parts > 1 || pos > 0;
                     if (askedRange)
                     {
@@ -1790,6 +1845,7 @@ namespace DesktopGrids
 
             HttpWebRequest Req(string url)
             {
+                ConfigureHttpNet();
                 HttpWebRequest r = (HttpWebRequest)WebRequest.Create(url);
                 r.UserAgent = string.IsNullOrEmpty(t.UserAgent) ? "Mozilla/5.0 (Windows NT; GeGeWu Downloader)" : t.UserAgent;
                 if (!string.IsNullOrEmpty(t.Referer)) { try { r.Referer = t.Referer; } catch { } }
@@ -1799,6 +1855,21 @@ namespace DesktopGrids
                 r.KeepAlive = true;
                 r.ServicePoint.ConnectionLimit = 64;
                 return r;
+            }
+
+            // 从 302 最终 URI 的路径里取文件名（取不到返回空串）
+            static string NameFromUri(Uri u)
+            {
+                if (u == null) return "";
+                try
+                {
+                    string p = Uri.UnescapeDataString(u.AbsolutePath ?? "");
+                    string s = Path.GetFileName(p);
+                    if (string.IsNullOrEmpty(s)) return "";
+                    foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+                    return s.Trim().TrimEnd('.');
+                }
+                catch { return ""; }
             }
 
             // 从 Content-Disposition 里取 filename / filename*，取不到返回空串
