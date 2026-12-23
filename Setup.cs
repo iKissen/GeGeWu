@@ -28,7 +28,20 @@ namespace GeGeWuSetup
 
         public static string DefaultDir
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GeGeWu"); }
+            get
+            {
+                // 默认装到 D 盘；没有可用的 D 盘时回退到当前用户目录，避免新机安装失败
+                try
+                {
+                    foreach (DriveInfo d in DriveInfo.GetDrives())
+                    {
+                        if (!string.Equals(d.Name, @"D:\", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (d.IsReady && d.TotalFreeSpace > 200L * 1024 * 1024) return @"D:\GeGeWu";
+                    }
+                }
+                catch { }
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GeGeWu");
+            }
         }
 
         public static string StartMenuLnk
@@ -304,7 +317,7 @@ namespace GeGeWuSetup
             }
             catch (UnauthorizedAccessException)
             {
-                msg = "没有写入该目录的权限，请换一个安装位置（如默认的用户目录），或以管理员身份运行安装程序";
+                msg = "没有写入该目录的权限，请换一个有写入权限的安装位置，或以管理员身份运行安装程序";
                 return "fail";
             }
             catch (ArgumentException)
@@ -911,7 +924,9 @@ namespace GeGeWuSetup
             status.Font = new Font("Microsoft YaHei", 8.8f);
             status.Location = new Point(40, 504);
             status.Size = new Size(590, 20);
-            status.Text = "安装到当前用户目录，无需管理员权限";
+            status.Text = Inst.DefaultDir.StartsWith(@"D:\", StringComparison.OrdinalIgnoreCase)
+                ? "默认安装到 D 盘，可点击「浏览…」更换位置"
+                : "安装到当前用户目录，无需管理员权限";
             Controls.Add(status);
 
             pctLabel = new Label();

@@ -300,7 +300,7 @@ echo [1/4] GeGeWu.exe
 UserDataCodec.cs ConstAvatar.cs ChuanShu.cs DesktopGrids.cs Rewards.cs DownloadManager.cs BtEngine.cs Ed2kEngine.cs QrCode.cs Notes.cs GgDb.cs Logo.cs MusicPlayer.cs Reminders.cs CalendarData.cs WidgetStyle.cs Chrome.cs MsgBox.cs DayDetail.cs WeatherWidget.cs Island.cs
 if errorlevel 1 goto err
 echo [2/4] GeGeWuGuard.exe
-"%CSC%" /nologo /target:winexe /codepage:65001 /out:GeGeWuGuard.exe /r:System.dll GeGeWuGuard.cs
+"%CSC%" /nologo /target:winexe /codepage:65001 /out:GeGeWuGuard.exe /r:System.dll /r:System.Core.dll GeGeWuGuard.cs
 if errorlevel 1 goto err
 echo [3/4] Uninstall.exe
 "%CSC%" /nologo /target:winexe /codepage:65001 /win32icon:app.ico /resource:app.ico,app.ico /out:Uninstall.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.dll Uninstall.cs

@@ -155,7 +155,7 @@
 ## 安装与运行
 
 - **系统要求**：Windows 7 SP1 及以上，32/64 位通用，DPI 100%–175%，中英双语；
-- **安装包**：默认安装到 `%LOCALAPPDATA%\GeGeWu`，默认勾选开机自启，可关闭；支持静默安装 `/S`、静默卸载 `/S`；卸载默认保留 `data` 目录；
+- **安装包**：默认安装到 `D:\GeGeWu`（没有可用 D 盘时自动回退到 `%LOCALAPPDATA%\GeGeWu`），默认勾选开机自启，可关闭；支持静默安装 `/S`、静默卸载 `/S`；用户数据固定保存在 `%LOCALAPPDATA%\GeGeWu\data`，升级不覆盖，卸载默认保留；
 - **数据与配置**：`data\settings.ini`、`data\dm.ini`、`data\gege.db`、`data\level.ggdat`；积分与加速独立账本 `data\rewards.ggdat`、`data\bonus.ggdat`（HMAC 签名）；本机安装指纹 `data\install.id` 与导入奖励包 `data\rewards\packs\<id>\`；自定义头像 `avatars\avatar.png`、已导入迁移包记录 `imported_packs.txt`（均在 `data` 外，不进导出包）；
 - **移机与用户数据**：偏好设置 →「导出用户数据」生成口令加密的 `.ggwu`（PBKDF2-HMAC-SHA256 + AES-256-CBC + HMAC-SHA256，含 data、等级账本与自定义头像）；新机在安装器完成页「导入旧机数据」或主程序「导入」输入同一口令恢复，口令错误/篡改统一提示「口令错误或数据包无效」，同一数据包本机仅可导入一次，导入前自动备份；旧版明文包已停用；
 - **局域网传书端口**：**UDP 2426 发现、TCP 2425 聊天与文件**；打开「兼容飞秋 / IPMsg」后复用 UDP/TCP 2425；偏好设置 →「兼容与高级」实时显示监听状态；

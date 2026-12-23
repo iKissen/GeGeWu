@@ -270,6 +270,27 @@ namespace DesktopGrids
             Directory.CreateDirectory(DataRoot);
         }
 
+        // 程序安装目录（默认 D:\GeGeWu）与用户数据目录（固定在用户目录，升级/重装不丢）
+        public static string InstallDir
+        {
+            get
+            {
+                try { return Path.GetDirectoryName(Application.ExecutablePath); }
+                catch { return AppDomain.CurrentDomain.BaseDirectory; }
+            }
+        }
+
+        public static string InstallFile(string name)
+        {
+            try
+            {
+                string p = Path.Combine(InstallDir, name);
+                if (File.Exists(p)) return p;
+            }
+            catch { }
+            return Path.Combine(Root, name);
+        }
+
         // 命令行端口覆盖（在 LoadSettings 之后调用，避免被配置文件的 0 覆盖）
         public static void ApplyCliPortOverrides()
         {
@@ -11399,8 +11420,10 @@ namespace DesktopGrids
 
         void SyncAppIco()
         {
-            string ico = Path.Combine(AppData.Root, "app.ico");
-            string brand = Path.Combine(AppData.Root, "app_brand.ico");
+            string dir = AppData.InstallDir;
+            if (string.IsNullOrEmpty(dir)) dir = AppData.Root;
+            string ico = Path.Combine(dir, "app.ico");
+            string brand = Path.Combine(dir, "app_brand.ico");
             if (AppData.LogoBadge)
             {
                 try { if (!File.Exists(brand) && File.Exists(ico)) File.Copy(ico, brand, true); } catch { }
@@ -12264,7 +12287,7 @@ namespace DesktopGrids
 
         void ShowEula()
         {
-            string p = Path.Combine(AppData.Root, "使用协议.txt");
+            string p = AppData.InstallFile("使用协议.txt");
             if (File.Exists(p)) Process.Start("notepad.exe", "\"" + p + "\"");
             else MsgBox.Show(I18n.T("eulaMissing"), I18n.T("appName"));
         }
@@ -12273,9 +12296,9 @@ namespace DesktopGrids
         {
             // 卸载前先把方格内图标/文件夹释放回桌面，再交给卸载程序清理
             ReleaseAllNow();
-            string un = Path.Combine(AppData.Root, "Uninstall.exe");
+            string un = AppData.InstallFile("Uninstall.exe");
             if (File.Exists(un)) Process.Start(un);
-            else MsgBox.Show(I18n.F("uninstallMissing", AppData.Root), I18n.T("appName"));
+            else MsgBox.Show(I18n.F("uninstallMissing", AppData.InstallDir), I18n.T("appName"));
         }
 
         void ExitApp()
@@ -12390,7 +12413,8 @@ namespace DesktopGrids
                 try { Registry.CurrentUser.DeleteSubKeyTree(ShellVerbKey); } catch { }
 
                 // 新建菜单图标：优先用安装目录自带的多尺寸高清 app.ico，缺失时再用托盘运行时图标兜底
-                string icoPath = Path.Combine(AppData.Root, "app.ico");
+                string icoPath = Path.Combine(AppData.InstallDir, "app.ico");
+                if (!File.Exists(icoPath)) icoPath = AppData.InstallFile("app.ico");
                 if (!File.Exists(icoPath))
                 {
                     try

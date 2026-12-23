@@ -63,6 +63,20 @@ static class GeGeWuGuard
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string data = Path.Combine(Path.Combine(local, "GeGeWu"), "data");
+            // 程序默认安装到 D 盘后，数据目录仍固定在用户目录；若该 data 不存在则回退到程序目录下的 data
+            if (!Directory.Exists(data))
+            {
+                try
+                {
+                    string exeDir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                    if (!string.IsNullOrEmpty(exeDir))
+                    {
+                        string alt = Path.Combine(exeDir, "data");
+                        if (Directory.Exists(alt)) data = alt;
+                    }
+                }
+                catch { }
+            }
             string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             if (!Directory.Exists(desktop)) return;
 

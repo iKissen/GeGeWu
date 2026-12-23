@@ -212,7 +212,8 @@ namespace GeGeWuUninstall
             try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\GeGeWuGridFile"); } catch { }
 
             string dir = AppDir;
-            string keep = Path.Combine(dir, "data");
+            string localData = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GeGeWu"), "data");
+            string keep = Directory.Exists(localData) ? localData : Path.Combine(dir, "data");
 
             CleanupFiles(keepData, dir, Application.ExecutablePath);
         }
@@ -230,7 +231,10 @@ namespace GeGeWuUninstall
             sb.Append("del /f /q \"").Append(Path.Combine(dir, "使用协议.txt")).Append("\" >nul 2>nul & ");
             if (!keepData)
             {
+                string localData = Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GeGeWu"), "data");
+                bool dataInside = localData.TrimEnd('\\').StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
                 sb.Append("rmdir /s /q \"").Append(dir).Append("\" >nul 2>nul & ");
+                if (!dataInside) sb.Append("rmdir /s /q \"").Append(localData).Append("\" >nul 2>nul & ");
             }
             else
             {
@@ -297,13 +301,13 @@ namespace GeGeWuUninstall
             Controls.Add(d);
 
             keep = new CheckBox();
-            keep.Text = "保留方格里的文件（推荐，之后可手动取回）";
+            keep.Text = "保留用户数据与方格里的文件（推荐，之后可手动取回）";
             keep.Checked = true;
             keep.SetBounds(26, 100, 400, 24);
             Controls.Add(keep);
 
             Label tip = new Label();
-            tip.Text = "不勾选则一并删除数据目录里的文件，无法恢复。";
+            tip.Text = "不勾选则一并删除用户数据目录与方格里的文件，无法恢复。";
             tip.ForeColor = Color.FromArgb(140, 124, 96);
             tip.SetBounds(26, 128, 400, 20);
             Controls.Add(tip);

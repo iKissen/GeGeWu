@@ -264,7 +264,7 @@ namespace DesktopGrids
                 try { Directory.CreateDirectory(AppData.CsSavePath); } catch { }
                 return AppData.CsSavePath;
             }
-            // 默认存到程序安装目录下的“接收文件”，首次使用时自动创建
+            // 默认存到程序安装目录（默认 D:\GeGeWu）下的“接收文件”，首次使用时自动创建
             string d = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "接收文件");
             try
             {
@@ -12140,7 +12140,10 @@ static class CsUi
                     if (ext.Length > 16) ext = "";
                     safe = safe.Substring(0, 120 - ext.Length) + ext;
                 }
-                string dir = CsNet.SaveDir();
+                string dir = Path.Combine(CsNet.SaveDir(), "手机传书");
+                string arc = "手机传书";
+                try { Directory.CreateDirectory(dir); }
+                catch { dir = CsNet.SaveDir(); arc = ""; }
                 string final = UniquePath(Path.Combine(dir, safe));
                 string tmp = final + ".part";
                 long remain = clen;
@@ -12168,7 +12171,7 @@ static class CsUi
                     return;
                 }
                 string rel = Path.GetFileName(final);
-                AddFile(rel, clen);
+                AddFile(rel, clen, arc);
                 Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true,\"name\":\"" + rel.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}");
                 return;
             }
@@ -12265,13 +12268,14 @@ static class CsUi
             catch { }
         }
 
-        static void AddFile(string relName, long size)
+        static void AddFile(string relName, long size, string arc)
         {
             try
             {
                 CsMessage m = new CsMessage();
                 m.Type = "FileDone"; m.From = CsNet.Uid(); m.To = CsNet.Uid();
                 m.FileName = relName; m.FileSize = size; m.Name = CsNet.DisplayName(); m.Time = DateTime.Now;
+                if (!string.IsNullOrEmpty(arc)) m.Extra = "arc:" + arc;
                 m.Id = Guid.NewGuid().ToString("N");
                 CsStore.Add(m);
                 CsService.RaiseMessage(m);
