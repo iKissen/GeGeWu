@@ -10182,6 +10182,37 @@ static class CsUi
             f.Show();
         }
 
+        // 灵动岛「发送到…→格格传书」：优先激活已打开的聊天窗；没有则打开「我的设备」会话，等待 Ctrl+V 粘贴
+        public static bool BringChatForShare()
+        {
+            try
+            {
+                EnsureStarted();
+                List<CsChatForm> open = new List<CsChatForm>();
+                foreach (CsChatForm f in chats.Values)
+                    if (f != null && !f.IsDisposed) open.Add(f);
+                if (open.Count > 0)
+                {
+                    CsChatForm f = open[open.Count - 1];
+                    if (f.WindowState == FormWindowState.Minimized) f.WindowState = FormWindowState.Normal;
+                    f.Show();
+                    f.BringToFront();
+                    f.Activate();
+                    f.FocusInputForShare();
+                    return true;
+                }
+                OpenChat(CsNet.Uid());
+                CsChatForm opened;
+                if (chats.TryGetValue("self", out opened) && opened != null && !opened.IsDisposed)
+                {
+                    opened.Activate();
+                    opened.FocusInputForShare();
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
         // 聊天窗口内就地切换会话后，把「会话 -> 窗口」映射从旧会话改到新会话，
         // 否则新会话的入站消息会另开一个窗口、旧会话的消息会画到切换后的窗口里
         public static void RebindChat(CsChatForm f, string from, string to)
@@ -15195,7 +15226,7 @@ class CsGroupFilesForm : Form
             FormClosed += delegate { try { CsService.OnPeersChanged -= SidePeersChanged; } catch { } };
         }
 
-        // Ctrl+V：剪贴板里的图片 / 图片文件进输入框托盘；纯文字也显式粘贴，保证一定能贴上
+        // Ctrl+V：剪贴板里的图片 / 图片文件进输入框托盘；普通文件按拖拽规则进入输入框或直接发送；纯文字显式粘贴
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == (Keys.Control | Keys.V) && input != null && (input.Focused || ActiveControl == input))
@@ -15205,8 +15236,20 @@ class CsGroupFilesForm : Form
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        public void FocusInputForShare()
+        {
+            try
+            {
+                if (input == null || input.IsDisposed) return;
+                input.Focus();
+                input.SelectionStart = input.TextLength;
+            }
+            catch { }
+        }
+
         bool TryPaste()
         {
+            if (input == null || input.IsDisposed) return false;
             try
             {
                 IDataObject d = Clipboard.GetDataObject();
@@ -15214,10 +15257,34 @@ class CsGroupFilesForm : Form
                 {
                     string[] fs = d.GetData(DataFormats.FileDrop) as string[];
                     int added = 0;
+                    bool handledFile = false;
                     if (fs != null)
+                    {
                         foreach (string f in fs)
-                            if (File.Exists(f) && IsImageFile(f)) { AddPendingImage(f, Path.GetFileName(f)); added++; }
-                    if (added > 0) return true;
+                        {
+                            if (string.IsNullOrEmpty(f)) continue;
+                            if (File.Exists(f) && IsImageFile(f)) { AddPendingImage(f, Path.GetFileName(f)); added++; continue; }
+                            if (!File.Exists(f) && !Directory.Exists(f)) continue;
+                            handledFile = true;
+                            if (AppData.CsDragDirectSend)
+                            {
+                                bool reachable = TargetReachable();
+                                CsService.SendFile(TargetUid(), f);
+                                AppendSystem(I18n.F(reachable ? "csFileSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(f)));
+                            }
+                            else
+                            {
+                                if (input.Text.Length > 0) input.AppendText(Environment.NewLine);
+                                input.AppendText(f);
+                            }
+                        }
+                    }
+                    if (added > 0 || handledFile)
+                    {
+                        input.Focus();
+                        input.SelectionStart = input.TextLength;
+                        return true;
+                    }
                 }
                 if (Clipboard.ContainsImage())
                 {

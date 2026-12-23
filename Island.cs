@@ -20,7 +20,7 @@ using DesktopGrids;
 //   + 右侧标签行（文档固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
 //   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条；1/2 排统一高 210，单排网格垂直居中；文件夹和普通文件常显名称，程序项默认只显示图标、悬停才出名称）
 // · 标签即方格（继续读写 grids.ini 的 GridCfg）：右键标签 重命名 / 上移 / 下移 / 新建 / 删除，文档固定不可改
-// 文件多选 / 发送到微信的桌面集成：标准 CF_HDROP 剪贴板 + 激活微信窗口
+// 文件多选 / 发送到聊天软件的桌面集成：标准 CF_HDROP 剪贴板 + 激活目标软件窗口
 static class IslandShare
 {
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
@@ -34,8 +34,33 @@ static class IslandShare
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     const int SW_SHOW = 5;
     const int SW_RESTORE = 9;
+    const int SW_MINIMIZE = 6;
 
     public static Action<IList<string>> SendHookForProbe;   // 探针用：拦截真实切窗/剪贴板
+
+    public static string[] TargetKeys()
+    {
+        return new string[] { "chuanshu", "weixin", "dingtalk", "qq", "feishu", "wxwork" };
+    }
+
+    public static string TargetNameKey(string key)
+    {
+        switch (key)
+        {
+            case "chuanshu": return "islandTargetChuanshu";
+            case "weixin": return "islandTargetWeixin";
+            case "dingtalk": return "islandTargetDingtalk";
+            case "qq": return "islandTargetQQ";
+            case "feishu": return "islandTargetFeishu";
+            case "wxwork": return "islandTargetWxwork";
+            default: return "islandTargetWeixin";
+        }
+    }
+
+    public static string TargetName(string key)
+    {
+        return I18n.T(TargetNameKey(key));
+    }
 
     public static DataObject BuildClipboardData(IList<string> paths)
     {
@@ -79,9 +104,10 @@ static class IslandShare
         return false;
     }
 
-    public static IntPtr FindWeChatWindow()
+    static IntPtr FindMainWindow(string[] processNames)
     {
-        foreach (string name in new string[] { "Weixin", "WeChat" })
+        if (processNames == null) return IntPtr.Zero;
+        foreach (string name in processNames)
         {
             Process[] ps = null;
             try
@@ -105,6 +131,194 @@ static class IslandShare
             }
         }
         return IntPtr.Zero;
+    }
+
+    public static IntPtr FindTargetWindow(string key)
+    {
+        switch (key)
+        {
+            case "weixin": return FindMainWindow(new string[] { "Weixin", "WeChat" });
+            case "dingtalk": return FindMainWindow(new string[] { "DingTalk", "Dingtalk", "DingtalkLauncher" });
+            case "qq": return FindMainWindow(new string[] { "QQ", "QQNT" });
+            case "feishu": return FindMainWindow(new string[] { "Feishu", "Lark" });
+            case "wxwork": return FindMainWindow(new string[] { "WXWork", "WeCom" });
+            default: return IntPtr.Zero;
+        }
+    }
+
+    public static IntPtr FindWeChatWindow()
+    {
+        return FindTargetWindow("weixin");
+    }
+
+    static string CleanExePath(string raw)
+    {
+        try
+        {
+            string s = (raw ?? "").Trim();
+            if (s.Length == 0) return null;
+            if (s.StartsWith("\""))
+            {
+                int q = s.IndexOf('"', 1);
+                if (q > 1) s = s.Substring(1, q - 1);
+            }
+            else
+            {
+                int comma = s.LastIndexOf(',');
+                if (comma > 0 && comma > s.LastIndexOf('\\'))
+                {
+                    int dummy;
+                    if (int.TryParse(s.Substring(comma + 1).Trim(), out dummy)) s = s.Substring(0, comma).Trim();
+                }
+                int exeIdx = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                if (exeIdx > 0) s = s.Substring(0, exeIdx + 4);
+            }
+            s = Environment.ExpandEnvironmentVariables(s.Trim());
+            return File.Exists(s) ? s : null;
+        }
+        catch { return null; }
+    }
+
+    static string ReadAppPath(string exeName)
+    {
+        string[] subKeys = new string[]
+        {
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exeName,
+            @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\" + exeName
+        };
+        foreach (string sk in subKeys)
+        {
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(sk))
+                {
+                    if (k != null)
+                    {
+                        string p = CleanExePath(k.GetValue("") as string);
+                        if (!string.IsNullOrEmpty(p)) return p;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(sk))
+                {
+                    if (k != null)
+                    {
+                        string p = CleanExePath(k.GetValue("") as string);
+                        if (!string.IsNullOrEmpty(p)) return p;
+                    }
+                }
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    static string ReadUninstallIcon(string nameContains)
+    {
+        string[] roots = new string[]
+        {
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        };
+        for (int r = 0; r < 3; r++)
+        {
+            RegistryKey root = r == 0 ? Registry.LocalMachine : (r == 1 ? Registry.LocalMachine : Registry.CurrentUser);
+            string rkPath = r == 2 ? @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" : roots[r];
+            try
+            {
+                using (RegistryKey rootKey = root.OpenSubKey(rkPath))
+                {
+                    if (rootKey == null) continue;
+                    string[] names = rootKey.GetSubKeyNames();
+                    foreach (string n in names)
+                    {
+                        try
+                        {
+                            using (RegistryKey k = rootKey.OpenSubKey(n))
+                            {
+                                if (k == null) continue;
+                                string dn = k.GetValue("DisplayName") as string;
+                                if (string.IsNullOrEmpty(dn)) continue;
+                                string dnt = dn.Trim();
+                                if (string.Equals(nameContains, "QQ", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    // 避免匹配到 QQ 浏览器 / QQ 音乐等其他腾讯软件
+                                    if (!(string.Equals(dnt, "QQ", StringComparison.OrdinalIgnoreCase)
+                                        || string.Equals(dnt, "腾讯QQ", StringComparison.OrdinalIgnoreCase)
+                                        || dnt.StartsWith("QQ ", StringComparison.OrdinalIgnoreCase)
+                                        || dnt.StartsWith("QQ(", StringComparison.OrdinalIgnoreCase))) continue;
+                                }
+                                else if (dn.IndexOf(nameContains, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                                string p = CleanExePath(k.GetValue("DisplayIcon") as string);
+                                if (!string.IsNullOrEmpty(p)) return p;
+                                string loc = k.GetValue("InstallLocation") as string;
+                                if (!string.IsNullOrEmpty(loc))
+                                {
+                                    loc = Environment.ExpandEnvironmentVariables(loc.Trim().Trim('"'));
+                                    if (Directory.Exists(loc))
+                                    {
+                                        string alt = FindExeInDir(loc, nameContains);
+                                        if (!string.IsNullOrEmpty(alt)) return alt;
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    static string FindExeInDir(string dir, string hint)
+    {
+        try
+        {
+            string[] exes = Directory.GetFiles(dir, "*.exe", SearchOption.TopDirectoryOnly);
+            foreach (string e in exes)
+            {
+                string n = Path.GetFileName(e);
+                if (n.IndexOf(hint, StringComparison.OrdinalIgnoreCase) >= 0) return e;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    static string FindExeOnFixedDrives(string[] relativePaths)
+    {
+        List<string> roots = new List<string>();
+        try
+        {
+            foreach (DriveInfo d in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (!d.IsReady || d.DriveType != DriveType.Fixed) continue;
+                    roots.Add(d.RootDirectory.FullName.TrimEnd('\\'));
+                }
+                catch { }
+            }
+        }
+        catch { }
+        foreach (string rel in relativePaths)
+        {
+            foreach (string root in roots)
+            {
+                try
+                {
+                    string p = Path.Combine(root, rel);
+                    if (File.Exists(p)) return p;
+                }
+                catch { }
+            }
+        }
+        return null;
     }
 
     static string WeChatExePath()
@@ -134,6 +348,8 @@ static class IslandShare
             }
         }
         catch { }
+        string ap = ReadAppPath("Weixin.exe");
+        if (!string.IsNullOrEmpty(ap)) return ap;
         string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         string pf86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
         if (string.IsNullOrEmpty(pf86)) pf86 = pf;
@@ -146,7 +362,86 @@ static class IslandShare
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Tencent\Weixin\Weixin.exe")
         };
         foreach (string c in cands) { try { if (File.Exists(c)) return c; } catch { } }
-        return null;
+        return FindExeOnFixedDrives(new string[] { @"Program Files\Tencent\Weixin\Weixin.exe", @"Program Files (x86)\Tencent\Weixin\Weixin.exe" });
+    }
+
+    // 目标软件的本机可执行文件路径；找不到返回空
+    public static string TargetExePath(string key)
+    {
+        string p = null;
+        try
+        {
+            switch (key)
+            {
+                case "weixin":
+                    return WeChatExePath();
+                case "dingtalk":
+                    p = ReadAppPath("DingTalk.exe");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    p = ReadUninstallIcon("钉钉");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    return FindExeOnFixedDrives(new string[]
+                    {
+                        @"Program Files (x86)\DingDing\DingtalkLauncher.exe",
+                        @"Program Files\DingDing\DingtalkLauncher.exe",
+                        @"Program Files (x86)\DingDing\main\current\DingTalk.exe",
+                        @"Program Files\DingDing\main\current\DingTalk.exe"
+                    });
+                case "qq":
+                    p = ReadAppPath("QQ.exe");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    p = ReadUninstallIcon("QQ");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    return FindExeOnFixedDrives(new string[]
+                    {
+                        @"Program Files\Tencent\QQNT\QQ.exe",
+                        @"Program Files (x86)\Tencent\QQNT\QQ.exe",
+                        @"Program Files\Tencent\QQ\Bin\QQ.exe",
+                        @"Program Files (x86)\Tencent\QQ\Bin\QQ.exe"
+                    });
+                case "feishu":
+                    p = ReadAppPath("Feishu.exe");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    p = ReadAppPath("Lark.exe");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    p = ReadUninstallIcon("飞书");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    p = ReadUninstallIcon("Feishu");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    p = ReadUninstallIcon("Lark");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    string[] fei = new string[]
+                    {
+                        Path.Combine(local, @"Feishu\Feishu.exe"),
+                        Path.Combine(local, @"Programs\Feishu\Feishu.exe"),
+                        Path.Combine(local, @"Lark\Lark.exe"),
+                        Path.Combine(local, @"Programs\Lark\Lark.exe")
+                    };
+                    foreach (string c in fei) { try { if (File.Exists(c)) return c; } catch { } }
+                    return FindExeOnFixedDrives(new string[]
+                    {
+                        @"Program Files\Feishu\Feishu.exe",
+                        @"Program Files (x86)\Feishu\Feishu.exe",
+                        @"Program Files\Lark\Lark.exe",
+                        @"Program Files (x86)\Lark\Lark.exe"
+                    });
+                case "wxwork":
+                    p = ReadAppPath("WXWork.exe");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    p = ReadUninstallIcon("企业微信");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    p = ReadUninstallIcon("WeCom");
+                    if (!string.IsNullOrEmpty(p)) return p;
+                    return FindExeOnFixedDrives(new string[]
+                    {
+                        @"Program Files (x86)\WXWork\WXWork.exe",
+                        @"Program Files\WXWork\WXWork.exe"
+                    });
+            }
+        }
+        catch { }
+        return p;
     }
 
     static bool ActivateWindow(IntPtr hWnd)
@@ -175,25 +470,32 @@ static class IslandShare
         catch { return false; }
     }
 
+    // 返回 2=已激活到前台，1=找到窗口但激活未确认，0=未找到目标窗口/未启动
+    public static int BringTargetToFront(string key)
+    {
+        if (key == "chuanshu")
+        {
+            try { return ChuanShu.BringChatForShare() ? 2 : 0; } catch { return 0; }
+        }
+        IntPtr h = FindTargetWindow(key);
+        if (h != IntPtr.Zero) return ActivateWindow(h) ? 2 : 1;
+        string exe = TargetExePath(key);
+        if (string.IsNullOrEmpty(exe)) return 0;
+        try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true }); } catch { return 0; }
+        DateTime end = DateTime.Now.AddMilliseconds(4500);
+        while (DateTime.Now < end)
+        {
+            try { Application.DoEvents(); } catch { }
+            System.Threading.Thread.Sleep(120);
+            h = FindTargetWindow(key);
+            if (h != IntPtr.Zero) return ActivateWindow(h) ? 2 : 1;
+        }
+        return 0;
+    }
+
     public static bool BringWeChatToFront()
     {
-        IntPtr h = FindWeChatWindow();
-        if (h == IntPtr.Zero)
-        {
-            string exe = WeChatExePath();
-            if (!string.IsNullOrEmpty(exe))
-            {
-                try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true }); } catch { }
-                DateTime end = DateTime.Now.AddMilliseconds(3200);
-                while (DateTime.Now < end && h == IntPtr.Zero)
-                {
-                    try { Application.DoEvents(); } catch { }
-                    System.Threading.Thread.Sleep(120);
-                    h = FindWeChatWindow();
-                }
-            }
-        }
-        return h != IntPtr.Zero && ActivateWindow(h);
+        return BringTargetToFront("weixin") == 2;
     }
 }
 
@@ -2848,7 +3150,7 @@ class IslandForm : HubForm
         Invalidate();
     }
 
-    void SendFilesToWeChat(List<string> raw)
+    void SendFilesToTarget(List<string> raw, string targetKey)
     {
         List<string> valid = new List<string>();
         if (raw != null)
@@ -2867,14 +3169,17 @@ class IslandForm : HubForm
             return;
         }
         bool copied = IslandShare.CopyFilesToClipboard(valid);
-        bool activated = copied && IslandShare.BringWeChatToFront();
-        string msg = !copied ? I18n.T("islandItemSendWeChatFail")
-            : activated ? I18n.F("islandItemSendWeChatReadyFmt", valid.Count)
-            : I18n.F("islandItemSendWeChatCopiedFmt", valid.Count);
+        int act = copied ? IslandShare.BringTargetToFront(targetKey) : 0;
+        string appName = IslandShare.TargetName(targetKey);
+        string title = I18n.F("islandItemSendToTitleFmt", appName);
+        string msg = !copied ? I18n.T("islandItemSendFail")
+            : act >= 2 ? I18n.F("islandItemSendReadyFmt", valid.Count, appName)
+            : act == 1 ? I18n.F("islandItemSendCopiedFmt", valid.Count, appName)
+            : I18n.F("islandItemSendNotFoundFmt", valid.Count, appName);
         try
         {
             if (TrayApp.Current != null)
-                TrayApp.Current.ShowToast(I18n.T("islandItemSendWeChatTitle"), msg);
+                TrayApp.Current.ShowToast(title, msg);
         }
         catch { }
     }
@@ -4096,15 +4401,22 @@ ContextMenuStrip BuildItemMenu(HitItem h)
         {
             List<string> captured = new List<string>(sendPaths);
             string label = captured.Count > 1
-                ? I18n.F("islandItemSendWeChatFmt", captured.Count)
-                : I18n.T("islandItemSendWeChat");
-            cm.Items.Add(new ToolStripMenuItem(label, null, delegate
+                ? I18n.F("islandItemSendFmt", captured.Count)
+                : I18n.T("islandItemSend");
+            ToolStripMenuItem sendMenu = new ToolStripMenuItem(label);
+            string[] targets = IslandShare.TargetKeys();
+            for (int ti = 0; ti < targets.Length; ti++)
             {
-                List<string> now = new List<string>(captured);
-                ClearItemSelection();
-                Invalidate();
-                SendFilesToWeChat(now);
-            }));
+                string targetKey = targets[ti];
+                sendMenu.DropDownItems.Add(new ToolStripMenuItem(IslandShare.TargetName(targetKey), null, delegate
+                {
+                    List<string> now = new List<string>(captured);
+                    ClearItemSelection();
+                    Invalidate();
+                    SendFilesToTarget(now, targetKey);
+                }));
+            }
+            cm.Items.Add(sendMenu);
             if (itemMultiMode || (itemSel.Contains(path) && ItemSelCount() > 1))
                 cm.Items.Add(new ToolStripMenuItem(I18n.T("islandItemCancelMulti"), null, delegate { ClearItemSelection(); Invalidate(); }));
             else
@@ -4176,6 +4488,24 @@ ContextMenuStrip BuildItemMenu(HitItem h)
         return l.ToArray();
     }
 
+    public string[] SendTargetMenuTextsForProbe(string path)
+    {
+        List<string> l = new List<string>();
+        HitItem h = HitItemForPath(path);
+        if (h == null) return l.ToArray();
+        using (ContextMenuStrip cm = BuildItemMenu(h))
+        {
+            foreach (ToolStripItem it in cm.Items)
+            {
+                ToolStripMenuItem mi = it as ToolStripMenuItem;
+                if (mi == null || mi.DropDownItems.Count == 0) continue;
+                foreach (ToolStripItem sub in mi.DropDownItems) l.Add(sub.Text ?? "");
+                break;
+            }
+        }
+        return l.ToArray();
+    }
+
     public bool TriggerItemMenuForProbe(string path, string textContains)
     {
         HitItem h = HitItemForPath(path);
@@ -4186,9 +4516,28 @@ ContextMenuStrip BuildItemMenu(HitItem h)
             {
                 if (it == null) continue;
                 string t = it.Text ?? "";
-                if (textContains != null && t.IndexOf(textContains, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                it.PerformClick();
-                return true;
+                if (textContains != null && t.IndexOf(textContains, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    ToolStripMenuItem mi = it as ToolStripMenuItem;
+                    // 带子菜单的父项只作为分组标题，不能直接 PerformClick；继续在子项里找
+                    if (mi == null || mi.DropDownItems.Count == 0)
+                    {
+                        it.PerformClick();
+                        return true;
+                    }
+                }
+                ToolStripMenuItem parent = it as ToolStripMenuItem;
+                if (parent != null && parent.DropDownItems.Count > 0)
+                {
+                    foreach (ToolStripItem sub in parent.DropDownItems)
+                    {
+                        if (sub == null) continue;
+                        string st = sub.Text ?? "";
+                        if (textContains != null && st.IndexOf(textContains, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        sub.PerformClick();
+                        return true;
+                    }
+                }
             }
         }
         return false;
