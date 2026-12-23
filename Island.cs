@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using System.Windows.Automation;
+using Microsoft.Win32;
 using DesktopGrids;
 
 // 灵动岛（桌面方格并入版）
@@ -19,6 +20,183 @@ using DesktopGrids;
 //   + 右侧标签行（文档固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
 //   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条；1/2 排统一高 210，单排网格垂直居中；文件夹和普通文件常显名称，程序项默认只显示图标、悬停才出名称）
 // · 标签即方格（继续读写 grids.ini 的 GridCfg）：右键标签 重命名 / 上移 / 下移 / 新建 / 删除，文档固定不可改
+// 文件多选 / 发送到微信的桌面集成：标准 CF_HDROP 剪贴板 + 激活微信窗口
+static class IslandShare
+{
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    const int SW_SHOW = 5;
+    const int SW_RESTORE = 9;
+
+    public static Action<IList<string>> SendHookForProbe;   // 探针用：拦截真实切窗/剪贴板
+
+    public static DataObject BuildClipboardData(IList<string> paths)
+    {
+        List<string> ok = new List<string>();
+        if (paths != null)
+        {
+            foreach (string p in paths)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                string full = p;
+                try { full = Path.GetFullPath(p); } catch { }
+                if (!File.Exists(full) && !Directory.Exists(full)) continue;
+                bool dup = false;
+                foreach (string x in ok) if (string.Equals(x, full, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                if (!dup) ok.Add(full);
+            }
+        }
+        DataObject d = new DataObject();
+        d.SetData(DataFormats.FileDrop, ok.ToArray());
+        return d;
+    }
+
+    public static bool CopyFilesToClipboard(IList<string> paths)
+    {
+        try
+        {
+            DataObject d = BuildClipboardData(paths);
+            string[] arr = d.GetData(DataFormats.FileDrop) as string[];
+            if (arr == null || arr.Length == 0) return false;
+            for (int i = 0; i < 6; i++)
+            {
+                try
+                {
+                    Clipboard.SetDataObject(d, true, 10, 120);
+                    return true;
+                }
+                catch { System.Threading.Thread.Sleep(60); }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public static IntPtr FindWeChatWindow()
+    {
+        foreach (string name in new string[] { "Weixin", "WeChat" })
+        {
+            Process[] ps = null;
+            try
+            {
+                ps = Process.GetProcessesByName(name);
+                foreach (Process p in ps)
+                {
+                    try
+                    {
+                        IntPtr h = p.MainWindowHandle;
+                        if (h != IntPtr.Zero && IsWindow(h)) return h;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (ps != null)
+                    foreach (Process p in ps) { try { p.Dispose(); } catch { } }
+            }
+        }
+        return IntPtr.Zero;
+    }
+
+    static string WeChatExePath()
+    {
+        try
+        {
+            foreach (string proto in new string[] { "weixin", "xweixin" })
+            {
+                using (RegistryKey k = Registry.ClassesRoot.OpenSubKey(proto + @"\shell\open\command"))
+                {
+                    string cmd = k != null ? (k.GetValue("") as string) : null;
+                    if (string.IsNullOrEmpty(cmd)) continue;
+                    string p = cmd.Trim();
+                    if (p.StartsWith("\""))
+                    {
+                        int q = p.IndexOf('"', 1);
+                        if (q > 1) p = p.Substring(1, q - 1);
+                    }
+                    else
+                    {
+                        int sp = p.IndexOf(' ');
+                        if (sp > 0) p = p.Substring(0, sp);
+                    }
+                    p = Environment.ExpandEnvironmentVariables(p);
+                    if (File.Exists(p)) return p;
+                }
+            }
+        }
+        catch { }
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string pf86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+        if (string.IsNullOrEmpty(pf86)) pf86 = pf;
+        string[] cands = new string[]
+        {
+            Path.Combine(pf, @"Tencent\Weixin\Weixin.exe"),
+            Path.Combine(pf86, @"Tencent\Weixin\Weixin.exe"),
+            Path.Combine(pf, @"Tencent\WeChat\WeChat.exe"),
+            Path.Combine(pf86, @"Tencent\WeChat\WeChat.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Tencent\Weixin\Weixin.exe")
+        };
+        foreach (string c in cands) { try { if (File.Exists(c)) return c; } catch { } }
+        return null;
+    }
+
+    static bool ActivateWindow(IntPtr hWnd)
+    {
+        try
+        {
+            if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
+            if (IsIconic(hWnd)) ShowWindowAsync(hWnd, SW_RESTORE);
+            else ShowWindowAsync(hWnd, SW_SHOW);
+            uint pid;
+            uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+            uint curThread = GetCurrentThreadId();
+            bool attached = false;
+            if (fgThread != 0 && fgThread != curThread) attached = AttachThreadInput(curThread, fgThread, true);
+            try
+            {
+                BringWindowToTop(hWnd);
+                SetForegroundWindow(hWnd);
+            }
+            finally
+            {
+                if (attached) AttachThreadInput(curThread, fgThread, false);
+            }
+            return GetForegroundWindow() == hWnd;
+        }
+        catch { return false; }
+    }
+
+    public static bool BringWeChatToFront()
+    {
+        IntPtr h = FindWeChatWindow();
+        if (h == IntPtr.Zero)
+        {
+            string exe = WeChatExePath();
+            if (!string.IsNullOrEmpty(exe))
+            {
+                try { Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true }); } catch { }
+                DateTime end = DateTime.Now.AddMilliseconds(3200);
+                while (DateTime.Now < end && h == IntPtr.Zero)
+                {
+                    try { Application.DoEvents(); } catch { }
+                    System.Threading.Thread.Sleep(120);
+                    h = FindWeChatWindow();
+                }
+            }
+        }
+        return h != IntPtr.Zero && ActivateWindow(h);
+    }
+}
+
 static class Island
 {
     static IslandForm form;
@@ -1552,8 +1730,24 @@ static class IslandGrids
 
     public static DataObject BuildFileDragData(string path)
     {
+        return BuildFileDragData(new string[] { path });
+    }
+
+    public static DataObject BuildFileDragData(IList<string> paths)
+    {
+        List<string> ok = new List<string>();
+        if (paths != null)
+        {
+            foreach (string p in paths)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                bool dup = false;
+                foreach (string x in ok) if (string.Equals(x, p, StringComparison.OrdinalIgnoreCase)) { dup = true; break; }
+                if (!dup) ok.Add(p);
+            }
+        }
         DataObject d = new DataObject();
-        d.SetData(DataFormats.FileDrop, new string[] { path });
+        d.SetData(DataFormats.FileDrop, ok.ToArray());
         return d;
     }
 
@@ -2254,6 +2448,9 @@ class IslandForm : HubForm
     bool progDeleteMode;
     bool modalOpen;
     readonly HashSet<string> progDeleteSel = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    bool itemMultiMode;
+    string itemSelAnchor;
+    readonly HashSet<string> itemSel = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     Rectangle musicSeekRect;
     string musicTipText = "";
     Rectangle musicTipAnchor = Rectangle.Empty;
@@ -2533,6 +2730,7 @@ class IslandForm : HubForm
         if (cat != "all" && Array.IndexOf(DeskTypeKeys, cat) < 0) cat = "all";
         if (cat == deskTypeFilter && cat != "all") cat = "all";   // 再次点击当前类型回到全部
         deskTypeFilter = cat;
+        ClearItemSelection();
         scrollCols = 0;
         LoadItems(true);
         UpdateTargets();
@@ -2557,7 +2755,7 @@ class IslandForm : HubForm
     public void RefreshMsgs() { Invalidate(); }
     public void RefreshAll(bool force)
     {
-        if (force) ClearProgramDelete();
+        if (force) { ClearProgramDelete(); ClearItemSelection(); }
         RefreshTags(force);
         EnsureActiveTag();
         LoadItems(force);
@@ -2570,6 +2768,115 @@ class IslandForm : HubForm
     {
         progDeleteMode = false;
         progDeleteSel.Clear();
+    }
+
+    void ClearItemSelection()
+    {
+        itemMultiMode = false;
+        itemSel.Clear();
+        itemSelAnchor = null;
+    }
+
+    int ItemSelCount()
+    {
+        int n = 0;
+        if (items != null)
+            foreach (IslandGrids.Item it in items)
+                if (it != null && itemSel.Contains(it.Path)) n++;
+        return n;
+    }
+
+    List<string> SelectedItemPaths()
+    {
+        List<string> l = new List<string>();
+        if (items != null)
+            foreach (IslandGrids.Item it in items)
+                if (it != null && itemSel.Contains(it.Path) && IslandGrids.CanDragOutFile(it.Path, it.IsDir))
+                    l.Add(it.Path);
+        return l;
+    }
+
+    void ToggleItemSelection(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        if (itemSel.Contains(path)) itemSel.Remove(path);
+        else itemSel.Add(path);
+        itemSelAnchor = path;
+    }
+
+    void SelectItemRange(string path)
+    {
+        if (string.IsNullOrEmpty(path) || items == null) return;
+        int a = -1, b = -1;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i] == null) continue;
+            if (string.Equals(items[i].Path, itemSelAnchor, StringComparison.OrdinalIgnoreCase)) a = i;
+            if (string.Equals(items[i].Path, path, StringComparison.OrdinalIgnoreCase)) b = i;
+        }
+        if (a < 0 || b < 0)
+        {
+            itemSel.Clear();
+            itemSel.Add(path);
+            itemSelAnchor = path;
+            return;
+        }
+        int lo = Math.Min(a, b), hi = Math.Max(a, b);
+        itemSel.Clear();
+        for (int i = lo; i <= hi; i++)
+        {
+            IslandGrids.Item it = items[i];
+            if (it != null && IslandGrids.CanDragOutFile(it.Path, it.IsDir)) itemSel.Add(it.Path);
+        }
+    }
+
+    void EnterItemMulti(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        if (items != null)
+        {
+            bool ok = false;
+            foreach (IslandGrids.Item it in items)
+                if (it != null && string.Equals(it.Path, path, StringComparison.OrdinalIgnoreCase) && IslandGrids.CanDragOutFile(it.Path, it.IsDir)) { ok = true; break; }
+            if (!ok) return;
+        }
+        ClearProgramDelete();
+        itemMultiMode = true;
+        itemSel.Clear();
+        itemSel.Add(path);
+        itemSelAnchor = path;
+        Invalidate();
+    }
+
+    void SendFilesToWeChat(List<string> raw)
+    {
+        List<string> valid = new List<string>();
+        if (raw != null)
+        {
+            foreach (string p in raw)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                bool isDir = Directory.Exists(p);
+                if (IslandGrids.CanDragOutFile(p, isDir)) valid.Add(p);
+            }
+        }
+        if (valid.Count == 0) return;
+        if (IslandShare.SendHookForProbe != null)
+        {
+            try { IslandShare.SendHookForProbe(valid); } catch { }
+            return;
+        }
+        bool copied = IslandShare.CopyFilesToClipboard(valid);
+        bool activated = copied && IslandShare.BringWeChatToFront();
+        string msg = !copied ? I18n.T("islandItemSendWeChatFail")
+            : activated ? I18n.F("islandItemSendWeChatReadyFmt", valid.Count)
+            : I18n.F("islandItemSendWeChatCopiedFmt", valid.Count);
+        try
+        {
+            if (TrayApp.Current != null)
+                TrayApp.Current.ShowToast(I18n.T("islandItemSendWeChatTitle"), msg);
+        }
+        catch { }
     }
 
     int ProgramDeleteSelectedCount()
@@ -2757,7 +3064,7 @@ class IslandForm : HubForm
         };
         MouseLeave += delegate
         {
-            if (AutoCollapseForProbe && !pinned && !down && !dragging && !externalDrag) collapseTimer.Start();
+            if (AutoCollapseForProbe && !pinned && !down && !dragging && !externalDrag && !itemMultiMode && itemSel.Count == 0) collapseTimer.Start();
         };
         MouseDown += OnMouseDownEv;
         MouseMove += OnMouseMoveEv;
@@ -2771,7 +3078,7 @@ class IslandForm : HubForm
             if (!AutoCollapseForProbe) return;
             if (modalOpen) { collapseTimer.Start(); return; }
             if (ctxMenu != null && ctxMenu.Visible) { collapseTimer.Start(); return; }
-            if (externalDrag || down || dragging || pinned) return;
+            if (externalDrag || down || dragging || pinned || itemMultiMode || itemSel.Count > 0) return;
             if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) SetExpanded(false);
         });
         headerClickTimer = NewTimer(Math.Max(200, SystemInformation.DoubleClickTime), delegate
@@ -3015,6 +3322,7 @@ class IslandForm : HubForm
         {
             modulePage = "grid"; msgCenterOpen = false; weatherTab = "hour"; weatherHourOffset = 0; weatherDaySel = 0; hoverTagKey = "";
             ClearProgramDelete();
+            ClearItemSelection();
             try { if (headerClickTimer != null) headerClickTimer.Stop(); } catch { }
             headerClickPending = false; suppressMouseUp = false;
         }
@@ -3102,11 +3410,11 @@ class IslandForm : HubForm
     {
         if (AutoCollapseForProbe && !pinned && !down && !dragging) collapseTimer.Start();
     }
-    public void SetActiveTagForProbe(string key) { ClearProgramDelete(); hoverTagKey = ""; deskTypeFilter = "all"; AppData.IslandActiveTag = key; scrollCols = 0; LoadItems(true); UpdateTargets(); curW = targetW; curH = targetH; ApplySize(); }
+    public void SetActiveTagForProbe(string key) { ClearProgramDelete(); ClearItemSelection(); hoverTagKey = ""; deskTypeFilter = "all"; AppData.IslandActiveTag = key; scrollCols = 0; LoadItems(true); UpdateTargets(); curW = targetW; curH = targetH; ApplySize(); }
     void ActivateTag(string key)
     {
         if (string.IsNullOrEmpty(key) || key == AppData.IslandActiveTag) return;
-        ClearProgramDelete(); hoverTagKey = "";
+        ClearProgramDelete(); ClearItemSelection(); hoverTagKey = "";
         deskTypeFilter = "all";
         AppData.IslandActiveTag = key;
         AppData.SaveSettings();
@@ -3295,7 +3603,14 @@ class IslandForm : HubForm
     // 把灵动岛里的文件/文件夹以标准 CF_HDROP 拖给微信、钉钉等外部程序（只允许 Copy，不移动/删除源文件）
     void StartFileDragOut(string path, bool isDir)
     {
-        if (!IslandGrids.CanDragOutFile(path, isDir)) return;
+        List<string> dragPaths = new List<string>();
+        if (!string.IsNullOrEmpty(path) && itemSel.Contains(path))
+        {
+            List<string> sel = SelectedItemPaths();
+            if (sel.Count > 0) dragPaths.AddRange(sel);
+        }
+        if (dragPaths.Count == 0 && IslandGrids.CanDragOutFile(path, isDir)) dragPaths.Add(path);
+        if (dragPaths.Count == 0) return;
         try { if (headerClickTimer != null) headerClickTimer.Stop(); } catch { }
         headerClickPending = false;
         externalDrag = true;
@@ -3305,9 +3620,9 @@ class IslandForm : HubForm
         Cursor = Cursors.Default;
         try
         {
-            DoDragDrop(IslandGrids.BuildFileDragData(path), DragDropEffects.Copy);
+            DoDragDrop(IslandGrids.BuildFileDragData(dragPaths), DragDropEffects.Copy);
         }
-        catch (Exception ex) { try { AppData.Log("拖出失败：" + path + " " + ex); } catch { } }
+        catch (Exception ex) { try { AppData.Log("拖出失败：" + string.Join(",", dragPaths.ToArray()) + " " + ex); } catch { } }
         finally
         {
             externalDrag = false;
@@ -3332,8 +3647,14 @@ class IslandForm : HubForm
         if (e.Button == MouseButtons.Right)
         {
             HitItem h = HitAt(e.Location);
-            if (h != null && h.Kind == "tag" && !string.IsNullOrEmpty(h.TagKey)) { ShowTagMenu(h.TagKey); return; }
-            if (h != null && h.Kind == "item" && !string.IsNullOrEmpty(h.ItemPath)) { ShowItemMenu(h); return; }
+            if (h != null && h.Kind == "tag" && !string.IsNullOrEmpty(h.TagKey)) { ClearItemSelection(); ShowTagMenu(h.TagKey); return; }
+            if (h != null && h.Kind == "item" && !string.IsNullOrEmpty(h.ItemPath))
+            {
+                if (!progDeleteMode && !itemMultiMode && !itemSel.Contains(h.ItemPath)) ClearItemSelection();
+                ShowItemMenu(h);
+                return;
+            }
+            if (itemMultiMode || itemSel.Count > 0) { ClearItemSelection(); Invalidate(); return; }
             if (ctxMenu != null) ctxMenu.Show(this, e.Location);
             return;
         }
@@ -3437,10 +3758,34 @@ class IslandForm : HubForm
         HitItem h = HitAt(e.Location);
         if (h != null)
         {
+            if (!progDeleteMode && h.Kind == "item" && !string.IsNullOrEmpty(h.ItemPath))
+            {
+                bool ctrl = (Control.ModifierKeys & Keys.Control) == Keys.Control;
+                bool shift = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
+                bool eligible = IslandGrids.CanDragOutFile(h.ItemPath, h.ItemIsDir);
+                if (itemMultiMode)
+                {
+                    if (eligible) { ToggleItemSelection(h.ItemPath); Invalidate(); }
+                    return;
+                }
+                if ((ctrl || shift) && eligible)
+                {
+                    if (shift) SelectItemRange(h.ItemPath);
+                    else ToggleItemSelection(h.ItemPath);
+                    Invalidate();
+                    return;
+                }
+                if (itemSel.Count > 0)
+                {
+                    ClearItemSelection();
+                    Invalidate();
+                }
+            }
             if (h.Kind == "tag" && !string.IsNullOrEmpty(h.TagKey)) { ActivateTag(h.TagKey); return; }
             if (h.Act != null) { try { h.Act(); } catch { } Invalidate(); return; }
             return;
         }
+        if (itemMultiMode || itemSel.Count > 0) { ClearItemSelection(); Invalidate(); return; }
         // 顶栏空白：延迟等双击判定；单击仍切换「保持展开」图钉，双击立即收起
         if (expanded && InHeaderBlank(e.Location))
         {
@@ -3733,12 +4078,39 @@ class IslandForm : HubForm
     }
 }
 
-void ShowItemMenu(HitItem h)
+ContextMenuStrip BuildItemMenu(HitItem h)
     {
-        if (h == null || string.IsNullOrEmpty(h.ItemPath)) return;
         ContextMenuStrip cm = new ContextMenuStrip();
         Ui.StyleMenu(cm);
+        if (h == null || string.IsNullOrEmpty(h.ItemPath)) return cm;
         string path = h.ItemPath;
+        bool eligible = !progDeleteMode && IslandGrids.CanDragOutFile(path, h.ItemIsDir);
+        List<string> sendPaths = null;
+        if (eligible)
+        {
+            List<string> sel = SelectedItemPaths();
+            if (sel.Count > 0 && (itemSel.Contains(path) || itemMultiMode)) sendPaths = sel;
+            else { sendPaths = new List<string>(); sendPaths.Add(path); }
+        }
+        if (sendPaths != null && sendPaths.Count > 0)
+        {
+            List<string> captured = new List<string>(sendPaths);
+            string label = captured.Count > 1
+                ? I18n.F("islandItemSendWeChatFmt", captured.Count)
+                : I18n.T("islandItemSendWeChat");
+            cm.Items.Add(new ToolStripMenuItem(label, null, delegate
+            {
+                List<string> now = new List<string>(captured);
+                ClearItemSelection();
+                Invalidate();
+                SendFilesToWeChat(now);
+            }));
+            if (itemMultiMode || (itemSel.Contains(path) && ItemSelCount() > 1))
+                cm.Items.Add(new ToolStripMenuItem(I18n.T("islandItemCancelMulti"), null, delegate { ClearItemSelection(); Invalidate(); }));
+            else
+                cm.Items.Add(new ToolStripMenuItem(I18n.T("islandItemMultiSelect"), null, delegate { EnterItemMulti(path); }));
+            cm.Items.Add(new ToolStripSeparator());
+        }
         cm.Items.Add(new ToolStripMenuItem(I18n.T("islandItemOpen"), null, delegate { IslandGrids.Open(path); }));
         cm.Items.Add(new ToolStripMenuItem(I18n.T("islandItemLocate"), null, delegate { IslandGrids.Locate(path); }));
         string key = h.ItemKey;
@@ -3751,6 +4123,81 @@ void ShowItemMenu(HitItem h)
                 cm.Items.Add(new ToolStripMenuItem(I18n.T("islandItemRemove"), null, delegate { IslandGrids.RemoveItem(g, path); RefreshAll(true); }));
             }
         }
+        return cm;
+    }
+
+    HitItem HitItemForPath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        foreach (HitItem h in hits)
+            if (h != null && h.Kind == "item" && string.Equals(h.ItemPath ?? "", path, StringComparison.OrdinalIgnoreCase)) return h;
+        return null;
+    }
+
+    public string[] SelectedPathsForProbe()
+    {
+        return SelectedItemPaths().ToArray();
+    }
+
+    public bool ItemMultiModeForProbe { get { return itemMultiMode; } }
+
+    public Rectangle ItemRectForProbe(string path)
+    {
+        HitItem h = HitItemForPath(path);
+        return h != null ? h.R : Rectangle.Empty;
+    }
+
+    public void SelectItemsForProbe(string[] paths)
+    {
+        ClearProgramDelete();
+        ClearItemSelection();
+        itemMultiMode = true;
+        if (paths == null) return;
+        foreach (string p in paths)
+        {
+            if (string.IsNullOrEmpty(p)) continue;
+            bool isDir = Directory.Exists(p);
+            if (IslandGrids.CanDragOutFile(p, isDir))
+            {
+                itemSel.Add(p);
+                if (itemSelAnchor == null) itemSelAnchor = p;
+            }
+        }
+        Invalidate();
+    }
+
+    public string[] ItemMenuTextsForProbe(string path)
+    {
+        List<string> l = new List<string>();
+        HitItem h = HitItemForPath(path);
+        if (h == null) return l.ToArray();
+        using (ContextMenuStrip cm = BuildItemMenu(h))
+            foreach (ToolStripItem it in cm.Items) l.Add(it.Text ?? "");
+        return l.ToArray();
+    }
+
+    public bool TriggerItemMenuForProbe(string path, string textContains)
+    {
+        HitItem h = HitItemForPath(path);
+        if (h == null) return false;
+        using (ContextMenuStrip cm = BuildItemMenu(h))
+        {
+            foreach (ToolStripItem it in cm.Items)
+            {
+                if (it == null) continue;
+                string t = it.Text ?? "";
+                if (textContains != null && t.IndexOf(textContains, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                it.PerformClick();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void ShowItemMenu(HitItem h)
+    {
+        if (h == null || string.IsNullOrEmpty(h.ItemPath)) return;
+        ContextMenuStrip cm = BuildItemMenu(h);
         cm.Show(this, PointToClient(Cursor.Position));
     }
 
@@ -5126,8 +5573,10 @@ void ShowItemMenu(HitItem h)
                     Rectangle ir = new Rectangle(cx, iy, S(IconSz), S(IconSz));
                     Rectangle cr = new Rectangle(left + c * cellW, iy, cellW, S(ItemH));
                     bool hov = cr.Contains(mp);
-                    bool isSel = delMode && progDeleteSel.Contains(it.Path);
-                    if (delMode && isSel)
+                    bool deleteSel = delMode && progDeleteSel.Contains(it.Path);
+                    bool shareSel = !delMode && IslandGrids.CanDragOutFile(it.Path, it.IsDir) && itemSel.Contains(it.Path);
+                    bool isSel = deleteSel || shareSel;
+                    if (isSel)
                     {
                         using (GraphicsPath fp = HubForm.RoundedPath(ir, S(11)))
                         {
@@ -5143,13 +5592,13 @@ void ShowItemMenu(HitItem h)
                         if (bmp != null) g.DrawImage(bmp, ir);
                     }
                     catch { }
-                    if (delMode && isSel)
+                    if (isSel)
                     {
                         using (GraphicsPath fp = HubForm.RoundedPath(ir, S(11)))
                         using (Pen pen = new Pen(Color.FromArgb(200, pal.Accent), Math.Max(1.4f, Sf(1.6f)))) g.DrawPath(pen, fp);
                     }
                     bool alwaysLabel = itemsKey == IslandGrids.DeskKey || !IslandGrids.IsProgramItem(it.Path, it.IsDir);
-                    if (alwaysLabel || hov || delMode)
+                    if (alwaysLabel || hov || delMode || shareSel)
                     {
                         using (Font fl = F(11f, FontStyle.Regular))
                         {
@@ -5158,7 +5607,8 @@ void ShowItemMenu(HitItem h)
                             Txt(g, lb, fl, Color.FromArgb(hov || isSel ? 255 : 232, pal.Text), cx + (ir.Width - lw) / 2f, ir.Bottom + S(4));
                         }
                     }
-                    if (delMode)
+                    bool showCheck = delMode || shareSel || (itemMultiMode && IslandGrids.CanDragOutFile(it.Path, it.IsDir));
+                    if (showCheck)
                     {
                         int cb = S(18);
                         Rectangle cbr = new Rectangle(ir.X - S(2), ir.Y + S(1), cb, cb);
@@ -5278,6 +5728,7 @@ void ShowItemMenu(HitItem h)
                 AddHit(progDelSlot, "progdel", delegate
                 {
                     if (items == null || items.Count == 0) return;
+                    ClearItemSelection();
                     progDeleteMode = true;
                     progDeleteSel.Clear();
                     Invalidate();
