@@ -11,7 +11,7 @@
 ![C#](https://img.shields.io/badge/C%23-5.0-239120)
 ![Single EXE](https://img.shields.io/badge/%E5%8D%95%20exe-%E9%9B%B6%E7%AC%AC%E4%B8%89%E6%96%B9%20DLL-e8972c)
 ![License](https://img.shields.io/badge/%E4%B8%AA%E4%BA%BA%E7%89%88-%E5%BC%80%E6%BA%90%E5%85%8D%E8%B4%B9-1f8a4c)
-![Version](https://img.shields.io/badge/Version-1.0.0%20Beta-c07a1b)
+![Version](https://img.shields.io/badge/Version-1.0.1%20Beta-c07a1b)
 
 [实机截图](#实机截图) · [核心功能](#核心功能) · [同类方案对比](#同类方案对比) · [个人版与企业版](#个人版与企业版) · [个人版待办](#个人版待办与已知问题) · [安装与运行](#安装与运行) · [从源码编译](#从源码编译) · [文档与资源](#文档与资源)
 

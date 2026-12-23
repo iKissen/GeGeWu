@@ -112,7 +112,7 @@ namespace DesktopGrids
 
         // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强（低占用：均为事件驱动或按需读取）=====
         public const string DefaultUpdateUrl = "https://gitee.com/api/v5/repos/Kissen/GeGeWu/releases/latest";
-        public static string AppVersion = "1.0.0 Beta";              // 本地版本号（关于页 / 检查更新比对）
+        public static string AppVersion = "1.0.1 Beta";              // 本地版本号（关于页 / 检查更新比对）
         public static string AppBuild = "20261223";             // 本地构建日期，与 Gitee 发行版 tag 的日期后缀比对
         public static string UpdateUrl = DefaultUpdateUrl;      // 更新源：默认 Gitee 发行版 API；也兼容纯文本三行（版本号|更新日志|下载地址）
         public static bool AutoUpdate = true;                   // 自动更新：启动后及定时静默检查，发现新版本自动下载安装
