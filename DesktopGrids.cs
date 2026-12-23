@@ -1195,143 +1195,8 @@ namespace DesktopGrids
             }
         }
 
-        // ---- 文件资源管理器/系统文件对话框临时可见 ----
-        // 隐藏属性会让被收纳的桌面文件在资源管理器里也消失。前台是资源管理器或系统文件选择框时，
-        // 临时取消受管项的隐藏属性；回到格格坞/桌面/其它程序后立即恢复隐藏，桌面依旧保持整洁。
-        [DllImport("user32.dll")]
-        static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
-        [DllImport("shell32.dll", EntryPoint = "SHChangeNotify", CharSet = CharSet.Unicode)]
-        static extern void SHChangeNotifyPath(int wEventId, uint uFlags, string dwItem1, string dwItem2);
-        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-        [DllImport("user32.dll")]
-        static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
-        [DllImport("user32.dll")]
-        static extern bool IsWindowVisible(IntPtr hWnd);
-        [DllImport("user32.dll")]
-        static extern bool IsIconic(IntPtr hWnd);
-
-        static List<string> browseRevealed;
-        static bool browseShown;
-
-        // 只要还存在未最小化的文件资源管理器窗口（包括放在副屏/后台），就算正在使用文件管理器，
-        // 不能只判断前台窗口，否则切成别的窗口后资源管理器里的受管项又消失。
-        static bool HasVisibleExplorerWindow()
-        {
-            bool found = false;
-            try
-            {
-                EnumWindows(delegate(IntPtr h, IntPtr l)
-                {
-                    try
-                    {
-                        if (!IsWindowVisible(h) || IsIconic(h)) return true;
-                        StringBuilder cb = new StringBuilder(64);
-                        GetClassName(h, cb, cb.Capacity);
-                        string cls = cb.ToString();
-                        if (cls == "CabinetWClass" || cls == "ExploreWClass") { found = true; return false; }
-                    }
-                    catch { }
-                    return true;
-                }, IntPtr.Zero);
-            }
-            catch { }
-            return found;
-        }
-
-        static bool IsFileBrowsingForeground()
-        {
-            try
-            {
-                if (HasVisibleExplorerWindow()) return true;
-                IntPtr h = GetForegroundWindow();
-                if (h == IntPtr.Zero) return false;
-                StringBuilder cb = new StringBuilder(128);
-                GetClassName(h, cb, cb.Capacity);
-                string cls = cb.ToString();
-                // 打开/另存为/选择文件夹等系统文件对话框（含中文标题与 DUI/经典控件兜底）
-                if (cls == "#32770")
-                {
-                    StringBuilder tb = new StringBuilder(256);
-                    GetWindowText(h, tb, tb.Capacity);
-                    string title = (tb.ToString() ?? "").ToLowerInvariant();
-                    if (title.Contains("打开") || title.Contains("另存为") || title.Contains("选择") || title.Contains("浏览")
-                        || title.Contains("open") || title.Contains("save") || title.Contains("select") || title.Contains("browse"))
-                        return true;
-                    if (FindWindowEx(h, IntPtr.Zero, "DUIViewWndClassName", null) != IntPtr.Zero) return true;
-                    if (FindWindowEx(h, IntPtr.Zero, "ComboBoxEx32", null) != IntPtr.Zero) return true;
-                    if (FindWindowEx(h, IntPtr.Zero, "SysTreeView32", null) != IntPtr.Zero) return true;
-                }
-                return false;
-            }
-            catch { return false; }
-        }
-
-        static void NotifyDesktopDirectoryChanged()
-        {
-            try { SHChangeNotifyPath(0x00001000, 0x0005, Desktop, null); } catch { }
-        }
-
-        public static List<string> RevealAllManagedDesktopItems()
-        {
-            List<string> touched = new List<string>();
-            try
-            {
-                foreach (string raw in LoadHiddenPaths())
-                {
-                    string full = (raw ?? "").Trim().TrimEnd('\\', '/');
-                    if (full.Length == 0) continue;
-                    try
-                    {
-                        if (!File.Exists(full) && !Directory.Exists(full)) continue;
-                        FileAttributes a = File.GetAttributes(full);
-                        if ((a & FileAttributes.Hidden) != 0)
-                        {
-                            File.SetAttributes(full, a & ~FileAttributes.Hidden);
-                            touched.Add(full);
-                        }
-                    }
-                    catch { }
-                }
-            }
-            catch { }
-            if (touched.Count > 0) NotifyDesktopDirectoryChanged();
-            return touched;
-        }
-
-        // 由主界面 300ms 定时器驱动：仅在用户正在文件管理器/系统文件框里找东西时放出受管桌面项
-        public static void PollManagedDesktopReveal()
-        {
-            try
-            {
-                if (!File.Exists(HiddenFile)) { browseRevealed = null; browseShown = false; return; }
-                bool want = IsFileBrowsingForeground();
-                if (want)
-                {
-                    if (!browseShown)
-                    {
-                        browseShown = true;
-                        browseRevealed = RevealAllManagedDesktopItems();
-                    }
-                }
-                else if (browseShown)
-                {
-                    browseShown = false;
-                    if (browseRevealed != null)
-                    {
-                        ReHideTempRevealedFiles(browseRevealed);
-                        if (browseRevealed.Count > 0) NotifyDesktopDirectoryChanged();
-                    }
-                    browseRevealed = null;
-                }
-            }
-            catch { }
-        }
+        // 运行期间不再因为打开资源管理器/系统文件框而自动取消受管桌面项的隐藏属性，
+        // 否则桌面图标会在未退出/重启格格坞时反复出现；退出或异常退出时由 RestoreDesktopFolders / 守护进程统一恢复。
 
         // 从标签退回桌面的项目：清除隐藏属性并移出受管隐藏名单，确保桌面立即可见
         public static void UnhideMovedToDesktop(string path)
@@ -1378,8 +1243,6 @@ namespace DesktopGrids
                     catch { }
                 }
                 File.Delete(HiddenFile);
-                browseRevealed = null;
-                browseShown = false;
                 RefreshDesktop();
             }
             catch { }
@@ -11300,7 +11163,6 @@ namespace DesktopGrids
             tq.Interval = 300;
             tq.Tick += delegate
             {
-                try { AppData.PollManagedDesktopReveal(); } catch { }
                 if (newGridQueued) { newGridQueued = false; NewGrid(); }
                 if (settingsQueued) { settingsQueued = false; OpenSettings(); }
                 if (SearchQueued) { SearchQueued = false; Search(); }
