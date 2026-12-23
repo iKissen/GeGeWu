@@ -143,6 +143,7 @@ namespace GeGeWuSetup
                 // .NET 运行配置：Win7 用自带的 3.5，只有 4.x 的机器自动滚到 4.x
                 Extract("GeGeWu.exe.config", Path.Combine(dir, MainConfig));
                 Extract("Uninstall.exe.config", Path.Combine(dir, "Uninstall.exe.config"));
+                Extract("eula.txt", Path.Combine(dir, "使用协议.txt"));
                 // 浏览器扩展：装到程序目录 browser-extension\gege-magnet，供偏好设置里「打开扩展文件夹」一键加载
                 Report(progress, 48, "正在释放卸载程序与浏览器扩展…");
                 try
