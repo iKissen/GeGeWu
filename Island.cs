@@ -1535,6 +1535,28 @@ static class IslandGrids
         return ext == ".lnk" || ext == ".url" || ext == ".appref-ms" || ext == ".exe";
     }
 
+    // 灵动岛文件拖出：真实文件/文件夹可拖到微信、钉钉等接受 CF_HDROP 的外部程序；
+    // 快捷方式不是可发送文件，不参与拖出（拖它仍按原逻辑拖动灵动岛）。
+    public static bool CanDragOutFile(string path, bool isDir)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (isDir) return Directory.Exists(path);
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".lnk" || ext == ".url" || ext == ".appref-ms") return false;
+            return File.Exists(path);
+        }
+        catch { return false; }
+    }
+
+    public static DataObject BuildFileDragData(string path)
+    {
+        DataObject d = new DataObject();
+        d.SetData(DataFormats.FileDrop, new string[] { path });
+        return d;
+    }
+
     // 可编辑标签：启用中的普通方格按 Order 升序（Order 相同按原顺序）
     public static List<GridCfg> EditableGrids()
     {
@@ -2050,9 +2072,12 @@ static class IslandGrids
         return added;
     }
 
+    public static Action<string> OpenHookForProbe;
+
     public static void Open(string path)
     {
         if (string.IsNullOrEmpty(path)) return;
+        if (OpenHookForProbe != null) { try { OpenHookForProbe(path); } catch { } return; }
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
         catch (Exception ex) { try { AppData.Log("打开失败：" + path + " " + ex.Message); } catch { } }
     }
@@ -2195,7 +2220,8 @@ class IslandForm : HubForm
     static readonly string[] DeskTypeKeys = { "all", "folder", "doc", "image", "video", "audio", "archive" };
 
     // 状态
-    bool expanded, thin, pinned, avoidHold, hoverPill, sliderDrag;
+    bool expanded, thin, pinned, avoidHold, hoverPill, sliderDrag, externalDrag;
+    HitItem dragOutHit;
     Point avoidShift;                 // 胶囊为避开遮挡窗口，相对锚点的临时位移（不写入配置）
     Screen curScreen;
     bool down, dragging;
@@ -2731,7 +2757,7 @@ class IslandForm : HubForm
         };
         MouseLeave += delegate
         {
-            if (AutoCollapseForProbe && !pinned && !down && !dragging) collapseTimer.Start();
+            if (AutoCollapseForProbe && !pinned && !down && !dragging && !externalDrag) collapseTimer.Start();
         };
         MouseDown += OnMouseDownEv;
         MouseMove += OnMouseMoveEv;
@@ -2745,7 +2771,7 @@ class IslandForm : HubForm
             if (!AutoCollapseForProbe) return;
             if (modalOpen) { collapseTimer.Start(); return; }
             if (ctxMenu != null && ctxMenu.Visible) { collapseTimer.Start(); return; }
-            if (down || dragging || pinned) return;
+            if (externalDrag || down || dragging || pinned) return;
             if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) SetExpanded(false);
         });
         headerClickTimer = NewTimer(Math.Max(200, SystemInformation.DoubleClickTime), delegate
@@ -3205,7 +3231,7 @@ class IslandForm : HubForm
     // 收起态胶囊自动避开其它可见窗口（含同进程的格格传书）：能挪开就挪到最近空位，整屏无空位才收成细线
     public void UpdateAvoidance()
     {
-        if (pinned || expanded || down || dragging) return;
+        if (pinned || expanded || down || dragging || externalDrag) return;
         if (ctxMenu != null && ctxMenu.Visible) return;
         Rectangle cur = Bounds;
         Rectangle near = Rectangle.Inflate(cur, S(24), S(16));
@@ -3266,8 +3292,43 @@ class IslandForm : HubForm
         if (v != scrollCols) { scrollCols = v; Invalidate(); }
     }
 
+    // 把灵动岛里的文件/文件夹以标准 CF_HDROP 拖给微信、钉钉等外部程序（只允许 Copy，不移动/删除源文件）
+    void StartFileDragOut(string path, bool isDir)
+    {
+        if (!IslandGrids.CanDragOutFile(path, isDir)) return;
+        try { if (headerClickTimer != null) headerClickTimer.Stop(); } catch { }
+        headerClickPending = false;
+        externalDrag = true;
+        down = false;
+        dragging = false;
+        suppressMouseUp = true;
+        Cursor = Cursors.Default;
+        try
+        {
+            DoDragDrop(IslandGrids.BuildFileDragData(path), DragDropEffects.Copy);
+        }
+        catch (Exception ex) { try { AppData.Log("拖出失败：" + path + " " + ex); } catch { } }
+        finally
+        {
+            externalDrag = false;
+            suppressMouseUp = false;
+            dragOutHit = null;
+            down = false;
+            dragging = false;
+            Cursor = Cursors.Default;
+            try
+            {
+                if (AutoCollapseForProbe && !pinned && !RectangleToScreen(ClientRectangle).Contains(Cursor.Position))
+                    collapseTimer.Start();
+            }
+            catch { }
+            Invalidate();
+        }
+    }
+
     void OnMouseDownEv(object sender, MouseEventArgs e)
     {
+        dragOutHit = null;
         if (e.Button == MouseButtons.Right)
         {
             HitItem h = HitAt(e.Location);
@@ -3303,6 +3364,8 @@ class IslandForm : HubForm
         down = true; dragging = false;
         dragStart = Cursor.Position;
         dragOrigin = Location;
+        if (!progDeleteMode && hs != null && hs.Kind == "item" && IslandGrids.CanDragOutFile(hs.ItemPath, hs.ItemIsDir))
+            dragOutHit = hs;
     }
 
     void OnMouseMoveEv(object sender, MouseEventArgs e)
@@ -3315,6 +3378,13 @@ class IslandForm : HubForm
             if (!dragging && Math.Abs(dx) + Math.Abs(dy) > S(4)) dragging = true;
             if (dragging)
             {
+                if (dragOutHit != null)
+                {
+                    HitItem hi = dragOutHit;
+                    dragOutHit = null;
+                    StartFileDragOut(hi.ItemPath, hi.ItemIsDir);
+                    return;
+                }
                 Location = new Point(dragOrigin.X + dx, dragOrigin.Y + dy);
                 Cursor = Cursors.SizeAll;
             }
@@ -3344,6 +3414,7 @@ class IslandForm : HubForm
 
     void OnMouseUpEv(object sender, MouseEventArgs e)
     {
+        dragOutHit = null;
         if (e.Button != MouseButtons.Left) return;
         if (suppressMouseUp) { suppressMouseUp = false; return; }
         if (sliderDrag) { sliderDrag = false; return; }
