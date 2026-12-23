@@ -197,7 +197,7 @@ build.bat
 - [docs/DEVLOG.md](docs/DEVLOG.md) —— 持续更新的开发日志
 - [使用说明.txt](使用说明.txt) · [使用协议.txt](使用协议.txt) · [LICENSE](LICENSE)
 - [browser-extension/gege-magnet/README.md](browser-extension/gege-magnet/README.md) —— 浏览器接管扩展说明
-- 简书长文：<https://www.jianshu.com/u/0004b33328fe>
+- 简书长文：<https://www.jianshu.com/p/65c55095b32b>
 
 ## 版权与授权
 
@@ -207,4 +207,4 @@ build.bat
 
 ## 作者
 
-**张庆彬** · 邮箱 <zhangqb6326@sina.cn> · 简书 <https://www.jianshu.com/u/0004b33328fe>
+**张庆彬** · 邮箱 <zhangqb6326@sina.cn> · 简书 <https://www.jianshu.com/p/65c55095b32b>
