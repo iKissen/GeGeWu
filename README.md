@@ -15,6 +15,8 @@
 
 [实机截图](#实机截图) · [核心功能](#核心功能) · [同类方案对比](#同类方案对比) · [个人版与企业版](#个人版与企业版) · [个人版待办](#个人版待办与已知问题) · [安装与运行](#安装与运行) · [从源码编译](#从源码编译) · [文档与资源](#文档与资源)
 
+> **仓库说明**：本项目的唯一主仓库位于 [GitHub](https://github.com/iKissen/GeGeWu)，代码提交、Issue 与 Pull Request 均请在 GitHub 进行。[Gitee](https://gitee.com/Kissen/GeGeWu) 仅作为 GitHub 的只读镜像，由 GitHub Actions 自动同步，不接受直接提交代码或 PR；Gitee 发行版页面的安装包由作者手动上传。
+
 <img src="docs/screenshots/poster-brand.png" alt="格格坞 · 品牌总览海报" width="760" />
 
 </div>
