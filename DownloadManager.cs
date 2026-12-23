@@ -68,6 +68,21 @@ namespace DesktopGrids
     // 把下载引擎底层的技术错误转成普通用户看得懂、知道下一步怎么做的提示（可重复调用，已友好的文案原样返回）
     static class DmMessages
     {
+        // 实在找不到源时的兜底建议：迅雷胜在节点/云端缓存多、离线加速和多线程续传稳定
+        public const string ThunderAdvice = "如果长时间没有速度，建议复制链接改用迅雷下载：迅雷在线节点多，还有云端缓存和离线加速，冷门 BT、eD2K 资源更容易找到源，多线程断点续传也更稳。";
+
+        public static string ThunderDialogText(string fileName)
+        {
+            return "「" + fileName + "」暂时没连上足够的下载源，链接已复制到剪贴板。\n"
+                + "可以打开迅雷，新建任务后粘贴链接下载。\n\n"
+                + "为什么推荐迅雷、有哪些优势：\n"
+                + "1. 节点和资源更多：迅雷有大量在线节点和云端缓存，冷门 BT 种子、eD2K 老资源更容易找到数据。\n"
+                + "2. 离线下载与加速：云端离线下载可以先在服务器端把文件下好，本地再取回，弱网或做种者少时成功率更高。\n"
+                + "3. 下载更稳定：支持多线程、断点续传和自动重试，长时间下载大文件不容易中断。\n"
+                + "4. 协议支持全：BT 磁力、eD2K、HTTP/FTP 链接都可以直接粘贴下载。\n\n"
+                + "如果迅雷也长时间没有速度，通常说明这个资源本身已经无源或无人做种，建议更换资源或换个时间再试。";
+        }
+
         static string CleanTech(string raw)
         {
             raw = (raw ?? "").Trim();
@@ -89,15 +104,15 @@ namespace DesktopGrids
                     : "BT 下载未能完成，可能是网络或节点问题；请稍后点「继续」重试。";
             if (LooksFriendly(s)) return s;
             if (s.Contains("未找到可用 Peer") || s.Contains("无可用 Peer"))
-                return hasProgress ? "暂时没连上可用节点（Peer），已保存已下载部分；稍后点「继续」可接着下，或切换网络后再试。"
-                    : "暂时没连上可用节点（Peer），可能是资源较冷门或当前网络受限；请稍后点「继续」重试，或切换网络后再试。";
+                return (hasProgress ? "暂时没连上可用节点（Peer），已保存已下载部分；稍后点「继续」可接着下，或切换网络后再试。"
+                    : "暂时没连上可用节点（Peer），可能是资源较冷门或当前网络受限；请稍后点「继续」重试，或切换网络后再试。") + " " + ThunderAdvice;
             if (s.Contains("无法获取种子元数据"))
-                return "暂时没获取到种子信息，可能当前没有可用节点；请检查网络后稍等，再点「继续」重试。";
+                return "暂时没获取到种子信息，可能当前没有可用节点；请检查网络后稍等，再点「继续」重试。" + " " + ThunderAdvice;
             if (s.Contains("种子元数据无效"))
                 return "种子文件信息损坏或不完整，无法解析；请更换种子文件或磁力链接。";
             if (s.Contains("未完成"))
-                return "BT 下载中断，已保存已下载部分；点「继续」可接着下。";
-            return "BT 下载未完成：" + s + "；请点「继续」重试，若仍失败请检查网络或更换种子。";
+                return "BT 下载中断，已保存已下载部分；点「继续」可接着下。" + " " + ThunderAdvice;
+            return "BT 下载未完成：" + s + "；请点「继续」重试，若仍失败请检查网络或更换种子。" + " " + ThunderAdvice;
         }
 
         public static string FriendlyEd2k(string raw, bool hasProgress)
@@ -122,9 +137,9 @@ namespace DesktopGrids
                     + (detail.Length > 0 ? "：" + detail : "") + "；请处理后点「继续」重试保存。";
             }
             if (s.Contains("未找到可用源") || s.Contains("正在搜索 ed2k 源") || s.Contains("下载中") || s.Contains("已暂停"))
-                return hasProgress ? "暂时没找到可用 eD2K 源（做种者），已保存已下载部分；稍后点「继续」可继续搜索源。"
-                    : "暂时没找到可用 eD2K 源（做种者）；冷门资源需要有人在线做种，请稍后点「继续」再试。";
-            return "eD2K 下载未完成：" + s + "；请检查网络后点「继续」重试。";
+                return (hasProgress ? "暂时没找到可用 eD2K 源（做种者），已保存已下载部分；稍后点「继续」可继续搜索源。"
+                    : "暂时没找到可用 eD2K 源（做种者）；冷门资源需要有人在线做种，请稍后点「继续」再试。") + " " + ThunderAdvice;
+            return "eD2K 下载未完成：" + s + "；请检查网络后点「继续」重试。" + " " + ThunderAdvice;
         }
 
         public static string Friendly(string kind, string raw, bool hasProgress)
@@ -912,7 +927,9 @@ namespace DesktopGrids
                 if (t == null || string.IsNullOrEmpty(t.Message)) return;
                 if (TrayApp.Current == null) return;
                 string s = t.Message;
-                if (s.Length > 72) s = s.Substring(0, 72) + "…";
+                bool recThunder = s.Contains("迅雷");
+                if (s.Length > 68) s = s.Substring(0, 68) + "…";
+                if (recThunder && !s.Contains("迅雷")) s += " 可右键选择用迅雷下载";
                 TrayApp.Current.ShowDmBalloon(t.FileName + "：" + s);
             }
             catch { }
@@ -2207,6 +2224,7 @@ namespace DesktopGrids
             if (t != null && t.Status == "error")
             {
                 string m = DmMessages.Friendly(t.Kind, t.Message, t.Done > 0);
+                m = m.Replace(" " + DmMessages.ThunderAdvice, "\r\n" + DmMessages.ThunderAdvice);
                 if (!string.IsNullOrEmpty(m)) s = t.FileName + "\r\n" + m;
             }
             if (s != lastTip)
@@ -2450,6 +2468,7 @@ namespace DesktopGrids
         DmList list;
         Label status;
         ContextMenuStrip rowMenu;
+        ToolStripMenuItem thunderItem;
         System.Windows.Forms.Timer uiTimer;
         DmChangedHandler engineHandler;
 
@@ -2642,10 +2661,18 @@ namespace DesktopGrids
             rowMenu.Items.Add(new ToolStripMenuItem(I18n.T("dmMenuPause"), Ui.MenuIcon("eye"), delegate { Act("pause"); }));
             rowMenu.Items.Add(new ToolStripMenuItem(I18n.T("dmMenuOpenFolder"), Ui.MenuIcon("folder"), delegate { OpenFolder(); }));
             rowMenu.Items.Add(new ToolStripMenuItem(I18n.T("dmMenuCopyLink"), Ui.MenuIcon("chat"), delegate { CopyLink(); }));
+            thunderItem = new ToolStripMenuItem("推荐用迅雷下载（复制链接）", Ui.MenuIcon("mini"), delegate { RecommendThunder(); });
+            rowMenu.Items.Add(thunderItem);
             rowMenu.Items.Add(new ToolStripMenuItem(I18n.T("dmMenuPickFiles"), Ui.MenuIcon("grid"), delegate { PickTorrentFiles(); }));
             rowMenu.Items.Add(new ToolStripMenuItem(I18n.T("dmMenuSendCs"), Ui.MenuIcon("chat"), delegate { SendTaskToFriend(); }));
             rowMenu.Items.Add(new ToolStripSeparator());
             rowMenu.Items.Add(new ToolStripMenuItem(I18n.T("dmMenuRemove"), Ui.MenuIcon("exit"), delegate { Act("remove"); }));
+            rowMenu.Opening += delegate
+            {
+                DmTask t = CurrentTask();
+                thunderItem.Visible = t != null && t.Status == "error" && (t.Kind == "bt" || t.Kind == "ed2k")
+                    && !string.IsNullOrEmpty(t.Url) && !t.Url.StartsWith("torrent://", StringComparison.OrdinalIgnoreCase);
+            };
             list.MouseClick += delegate(object s, MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Right)
@@ -2812,6 +2839,15 @@ namespace DesktopGrids
             DmTask t = CurrentTask();
             if (t == null) return;
             try { Clipboard.SetText(t.Url); } catch { }
+        }
+
+        // BT/eD2K 实在没源时：复制链接并说明为什么推荐迅雷、迅雷有哪些优势
+        void RecommendThunder()
+        {
+            DmTask t = CurrentTask();
+            if (t == null) return;
+            try { Clipboard.SetText(t.Url ?? ""); } catch { }
+            MsgBox.Show(this, DmMessages.ThunderDialogText(t.FileName), "推荐用迅雷下载", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         // 种子内文件选择：只对已有元数据的 .torrent 任务可用（磁力任务需先解析出元数据）
