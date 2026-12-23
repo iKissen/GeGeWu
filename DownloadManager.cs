@@ -65,6 +65,76 @@ namespace DesktopGrids
         }
     }
 
+    // 把下载引擎底层的技术错误转成普通用户看得懂、知道下一步怎么做的提示（可重复调用，已友好的文案原样返回）
+    static class DmMessages
+    {
+        static string CleanTech(string raw)
+        {
+            raw = (raw ?? "").Trim();
+            if (raw.StartsWith("错误:") || raw.StartsWith("错误：")) raw = raw.Substring(3).Trim();
+            return raw;
+        }
+
+        static bool LooksFriendly(string s)
+        {
+            return s.Contains("点「继续」") || s.Contains("建议") || s.Contains("请检查") || s.Contains("请稍后")
+                || s.Contains("请更换") || s.Contains("请处理") || s.Contains("请重新");
+        }
+
+        public static string FriendlyBt(string raw, bool hasProgress)
+        {
+            string s = CleanTech(raw);
+            if (s.Length == 0)
+                return hasProgress ? "BT 下载已暂停，已保存已下载部分；稍后点「继续」可接着下。"
+                    : "BT 下载未能完成，可能是网络或节点问题；请稍后点「继续」重试。";
+            if (LooksFriendly(s)) return s;
+            if (s.Contains("未找到可用 Peer") || s.Contains("无可用 Peer"))
+                return hasProgress ? "暂时没连上可用节点（Peer），已保存已下载部分；稍后点「继续」可接着下，或切换网络后再试。"
+                    : "暂时没连上可用节点（Peer），可能是资源较冷门或当前网络受限；请稍后点「继续」重试，或切换网络后再试。";
+            if (s.Contains("无法获取种子元数据"))
+                return "暂时没获取到种子信息，可能当前没有可用节点；请检查网络后稍等，再点「继续」重试。";
+            if (s.Contains("种子元数据无效"))
+                return "种子文件信息损坏或不完整，无法解析；请更换种子文件或磁力链接。";
+            if (s.Contains("未完成"))
+                return "BT 下载中断，已保存已下载部分；点「继续」可接着下。";
+            return "BT 下载未完成：" + s + "；请点「继续」重试，若仍失败请检查网络或更换种子。";
+        }
+
+        public static string FriendlyEd2k(string raw, bool hasProgress)
+        {
+            string s = CleanTech(raw);
+            if (s.Length == 0)
+                return hasProgress ? "eD2K 下载已暂停，已保存已下载部分；稍后点「继续」可接着下。"
+                    : "eD2K 下载未能完成，可能是网络或源的问题；请稍后点「继续」重试。";
+            if (LooksFriendly(s)) return s;
+            if (s.Contains("ed2k 链接无效"))
+                return "eD2K 链接格式不正确，请检查链接是否复制完整。";
+            if (s.Contains("无法创建临时文件"))
+                return "无法创建下载临时文件，请检查下载目录的写入权限和磁盘剩余空间。";
+            if (s.Contains("缺少分片校验数据"))
+                return "eD2K 链接缺少校验信息，无法校验文件内容；请重新复制完整链接后再添加。";
+            if (s.Contains("MD4 校验失败"))
+                return "文件完整性校验未通过（数据可能损坏）；建议删除该任务后重新添加链接下载。";
+            if (s.Contains("完成文件失败"))
+            {
+                string detail = s.Substring(s.IndexOf("完成文件失败") + "完成文件失败".Length).Trim(' ', ':', '：');
+                return "文件已下载完但保存失败（可能被其他程序占用或没有写入权限）"
+                    + (detail.Length > 0 ? "：" + detail : "") + "；请处理后点「继续」重试保存。";
+            }
+            if (s.Contains("未找到可用源") || s.Contains("正在搜索 ed2k 源") || s.Contains("下载中") || s.Contains("已暂停"))
+                return hasProgress ? "暂时没找到可用 eD2K 源（做种者），已保存已下载部分；稍后点「继续」可继续搜索源。"
+                    : "暂时没找到可用 eD2K 源（做种者）；冷门资源需要有人在线做种，请稍后点「继续」再试。";
+            return "eD2K 下载未完成：" + s + "；请检查网络后点「继续」重试。";
+        }
+
+        public static string Friendly(string kind, string raw, bool hasProgress)
+        {
+            if (kind == "bt") return FriendlyBt(raw, hasProgress);
+            if (kind == "ed2k") return FriendlyEd2k(raw, hasProgress);
+            return raw ?? "";
+        }
+    }
+
     class DmTask
     {
         public string Id = "";
@@ -834,6 +904,20 @@ namespace DesktopGrids
             if (h != null) { try { h(); } catch { } }
         }
 
+        // BT / eD2K 出错时除了在任务行显示原因，再给一次托盘气泡提示（截断过长文案）
+        static void ShowTaskErrorBalloon(DmTask t)
+        {
+            try
+            {
+                if (t == null || string.IsNullOrEmpty(t.Message)) return;
+                if (TrayApp.Current == null) return;
+                string s = t.Message;
+                if (s.Length > 72) s = s.Substring(0, 72) + "…";
+                TrayApp.Current.ShowDmBalloon(t.FileName + "：" + s);
+            }
+            catch { }
+        }
+
         // ---------- 下载完成动作（提示 / 打开 / SHA256 / 自动发传书好友 / 关机）----------
         static HashSet<string> doneSeen = new HashSet<string>();
 
@@ -1015,15 +1099,21 @@ namespace DesktopGrids
                             t.Finished = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
                             t.Message = "";
                         }
-                        else if (t.Done > 0)
-                        {
-                            t.Status = "paused";
-                            t.Message = "已下载部分分片，可继续";
-                        }
                         else
                         {
-                            t.Status = "error";
-                            t.Message = bt.Status;
+                            string raw = bt.Status ?? "";
+                            bool fatal = raw.StartsWith("错误") || raw.Contains("种子元数据无效");
+                            if (!fatal && t.Done > 0)
+                            {
+                                t.Status = "paused";
+                                t.Message = DmMessages.FriendlyBt(raw, true);
+                            }
+                            else
+                            {
+                                t.Status = "error";
+                                t.Message = DmMessages.FriendlyBt(raw, t.Done > 0);
+                                ShowTaskErrorBalloon(t);
+                            }
                         }
                     }
                     DmData.Save();
@@ -1050,7 +1140,7 @@ namespace DesktopGrids
             if (ec == null)
             {
                 t.Status = "error";
-                t.Message = "ed2k 链接无效";
+                t.Message = DmMessages.FriendlyEd2k("ed2k 链接无效", false);
                 try { DmData.Save(); } catch { }
                 return;
             }
@@ -1100,15 +1190,22 @@ namespace DesktopGrids
                             t.Finished = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
                             t.Message = "";
                         }
-                        else if (t.Done > 0)
-                        {
-                            t.Status = "paused";
-                            t.Message = "已下载部分分片，可继续";
-                        }
                         else
                         {
-                            t.Status = "error";
-                            t.Message = ec.Status;
+                            string raw = ec.Status ?? "";
+                            bool fatal = raw.StartsWith("错误") || raw.Contains("MD4 校验失败") || raw.Contains("完成文件失败")
+                                || raw.Contains("缺少分片校验数据") || raw.Contains("ed2k 链接无效") || raw.Contains("无法创建临时文件");
+                            if (!fatal && t.Done > 0)
+                            {
+                                t.Status = "paused";
+                                t.Message = DmMessages.FriendlyEd2k(raw, true);
+                            }
+                            else
+                            {
+                                t.Status = "error";
+                                t.Message = DmMessages.FriendlyEd2k(raw, t.Done > 0);
+                                ShowTaskErrorBalloon(t);
+                            }
                         }
                     }
                     DmData.Save();
@@ -2088,12 +2185,35 @@ namespace DesktopGrids
         public event DmChangedHandler DoubleClickRow;
         const int RowH = 52;
         List<DmTask> shown = new List<DmTask>();
+        ToolTip tip = new ToolTip();
+        string lastTip = "";
 
         public DmList()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
                 | ControlStyles.UserPaint, true);
             BackColor = Theme.FieldBg;
+            tip.AutoPopDelay = 20000;
+            tip.InitialDelay = 350;
+            tip.ReshowDelay = 150;
+            tip.ShowAlways = true;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            DmTask t = Hit(e.Y);
+            string s = "";
+            if (t != null && t.Status == "error")
+            {
+                string m = DmMessages.Friendly(t.Kind, t.Message, t.Done > 0);
+                if (!string.IsNullOrEmpty(m)) s = t.FileName + "\r\n" + m;
+            }
+            if (s != lastTip)
+            {
+                lastTip = s;
+                try { tip.SetToolTip(this, s); } catch { }
+            }
         }
 
         public List<DmTask> Shown { get { return shown; } }
@@ -2192,12 +2312,16 @@ namespace DesktopGrids
                         int nameW = Math.Max(Dpi.S(40), cx[1] - cx[0] - Dpi.S(26));
                         g.DrawString(t.FileName, bf, b, new RectangleF(cx[0] + Dpi.S(18), y + Dpi.S(6), nameW, Dpi.S(20)), ell);
                     }
-                    using (SolidBrush b = new SolidBrush(Theme.Hint))
+                    bool isError = t.Status == "error";
+                    string subText = isError
+                        ? DmMessages.Friendly(t.Kind, t.Message, t.Done > 0)
+                        : Host(t.Url) + (t.Desc == "" ? "" : " · " + t.Desc);
+                    using (SolidBrush b = new SolidBrush(isError ? Color.FromArgb(224, 86, 86) : Theme.Hint))
                     using (StringFormat ell = new StringFormat(StringFormatFlags.NoWrap))
                     {
                         ell.Trimming = StringTrimming.EllipsisCharacter;
                         int nameW = Math.Max(Dpi.S(40), cx[1] - cx[0] - Dpi.S(26));
-                        g.DrawString(Host(t.Url) + (t.Desc == "" ? "" : " · " + t.Desc), sf, b, new RectangleF(cx[0] + Dpi.S(18), y + Dpi.S(27), nameW, Dpi.S(18)), ell);
+                        g.DrawString(subText, sf, b, new RectangleF(cx[0] + Dpi.S(18), y + Dpi.S(27), nameW, Dpi.S(18)), ell);
                     }
 
                     using (SolidBrush b = new SolidBrush(Theme.Text))
@@ -2479,7 +2603,7 @@ namespace DesktopGrids
             Controls.Add(right);
             list = new DmList();
             list.SetBounds(0, 0, right.ClientSize.Width, right.ClientSize.Height);
-            list.SelectionChanged += delegate { };
+            list.SelectionChanged += delegate { UpdateStatus(); };
             list.DoubleClickRow += delegate { OpenFolder(); };
             right.Controls.Add(list);
             ThinScrollBar listBar = new ThinScrollBar();
@@ -2798,6 +2922,18 @@ namespace DesktopGrids
 
         void UpdateStatus()
         {
+            DmTask sel = CurrentTask();
+            if (sel != null && sel.Status == "error")
+            {
+                string msg = DmMessages.Friendly(sel.Kind, sel.Message, sel.Done > 0);
+                if (!string.IsNullOrEmpty(msg))
+                {
+                    status.ForeColor = Color.FromArgb(210, 78, 78);
+                    status.Text = sel.FileName + "：" + msg;
+                    return;
+                }
+            }
+            status.ForeColor = Theme.Hint;
             int run = 0, done = 0;
             double speed = 0;
             foreach (DmTask t in DmData.Tasks)
