@@ -118,6 +118,7 @@ static class Reminders
     static void Tick()
     {
         if (!AppData.EventsEnabled) return;
+        if (TrayApp.IsGameDndActive) return;   // 游戏 / 全屏免打扰：待办顺延到退出后再提醒
         long now = DateTime.Now.Ticks;
         bool changed = false;
         foreach (ReminderItem r in Items.ToArray())
@@ -150,6 +151,7 @@ static class Reminders
 
     static void Fire(ReminderItem r)
     {
+        if (TrayApp.IsGameDndActive) return;
         try
         {
             if (TrayApp.Current != null) TrayApp.Current.ShowToast(I18n.T("eventTitle"), r.Title);

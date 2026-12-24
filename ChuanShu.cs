@@ -10014,6 +10014,49 @@ static class CsUi
             lock (unread) { int n; unread.TryGetValue(conv, out n); unread[conv] = n + 1; }
         }
 
+        // 游戏 / 全屏免打扰：文件接收确认框延后到退出游戏后再弹出
+        static readonly List<CsMessage> gameDndFileOffers = new List<CsMessage>();
+        static System.Windows.Forms.Timer gameDndFileTimer;
+
+        static void EnsureGameDndOfferTimer()
+        {
+            if (gameDndFileTimer != null) return;
+            gameDndFileTimer = new System.Windows.Forms.Timer();
+            gameDndFileTimer.Interval = 2000;
+            gameDndFileTimer.Tick += delegate
+            {
+                if (TrayApp.IsGameDndActive) return;
+                List<CsMessage> pending;
+                lock (gameDndFileOffers)
+                {
+                    pending = new List<CsMessage>(gameDndFileOffers);
+                    gameDndFileOffers.Clear();
+                }
+                try { gameDndFileTimer.Stop(); gameDndFileTimer.Dispose(); } catch { }
+                gameDndFileTimer = null;
+                foreach (CsMessage mm in pending) ShowIncomingFileOffer(mm);
+            };
+            gameDndFileTimer.Start();
+        }
+
+        static void ShowIncomingFileOffer(CsMessage m)
+        {
+            try
+            {
+                Form ui = (main != null && !main.IsDisposed) ? main : null;
+                MethodInvoker act = delegate
+                {
+                    string who = m.Name.Length > 0 ? m.Name : CsUi.PeerNameOf(m.From);
+                    string msg = who + " 发来文件：\n" + m.FileName + "（" + CsUi.FormatSize(m.FileSize) + "）\n是否接收？";
+                    DialogResult r = MsgBox.Show(ui, msg, "接收文件", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                    CsService.RespondFileOffer(m, r == DialogResult.Yes);
+                };
+                if (ui != null && !ui.IsDisposed) ui.BeginInvoke(act);
+                else act();
+            }
+            catch { }
+        }
+
         public static void EnsureStarted()
         {
             if (!AppData.CsEnabled) return;
@@ -10025,6 +10068,7 @@ static class CsUi
                 {
                     try
                     {
+                        bool gameDnd = TrayApp.IsGameDndActive;   // 游戏 / 全屏免打扰：静音、不弹窗、不闪烁，未读仍保留
                         if (m.From != CsNet.Uid() && m.Type != "Recall" && m.Type != "ReadAck" && m.Type != "Sys")
                         {
                             // B：群消息提示音策略（仅@我 / 每条 / 关）；私聊仍按 CsSound
@@ -10035,7 +10079,7 @@ static class CsUi
                                 if (gs == "off") play = false;
                                 else if (gs == "mention" && !CsService.MentionsMe(m.Text)) play = false;
                             }
-                            if (play) CsSound.Play(AppData.CsSoundKey);
+                            if (play && !gameDnd) CsSound.Play(AppData.CsSoundKey);
                         }
                         // 群聊里 @ 到我：即使没开窗口也弹气泡提醒
                         if (m.Type == "Group" && m.From != CsNet.Uid() && CsService.MentionsMe(m.Text))
@@ -10062,14 +10106,14 @@ static class CsUi
                             string amode = AppData.CsArriveMode ?? "flash";
                             bool mention = m.Type == "Group" && CsService.MentionsMe(m.Text);
                             bool openable = m.Type == "Chat" || (m.Type == "Group" && mention) || m.Type == "FileOffer";
-                            if (real && amode == "popup" && openable)
+                            if (real && amode == "popup" && openable && !gameDnd)
                             {
                                 OpenChat(conv);   // A：自动弹出会话窗
                             }
                             else
                             {
                                 // 桌面气泡：silent 模式不发；停留时间由「信息提示停留时间」控制
-                                if (real && amode != "silent" && AppData.CsNotify)
+                                if (real && amode != "silent" && AppData.CsNotify && !gameDnd)
                                 {
                                     CsPeer pp;
                                     string who = (CsStore.Peers.TryGetValue(m.From, out pp) && !string.IsNullOrEmpty(pp.Name)) ? pp.Name
@@ -10080,7 +10124,7 @@ static class CsUi
                                     if (body.Length > 70) body = body.Substring(0, 70) + "…";
                                     CsService.CompatNotify(who + "：" + body);
                                 }
-                                if (real && amode == "flash") FlashConv(conv);   // A：任务栏闪烁，不抢焦点
+                                if (real && amode == "flash" && !gameDnd) FlashConv(conv);   // A：任务栏闪烁，不抢焦点
                             }
                             if (main != null && !main.IsDisposed)
                                 main.BeginInvoke((MethodInvoker)main.RefreshContacts);
@@ -10090,20 +10134,13 @@ static class CsUi
                 };
                 CsService.OnFileOffer += delegate(CsMessage m)
                 {
-                    try
+                    if (TrayApp.IsGameDndActive)
                     {
-                        Form ui = (main != null && !main.IsDisposed) ? main : null;
-                        MethodInvoker act = delegate
-                        {
-                            string who = m.Name.Length > 0 ? m.Name : CsUi.PeerNameOf(m.From);
-                            string msg = who + " 发来文件：\n" + m.FileName + "（" + CsUi.FormatSize(m.FileSize) + "）\n是否接收？";
-                            DialogResult r = MsgBox.Show(ui, msg, "接收文件", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                            CsService.RespondFileOffer(m, r == DialogResult.Yes);
-                        };
-                        if (ui != null && !ui.IsDisposed) ui.BeginInvoke(act);
-                        else act();
+                        lock (gameDndFileOffers) gameDndFileOffers.Add(m);
+                        EnsureGameDndOfferTimer();
+                        return;
                     }
-                    catch { }
+                    ShowIncomingFileOffer(m);
                 };
                 CsService.OnPeersChanged += delegate
                 {

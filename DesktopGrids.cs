@@ -112,8 +112,8 @@ namespace DesktopGrids
 
         // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强（低占用：均为事件驱动或按需读取）=====
         public const string DefaultUpdateUrl = "https://gitee.com/api/v5/repos/Kissen/GeGeWu/releases/latest";
-        public static string AppVersion = "1.0.1 Beta";              // 本地版本号（关于页 / 检查更新比对）
-        public static string AppBuild = "20261223";             // 本地构建日期，与 Gitee 发行版 tag 的日期后缀比对
+        public static string AppVersion = "1.0.2 Beta";              // 本地版本号（关于页 / 检查更新比对）
+        public static string AppBuild = "20261224";             // 本地构建日期，与 Gitee 发行版 tag 的日期后缀比对
         public static string UpdateUrl = DefaultUpdateUrl;      // 更新源：默认 Gitee 发行版 API；也兼容纯文本三行（版本号|更新日志|下载地址）
         public static bool AutoUpdate = true;                   // 自动更新：启动后及定时静默检查，发现新版本自动下载安装
         public static bool RememberWindowPos = true;            // 窗口位置/尺寸记忆开关
@@ -130,6 +130,7 @@ namespace DesktopGrids
         public static int MusicVolume = 70;                     // 播放器音量 0..100
         public static int MusicPlayMode = 0;                    // 播放模式：0 顺序播放 / 1 随机播放 / 2 单曲循环
         public static bool EventsEnabled = true;                // 待办提醒开关
+        public static bool GameDnd = true;                      // 游戏 / 全屏时免打扰：隐藏灵动岛与挂件，暂停气泡、提示音与待办提醒
         public static bool WeatherEnabled = true;               // 格格天气开关
         public static bool IntranetMode = false;                // 网络模式：false 外网模式 / true 内网模式（停用天气、外部消息提醒、检查更新）
         public static bool RailNotes = false;                   // 传书侧栏钉选：便签
@@ -356,6 +357,7 @@ namespace DesktopGrids
                     else if (k == "musicVolume") { int mv; if (int.TryParse(p[1].Trim(), out mv)) MusicVolume = Math.Max(0, Math.Min(100, mv)); }
                     else if (k == "musicPlayMode") { int mm; if (int.TryParse(p[1].Trim(), out mm)) MusicPlayMode = ((mm % 3) + 3) % 3; }
                     else if (k == "eventsEnabled") EventsEnabled = p[1].Trim() != "0";
+                    else if (k == "gameDnd") GameDnd = p[1].Trim() != "0";
                     else if (k == "weatherEnabled") WeatherEnabled = p[1].Trim() != "0";
                     else if (k == "intranetMode") IntranetMode = p[1].Trim() == "1";
                     else if (k == "railNotes") RailNotes = p[1].Trim() == "1";
@@ -571,6 +573,7 @@ namespace DesktopGrids
                 "musicVolume=" + MusicVolume + Environment.NewLine +
                 "musicPlayMode=" + MusicPlayMode + Environment.NewLine +
                 "eventsEnabled=" + (EventsEnabled ? "1" : "0") + Environment.NewLine +
+                "gameDnd=" + (GameDnd ? "1" : "0") + Environment.NewLine +
                 "weatherEnabled=" + (WeatherEnabled ? "1" : "0") + Environment.NewLine +
                 "intranetMode=" + (IntranetMode ? "1" : "0") + Environment.NewLine +
                 "railNotes=" + (RailNotes ? "1" : "0") + Environment.NewLine +
@@ -6932,8 +6935,11 @@ namespace DesktopGrids
             // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强 =====
             { "checkUpdate",     "检查更新", "Check for updates" },
             { "autoUpdate",      "自动更新", "Auto-update" },
+            { "gameDnd",         "游戏 / 全屏时免打扰", "Do not disturb in games / full screen" },
+            { "gameDndHint",     "全屏游戏时暂停气泡、提示音与待办提醒，灵动岛和壁纸挂件自动隐藏；退出后恢复。", "Pauses balloons, sounds, and reminders during full-screen games (the island and widget stay hidden); resumes after you exit." },
             { "aboutUpdateTitle", "软件更新", "Software update" },
             { "aboutUpdateHintFmt", "当前版本 v{0} · 默认检查 Gitee 发行版", "Current v{0} · checks Gitee releases by default" },
+            { "aboutUpdateHintBetaFmt", "当前版本 v{0} · Gitee 发行版 · Beta 每天凌晨 3:00 自动更新", "Current v{0} · Gitee releases · Beta auto-updates daily at 3:00 AM" },
             { "updateChecking",  "正在检查…", "Checking…" },
             { "updateDownloading", "正在下载更新…", "Downloading update…" },
             { "updateDownloadingPct", "正在下载 {0}%…", "Downloading {0}%…" },
@@ -11067,11 +11073,22 @@ namespace DesktopGrids
     class TrayApp : ApplicationContext
     {
         public static TrayApp Current;
+        public static int GameDndOverrideForProbe = -1;   // 探针：-1 自动 / 0 关闭 / 1 强制游戏免打扰
+        // 游戏 / 全屏免打扰状态：全屏前台窗口 + 用户开关；后台线程（传书消息、提醒）也会读取
+        public static bool IsGameDndActive
+        {
+            get
+            {
+                if (GameDndOverrideForProbe >= 0) return GameDndOverrideForProbe == 1;
+                TrayApp cur = Current;
+                return AppData.GameDnd && cur != null && cur.fullscreenNow;
+            }
+        }
         public void RefreshAll() { try { if (Island.Form != null) Island.Form.RefreshAll(true); } catch { } }
 
         NotifyIcon tray;
         ToolStripMenuItem miTidy, miUndo, miLock, csRoot, miCsToggle, dmRoot, miDmProgress, miBox, miMusic, miEvents, miWeather, miIsland, miIslandPalette;
-        bool fullscreenNow;
+        volatile bool fullscreenNow;
         System.Windows.Forms.Timer fullWatch;
         System.Windows.Forms.Timer autoUpdateTimer;
         ShelfForm shelfForm;
@@ -11214,14 +11231,51 @@ namespace DesktopGrids
             };
             t1.Start();
 
-            // 自动更新：启动 15 秒后检查一次，之后每 6 小时检查一次；可在「设置 → 关于」关闭
+            // 自动更新：Beta 默认每天凌晨 3:00 静默更新；正式版启动 15 秒后检查、之后每 6 小时一次；可在「设置 → 关于」关闭
+            StartAutoUpdateTimer();
+        }
+
+        void StartAutoUpdateTimer()
+        {
             autoUpdateTimer = new System.Windows.Forms.Timer();
-            autoUpdateTimer.Interval = 15000;
-            autoUpdateTimer.Tick += delegate
+            if (UpdateService.IsBetaBuild())
             {
-                autoUpdateTimer.Interval = 6 * 60 * 60 * 1000;
-                try { UpdateService.AutoCheck(); } catch (Exception ex) { AppData.Log("自动更新调度异常：" + ex.Message); }
-            };
+                autoUpdateTimer.Interval = UpdateService.BetaDawnDelayMs(DateTime.Now, 15000);
+                autoUpdateTimer.Tick += delegate
+                {
+                    try
+                    {
+                        DateTime now = DateTime.Now;
+                        if (!UpdateService.IsBetaDawn(now))
+                        {
+                            autoUpdateTimer.Interval = UpdateService.BetaDawnDelayMs(now, 15000);
+                            return;
+                        }
+                        if (IsGameDndActive)
+                        {
+                            autoUpdateTimer.Interval = 5 * 60 * 1000;   // 游戏免打扰中：仅凌晨时段内每 5 分钟重试
+                            return;
+                        }
+                        UpdateService.AutoCheck();
+                    }
+                    catch (Exception ex) { AppData.Log("自动更新调度异常：" + ex.Message); }
+                    autoUpdateTimer.Interval = UpdateService.BetaNextDayDelayMs(DateTime.Now);
+                };
+            }
+            else
+            {
+                autoUpdateTimer.Interval = 15000;
+                autoUpdateTimer.Tick += delegate
+                {
+                    if (IsGameDndActive)
+                    {
+                        autoUpdateTimer.Interval = 10 * 60 * 1000;
+                        return;
+                    }
+                    autoUpdateTimer.Interval = 6 * 60 * 60 * 1000;
+                    try { UpdateService.AutoCheck(); } catch (Exception ex) { AppData.Log("自动更新调度异常：" + ex.Message); }
+                };
+            }
             autoUpdateTimer.Start();
         }
 
@@ -11508,15 +11562,21 @@ namespace DesktopGrids
             eventsForm.Activate();
         }
 
-        // 极磁状态气泡（下载完成等），不受「收到消息桌面通知」开关影响
-        public void ShowDmBalloon(string text)
+        void ShowBalloon(int ms, string title, string text, ToolTipIcon icon)
         {
             try
             {
-                if (tray == null || string.IsNullOrEmpty(text)) return;
-                tray.ShowBalloonTip(2500, I18n.T("pageDownload"), text, ToolTipIcon.Info);
+                if (tray == null || IsGameDndActive) return;
+                tray.ShowBalloonTip(ms, title, text, icon);
             }
             catch { }
+        }
+
+        // 极磁状态气泡（下载完成等），不受「收到消息桌面通知」开关影响
+        public void ShowDmBalloon(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            ShowBalloon(2500, I18n.T("pageDownload"), text, ToolTipIcon.Info);
         }
 
         void AddDmFromClipboard()
@@ -11568,7 +11628,7 @@ namespace DesktopGrids
 
         public void ShowToast(string title, string text)
         {
-            try { if (tray != null) tray.ShowBalloonTip(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000, title, text, ToolTipIcon.Info); } catch { }
+            ShowBalloon(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000, title, text, ToolTipIcon.Info);
         }
 
         // 按 uid / 昵称 / 备注（支持昵称包含匹配）找好友 uid
@@ -11639,26 +11699,17 @@ namespace DesktopGrids
         // 桌面气泡提示：停留时间取「信息提示停留时间」配置
         public void ShowCsBalloon(string title, string text)
         {
-            try
-            {
-                if (tray == null || !AppData.CsNotify) return;
-                tray.ShowBalloonTip(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000,
-                    title, text, ToolTipIcon.Info);
-            }
-            catch { }
+            if (!AppData.CsNotify) return;
+            ShowBalloon(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000, title, text, ToolTipIcon.Info);
         }
 
         // 用户上线提醒：由独立开关 CsOnlineNotify 控制，不受「收到消息桌面通知」限制。
         // 托盘折叠/主窗收起时也能看到好友上线，由 CsService 在状态从离线转在线时调用。
         public void ShowOnlineBalloon(string name)
         {
-            try
-            {
-                if (tray == null || !AppData.CsOnlineNotify || string.IsNullOrEmpty(name)) return;
-                tray.ShowBalloonTip(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000,
-                    I18n.T("pageChuanshu"), I18n.F("csOnlineFmt", name), ToolTipIcon.Info);
-            }
-            catch { }
+            if (!AppData.CsOnlineNotify || string.IsNullOrEmpty(name)) return;
+            ShowBalloon(Math.Max(1, Math.Min(60, AppData.CsTipSeconds)) * 1000,
+                I18n.T("pageChuanshu"), I18n.F("csOnlineFmt", name), ToolTipIcon.Info);
         }
 
         void BuildWallWidget()
@@ -11691,6 +11742,7 @@ namespace DesktopGrids
         void StartFullWatch()
         {
             if (fullWatch != null) return;
+            fullscreenNow = DetectFullscreen();
             fullWatch = new System.Windows.Forms.Timer();
             fullWatch.Interval = 1000;
             fullWatch.Tick += delegate
@@ -12129,9 +12181,9 @@ namespace DesktopGrids
             if (ok)
             {
                 RefreshAll();
-                if (tray != null) tray.ShowBalloonTip(1400, I18n.T("appName"), I18n.T("undoDone"), ToolTipIcon.Info);
+                ShowBalloon(1400, I18n.T("appName"), I18n.T("undoDone"), ToolTipIcon.Info);
             }
-            else if (tray != null) tray.ShowBalloonTip(1400, I18n.T("appName"), I18n.T("undoEmpty"), ToolTipIcon.Info);
+            else ShowBalloon(1400, I18n.T("appName"), I18n.T("undoEmpty"), ToolTipIcon.Info);
         }
 
         public void NewGrid()
@@ -12169,7 +12221,7 @@ namespace DesktopGrids
                 I18n.T("appName"), MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             try { AppData.CollectDesktopItems(); } catch (Exception ex) { AppData.Log("整理桌面失败：" + ex.Message); }
             try { if (Island.Form != null) Island.Form.RefreshAll(true); } catch { }
-            if (tray != null) tray.ShowBalloonTip(1600, I18n.T("appName"), I18n.T("tidyDoneDesk"), ToolTipIcon.Info);
+            if (tray != null) ShowBalloon(1600, I18n.T("appName"), I18n.T("tidyDoneDesk"), ToolTipIcon.Info);
         }
 
         void ShowEula()
@@ -12501,6 +12553,7 @@ namespace DesktopGrids
         static void Check()
         {
             if (!AppData.EventsEnabled) { ActiveKind = 0; return; }
+            if (TrayApp.IsGameDndActive) return;   // 游戏 / 全屏免打扰：活动与喝水提醒顺延到退出后
             EnsureWaterDay();
             DateTime now = DateTime.Now;
             if (AppData.RemindActivity && (now - lastActivity).TotalMinutes >= AppData.RemindActivityMin)
@@ -12538,6 +12591,7 @@ namespace DesktopGrids
         static void Show(bool activity)
         {
             if (!AppData.EventsEnabled) { ActiveKind = 0; return; }
+            if (TrayApp.IsGameDndActive) { ActiveKind = 0; return; }
             // 提醒并入灵动岛：不再弹出独立 RemindToast 窗口
             ActiveKind = activity ? 1 : 2;
             NotifyIsland();
@@ -14455,11 +14509,50 @@ static class DesktopGuard
     // 自动更新：下载 Gitee 发行包后调用安装包的 /S /UPDATE 静默原地更新，安装包只弹出更新结果
     static class UpdateService
     {
+        // Beta 版默认自动更新窗口：每天凌晨 3:00–6:00，避免白天使用中突然重启
+        public const int BetaDawnStartHour = 3;
+        public const int BetaDawnEndHour = 6;
         static int busy = 0;
         public static Action<string, UpdateChecker.Result> ApplyHookForProbe;   // 探针用：拦截真实启动安装包
         public static bool TryBegin() { return Interlocked.CompareExchange(ref busy, 1, 0) == 0; }
         public static void End() { Interlocked.Exchange(ref busy, 0); }
         public static bool IsBusyForProbe { get { return Interlocked.CompareExchange(ref busy, 0, 0) != 0; } }
+
+        public static bool IsBetaVersion(string version)
+        {
+            return !string.IsNullOrEmpty(version) && version.IndexOf("beta", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool IsBetaBuild() { return IsBetaVersion(AppData.AppVersion); }
+
+        public static bool IsBetaDawn(DateTime now)
+        {
+            return now.Hour >= BetaDawnStartHour && now.Hour < BetaDawnEndHour;
+        }
+
+        static int ClampDelay(DateTime now, DateTime target)
+        {
+            double ms = (target - now).TotalMilliseconds;
+            if (ms < 1000) ms = 1000;
+            if (ms > int.MaxValue) ms = int.MaxValue;
+            return (int)ms;
+        }
+
+        // 凌晨窗口内返回 immediateMs（立即安排检查）；窗口外返回距离下一个凌晨 3:00 的毫秒数
+        public static int BetaDawnDelayMs(DateTime now, int immediateMs)
+        {
+            if (IsBetaDawn(now)) return Math.Max(1, immediateMs);
+            DateTime next = now.Date.AddHours(BetaDawnStartHour);
+            if (next <= now) next = next.AddDays(1);
+            return ClampDelay(now, next);
+        }
+
+        // 本次凌晨更新已触发后，下一次固定排在次日凌晨 3:00
+        public static int BetaNextDayDelayMs(DateTime now)
+        {
+            DateTime next = now.Date.AddDays(1).AddHours(BetaDawnStartHour);
+            return ClampDelay(now, next);
+        }
 
         static string AttemptFile { get { return Path.Combine(Path.Combine(AppData.Root, "update"), "auto_attempt.txt"); } }
 
@@ -14492,7 +14585,7 @@ static class DesktopGuard
 
         public static void AutoCheck()
         {
-            if (!AppData.AutoUpdate || AppData.IntranetMode) return;
+            if (!AppData.AutoUpdate || AppData.IntranetMode || TrayApp.IsGameDndActive) return;
             if (!TryBegin()) return;
             try
             {
@@ -15679,8 +15772,34 @@ static class DesktopGuard
             watMin.ValueChanged += delegate { ReminderEngine.SetMin(false, (int)watMin.Value); };
             cRem.Controls.Add(watMin);
 
+            // 游戏 / 全屏免打扰：全屏游戏时隐藏灵动岛与挂件，并暂停气泡、提示音和待办提醒
+            Panel dndCard = Card(cRem.Top + cRem.Height + Dpi.S(18), Dpi.S(96));
+            CheckBox gameDndCb = new CheckBox();
+            gameDndCb.Name = "gameDndCheck";
+            gameDndCb.Text = I18n.T("gameDnd");
+            gameDndCb.ForeColor = Theme.Text;
+            gameDndCb.BackColor = Color.Transparent;
+            gameDndCb.AutoSize = true;
+            gameDndCb.Checked = AppData.GameDnd;
+            gameDndCb.Location = new Point(Dpi.S(22), Dpi.S(16));
+            gameDndCb.CheckedChanged += delegate
+            {
+                AppData.GameDnd = gameDndCb.Checked;
+                Save();
+            };
+            dndCard.Controls.Add(gameDndCb);
+            Label gameDndHint = new Label();
+            gameDndHint.Name = "gameDndHint";
+            gameDndHint.Text = I18n.T("gameDndHint");
+            gameDndHint.ForeColor = Theme.Hint;
+            gameDndHint.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Regular);
+            gameDndHint.AutoSize = false;
+            gameDndHint.Location = new Point(Dpi.S(22), Dpi.S(44));
+            gameDndHint.Size = new Size(dndCard.Width - Dpi.S(44), Dpi.S(40));
+            dndCard.Controls.Add(gameDndHint);
+
             // 挂件图标：默认等级徽章 + 二十四节气（5 列 × 5 行）；仅在开启壁纸挂件后显示
-            int advTop = cRem.Top + cRem.Height + Dpi.S(18);
+            int advTop = dndCard.Top + dndCard.Height + Dpi.S(18);
             if (wallOn)
             {
                 Panel c4 = Card(advTop, Dpi.S(660));
@@ -17279,7 +17398,9 @@ static class DesktopGuard
             updateCard.Controls.Add(autoChk);
             Label upHint = new Label();
             upHint.Name = "aboutUpdateHint";
-            upHint.Text = I18n.F("aboutUpdateHintFmt", AppData.AppVersion);
+            upHint.Text = UpdateService.IsBetaBuild()
+                ? I18n.F("aboutUpdateHintBetaFmt", AppData.AppVersion)
+                : I18n.F("aboutUpdateHintFmt", AppData.AppVersion);
             upHint.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Regular);
             upHint.ForeColor = Theme.Hint;
             upHint.AutoSize = false;
@@ -18077,7 +18198,7 @@ static class DesktopGuard
 
                 using (Pen sep = new Pen(lineC, 1f)) g.DrawLine(sep, 48, 898, 672, 898);
 
-                // 底部双码：Gitee 仓库 + 简书文章（简书正文不便放仓库外链，仓库用二维码放海报上）
+                // 底部双码：Gitee 仓库 + 简书文章
                 using (Font fQrTitle = new Font("Microsoft YaHei", 18.5f, FontStyle.Bold, GraphicsUnit.Pixel))
                     g.DrawString("扫码查看简书文章与 Gitee 仓库", fQrTitle, ink, new PointF(48, 900));
                 using (SolidBrush accent = new SolidBrush(orangeC))
@@ -18104,7 +18225,7 @@ static class DesktopGuard
             }
         }
 
-        static void DrawPosterQrTile(Graphics g, string url, Rectangle tile, string label, Brush ink, Brush hint)
+        static void DrawPosterQrTile(Graphics g, string url, Rectangle tile, string label, string caption, Brush ink, Brush hint)
         {
             using (GraphicsPath shp = HubForm.RoundedPath(new Rectangle(tile.X + 1, tile.Y + 4, tile.Width, tile.Height), 12))
             using (SolidBrush shb = new SolidBrush(Color.FromArgb(26, 80, 54, 24))) g.FillPath(shb, shp);
@@ -18137,7 +18258,7 @@ static class DesktopGuard
             {
                 sf.Alignment = StringAlignment.Center;
                 g.DrawString(label, fTitle, ink, new RectangleF(tile.X - 6, tile.Bottom + 4, tile.Width + 12, 16), sf);
-                g.DrawString("微信扫一扫", fCap, hint, new RectangleF(tile.X - 6, tile.Bottom + 20, tile.Width + 12, 14), sf);
+                g.DrawString(caption, fCap, hint, new RectangleF(tile.X - 6, tile.Bottom + 20, tile.Width + 12, 14), sf);
             }
         }
 
@@ -18146,8 +18267,8 @@ static class DesktopGuard
             using (SolidBrush ink = new SolidBrush(Color.FromArgb(24, 33, 47)))
             using (SolidBrush hint = new SolidBrush(Color.FromArgb(110, 101, 86)))
             {
-                DrawPosterQrTile(g, SettingsForm.AboutRepoUrl, new Rectangle(428, 904, 114, 114), "Gitee 仓库", ink, hint);
-                DrawPosterQrTile(g, SettingsForm.AboutShareArticleUrl, new Rectangle(558, 904, 114, 114), "简书文章", ink, hint);
+                DrawPosterQrTile(g, SettingsForm.AboutRepoUrl, new Rectangle(428, 904, 114, 114), "Gitee 仓库", "微信扫一扫", ink, hint);
+                DrawPosterQrTile(g, SettingsForm.AboutShareArticleUrl, new Rectangle(558, 904, 114, 114), "简书文章", "微信扫一扫", ink, hint);
             }
         }
 
