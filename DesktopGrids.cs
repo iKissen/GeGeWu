@@ -7466,7 +7466,7 @@ namespace DesktopGrids
         const int PageSize = 200;
         const int IconCols = 12;          // 图标视图：横排最多 12 个
         const int IconRows = 6;           // 图标视图：竖排最多 6 行
-        const int LVM_SETICONSPACING = 0x102D;
+        const int LVM_SETICONSPACING = 0x1035;   // LVM_FIRST + 53（此前误写成 0x102D，切图标视图时发错消息导致 comctl32 访问冲突闪退）
         List<FileRec> index = new List<FileRec>();
         HashSet<string> indexSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly object indexLock = new object();
@@ -7812,6 +7812,8 @@ namespace DesktopGrids
             list.BorderStyle = BorderStyle.None;
             list.Font = new Font("Microsoft YaHei", 9.5f);
             list.View = AppData.SearchView == "icon" ? View.LargeIcon : View.Details;
+            // 图标视图由系统原生绘制（不启用 OwnerDraw，避免大图标自绘异常）；仅列表视图自绘深色表头
+            list.OwnerDraw = AppData.SearchView != "icon";
             list.FullRowSelect = true;
             list.HeaderStyle = ColumnHeaderStyle.Clickable;
             list.MultiSelect = false;
@@ -7825,7 +7827,6 @@ namespace DesktopGrids
             list.Columns.Add(I18n.T("colSize"), Dpi.S(90));
             foreach (ColumnHeader ch in list.Columns) ch.ImageIndex = -1;
             // 表头跟随主题自绘（去掉深色模式下的系统白表头）；列表行仍走系统默认绘制
-            list.OwnerDraw = true;
             list.DrawItem += delegate(object s, DrawListViewItemEventArgs e) { e.DrawDefault = true; };
             list.DrawSubItem += delegate(object s, DrawListViewSubItemEventArgs e) { e.DrawDefault = true; };
             list.DrawColumnHeader += delegate(object s, DrawListViewColumnHeaderEventArgs e)
@@ -7873,9 +7874,7 @@ namespace DesktopGrids
             list.SmallImageList = smallIcons;
             list.LargeImageList = largeIcons;
             // 0/1 当前列升/降序箭头，2 未排序列中性上箭头，文件图标从第 3 位起追加
-            smallIcons.Images.Add(ArrowBmp(true, true));
-            smallIcons.Images.Add(ArrowBmp(false, true));
-            smallIcons.Images.Add(ArrowBmp(true, false));
+            AddHeaderArrowSlots();
             RefreshHeaderArrows();
             emptyLab = new Label();
             emptyLab.Text = I18n.T("searchEmpty");
@@ -8067,13 +8066,21 @@ namespace DesktopGrids
 
         void ApplyView(string view)
         {
-            list.View = view == "icon" ? View.LargeIcon : View.Details;
-            AppData.SearchView = view;
+            bool icon = view == "icon";
+            // 先切 OwnerDraw 再切 View：图标视图走原生图标绘制，列表视图才启用主题表头自绘
+            if (list.OwnerDraw == icon) list.OwnerDraw = !icon;
+            list.View = icon ? View.LargeIcon : View.Details;
+            AppData.SearchView = icon ? "icon" : "list";
             AppData.SaveSettings();
             RefreshViewButton();
-            ApplyColumnWidths();
+            if (!icon)
+            {
+                ApplyColumnWidths();
+                RefreshHeaderArrows();
+            }
             ApplyIconSpacing();
             SyncListScroll();
+            try { list.Invalidate(); } catch { }
         }
 
         // 图标视图按 12 列 × 6 行自适应排布：列宽/行高按客户区均摊，保证 12 列不超出宽度、底部不出现横向滑条
@@ -8261,7 +8268,7 @@ namespace DesktopGrids
 
         void RefreshHeaderArrows()
         {
-            if (list == null) return;
+            if (list == null || list.View != View.Details) return;
             // 可排序列：名称/创建时间/修改时间/大小；位置列不可排序
             bool[] sortable = { true, false, true, true, true };
             for (int i = 0; i < list.Columns.Count; i++)
@@ -9189,6 +9196,19 @@ namespace DesktopGrids
             return true;
         }
 
+        // 表头 3 个箭头占位同时写入小/大两个 ImageList，保证 AddIcon 分配的下标在两种视图里一致。
+        // 图标视图若只在 largeIcons 放文件图标（从 0 开始），而 ListViewItem.ImageIndex 从 3 开始，
+        // comctl32 按越界大图标下标取图会直接访问冲突崩溃（真机反馈「点图标模式直接崩」）。
+        void AddHeaderArrowSlots()
+        {
+            smallIcons.Images.Add(ArrowBmp(true, true));
+            smallIcons.Images.Add(ArrowBmp(false, true));
+            smallIcons.Images.Add(ArrowBmp(true, false));
+            largeIcons.Images.Add(ArrowBmp(true, true));
+            largeIcons.Images.Add(ArrowBmp(false, true));
+            largeIcons.Images.Add(ArrowBmp(true, false));
+        }
+
         void ApplyFilter()
         {
             string q = box == null ? "" : box.Text.Trim();
@@ -9208,9 +9228,7 @@ namespace DesktopGrids
             list.LargeImageList = null;
             smallIcons.Images.Clear();
             largeIcons.Images.Clear();
-            smallIcons.Images.Add(ArrowBmp(true, true));
-            smallIcons.Images.Add(ArrowBmp(false, true));
-            smallIcons.Images.Add(ArrowBmp(true, false));
+            AddHeaderArrowSlots();
             List<FileRec> snapshot;
             lock (indexLock) snapshot = new List<FileRec>(index);
             // 解析查询：空格分隔多词 AND，! 开头为排除词；支持匹配路径/大小写/全字
@@ -9330,7 +9348,7 @@ namespace DesktopGrids
 
         void ApplyColumnWidths()
         {
-            if (list == null || list.Columns.Count < 5) return;
+            if (list == null || list.View != View.Details || list.Columns.Count < 5) return;
             int w = listHost != null ? listHost.ClientSize.Width : list.ClientSize.Width;
             if (w <= 0) w = list.Width;
             if (w <= 0) return;
