@@ -1851,7 +1851,136 @@ namespace DesktopGrids
         const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
         const int SHIL_SMALL = 0, SHIL_EXTRALARGE = 0x2, SHIL_JUMBO = 0x4, ILD_TRANSPARENT = 0x1;
 
+        static readonly object cacheLock = new object();
         static Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>();
+        // 系统图标索引相同（同一文件夹图标、同一扩展名文档图标等）的文件共享一张已处理位图，
+        // 避免 200 个文件夹/文档逐一套 256px 图标再缩放导致搜索和翻页卡顿。
+        static Dictionary<int, Bitmap> sysCache = new Dictionary<int, Bitmap>();
+        static string PathKey(string path, bool folder) { return (folder ? "D:" : "F:") + path.ToLowerInvariant(); }
+        // 搜索里成百上千个普通文件夹/同扩展名文档图标完全一致：按「文件夹 / 扩展名」分组复用，
+        // 不再对每个路径都调用一次 Shell 查询；exe、快捷方式等可能带独立图标的仍按路径缓存。
+        public static string GroupKey(string path, bool folder)
+        {
+            if (folder) return "D:*";
+            string ext = "";
+            try { ext = Path.GetExtension(path); } catch { }
+            if (string.IsNullOrEmpty(ext)) return null;
+            ext = ext.ToLowerInvariant();
+            switch (ext)
+            {
+                case ".exe": case ".lnk": case ".url": case ".ico":
+                case ".scr": case ".cpl": case ".com": case ".pif":
+                case ".cur": case ".ani": case ".appref-ms": case ".msc":
+                    return null;
+            }
+            return "X:" + ext;
+        }
+        public static bool TryGetCached(string path, bool folder, out Bitmap bmp)
+        {
+            string key = PathKey(path, folder);
+            string gk = GroupKey(path, folder);
+            lock (cacheLock)
+            {
+                if (cache.TryGetValue(key, out bmp)) return true;
+                if (gk != null && cache.TryGetValue(gk, out bmp)) { cache[key] = bmp; return true; }
+                return false;
+            }
+        }
+
+        // ImageList 的尺寸与 64px 图标不同：每次 Images.Add 都会让 WinForms 现场做一次缩放（约 0.5~1ms/张），
+// 这里按「分组/路径 + 像素尺寸」缓存已缩放好的位图，添加时直接命中精确尺寸，不再重复缩放。
+        static Dictionary<string, Bitmap> sizedCache = new Dictionary<string, Bitmap>();
+        static Dictionary<string, Bitmap> placeholderCache = new Dictionary<string, Bitmap>();
+        static string SizedKey(string path, bool folder, int size)
+        {
+            string gk = GroupKey(path, folder);
+            return (gk ?? PathKey(path, folder)) + "@" + size;
+        }
+        static Bitmap ResizeExact(Bitmap src, int size)
+        {
+            if (src.Width == size && src.Height == size) return src;
+            Bitmap dst = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(dst))
+            {
+                g.Clear(Color.Transparent);
+                g.InterpolationMode = size <= 24 ? InterpolationMode.HighQualityBilinear : InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.DrawImage(src, new Rectangle(0, 0, size, size));
+            }
+            return dst;
+        }
+        public static Bitmap GetSized(string path, bool folder, int size)
+        {
+            string sk = SizedKey(path, folder, size);
+            lock (cacheLock) { Bitmap hit; if (sizedCache.TryGetValue(sk, out hit)) return hit; }
+            Bitmap baseBmp = Get(path, folder);
+            Bitmap sized = ResizeExact(baseBmp, size);
+            lock (cacheLock)
+            {
+                Bitmap existing;
+                if (sizedCache.TryGetValue(sk, out existing)) return existing;
+                sizedCache[sk] = sized;
+                return sized;
+            }
+        }
+        public static bool TryGetSizedCached(string path, bool folder, int size, out Bitmap bmp)
+        {
+            lock (cacheLock) return sizedCache.TryGetValue(SizedKey(path, folder, size), out bmp);
+        }
+        // 未命中缓存的图标先用同尺寸简洁占位图，后台提取完成后再替换，保证翻页不卡住 UI 线程
+        public static Bitmap Placeholder(bool folder, int size)
+        {
+            string pk = (folder ? "D@" : "F@") + size;
+            lock (cacheLock) { Bitmap hit; if (placeholderCache.TryGetValue(pk, out hit)) return hit; }
+            int target = size;
+            Bitmap bmp = new Bitmap(target, target, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (SolidBrush body = new SolidBrush(folder ? Color.FromArgb(190, 230, 184, 74) : Color.FromArgb(180, 150, 163, 184)))
+            using (SolidBrush light = new SolidBrush(folder ? Color.FromArgb(210, 245, 208, 116) : Color.FromArgb(205, 225, 231, 242)))
+            {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float w = target, h = target;
+                if (folder)
+                {
+                    using (GraphicsPath tab = RoundedPath(new RectangleF(w * 0.10f, h * 0.22f, w * 0.42f, h * 0.18f), w * 0.05f))
+                        g.FillPath(body, tab);
+                    using (GraphicsPath front = RoundedPath(new RectangleF(w * 0.10f, h * 0.30f, w * 0.80f, h * 0.48f), w * 0.06f))
+                    {
+                        g.FillPath(body, front);
+                        using (GraphicsPath inner = RoundedPath(new RectangleF(w * 0.15f, h * 0.34f, w * 0.70f, h * 0.32f), w * 0.04f))
+                            g.FillPath(light, inner);
+                    }
+                }
+                else
+                {
+                    using (GraphicsPath page = RoundedPath(new RectangleF(w * 0.24f, h * 0.14f, w * 0.52f, h * 0.72f), w * 0.05f))
+                        g.FillPath(body, page);
+                    g.FillRectangle(light, w * 0.30f, h * 0.56f, w * 0.38f, h * 0.04f);
+                    g.FillRectangle(light, w * 0.30f, h * 0.65f, w * 0.30f, h * 0.04f);
+                }
+            }
+            lock (cacheLock)
+            {
+                Bitmap existing;
+                if (placeholderCache.TryGetValue(pk, out existing)) return existing;
+                placeholderCache[pk] = bmp;
+                return bmp;
+            }
+        }
+        static GraphicsPath RoundedPath(RectangleF r, float rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            float d = rad * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
 
         // 取图标非透明像素的包围盒：有些程序的大图标把小 glyph 画在帧角落、四周大片透明留白，
         // 不裁剪直接整帧缩放会导致图标被缩成角标。
@@ -1931,31 +2060,49 @@ namespace DesktopGrids
 
         public static Bitmap Get(string path, bool folder)
         {
-            string key = (folder ? "D:" : "F:") + path.ToLower();
-            if (cache.ContainsKey(key)) return cache[key];
+            string key = PathKey(path, folder);
+            string gk = GroupKey(path, folder);
+            Bitmap cached;
+            lock (cacheLock)
+            {
+                if (cache.TryGetValue(key, out cached)) return cached;
+                if (gk != null && cache.TryGetValue(gk, out cached)) { cache[key] = cached; return cached; }
+            }
             Bitmap bmp = null;
-            int target = Dpi.S(44) * 2;
-            if (target < 64) target = 64;
+            // 列表/图标视图最大显示 40px（含 HiDPI），44px 逻辑尺寸已经足够清晰，无需先渲染 2 倍再缩
+            int target = Math.Max(64, Dpi.S(44));
+            int sysIdx = -1;
+            bool fromSysIndex = false;
 
-            // 先取 256×256 的系统大图标，缩小后比 32px 放大清晰得多
+            // 先取 256×256 的系统大图标，按系统图标索引复用；缩小后比 32px 放大清晰得多
             try
             {
                 SHFILEINFO info = new SHFILEINFO();
                 SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(info), SHGFI_SYSICONINDEX);
-                Guid iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
-                IImageList list;
-                IntPtr hIcon = IntPtr.Zero;
-                int hr = SHGetImageList(SHIL_JUMBO, ref iid, out list);
-                if (hr == 0 && list != null) list.GetIcon(info.iIcon, ILD_TRANSPARENT, ref hIcon);
-                if (hIcon == IntPtr.Zero)
+                sysIdx = info.iIcon;
+                if (sysIdx >= 0)
                 {
-                    hr = SHGetImageList(SHIL_EXTRALARGE, ref iid, out list);
-                    if (hr == 0 && list != null) list.GetIcon(info.iIcon, ILD_TRANSPARENT, ref hIcon);
+                    lock (cacheLock) sysCache.TryGetValue(sysIdx, out bmp);
+                    if (bmp != null) fromSysIndex = true;
                 }
-                if (hIcon != IntPtr.Zero)
+                if (bmp == null && sysIdx >= 0)
                 {
-                    bmp = FromHIcon(hIcon, target);
-                    DestroyIcon(hIcon);
+                    Guid iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+                    IImageList list;
+                    IntPtr hIcon = IntPtr.Zero;
+                    int hr = SHGetImageList(SHIL_JUMBO, ref iid, out list);
+                    if (hr == 0 && list != null) list.GetIcon(sysIdx, ILD_TRANSPARENT, ref hIcon);
+                    if (hIcon == IntPtr.Zero)
+                    {
+                        hr = SHGetImageList(SHIL_EXTRALARGE, ref iid, out list);
+                        if (hr == 0 && list != null) list.GetIcon(sysIdx, ILD_TRANSPARENT, ref hIcon);
+                    }
+                    if (hIcon != IntPtr.Zero)
+                    {
+                        bmp = FromHIcon(hIcon, target);
+                        DestroyIcon(hIcon);
+                        if (bmp != null) fromSysIndex = true;
+                    }
                 }
             }
             catch { }
@@ -1985,7 +2132,18 @@ namespace DesktopGrids
                 }
                 catch { bmp = new Bitmap(target, target); }
             }
-            cache[key] = bmp;
+            lock (cacheLock)
+            {
+                if (gk != null && cache.TryGetValue(gk, out cached))
+                {
+                    cache[key] = cached;
+                    return cached;
+                }
+                if (fromSysIndex && sysIdx >= 0 && !sysCache.ContainsKey(sysIdx)) sysCache[sysIdx] = bmp;
+                if (gk != null) cache[gk] = bmp;
+                if (!cache.ContainsKey(key)) cache[key] = bmp;
+                else return cache[key];
+            }
             return bmp;
         }
 
@@ -7540,6 +7698,12 @@ namespace DesktopGrids
         ListView list;
         ImageList smallIcons, largeIcons;
         Dictionary<string, int> iconIdx = new Dictionary<string, int>();
+        class PendingIcon { public string SlotKey; public string Path; public bool IsDir; public int Version; }
+        List<PendingIcon> pendingIcons = new List<PendingIcon>();
+        Dictionary<string, int> pendingByKey = new Dictionary<string, int>();
+        Dictionary<string, bool> pageDirFlags = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        int phFolderIdx = -1, phFileIdx = -1;
+        int iconListVersion;
         List<FileRec> results = new List<FileRec>();
         int page;
         int sortCol = 0;
@@ -7570,6 +7734,7 @@ namespace DesktopGrids
         readonly object indexLock = new object();
         List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
         volatile int indexVersion;
+        volatile int iconPrefetchVersion;
         bool disposed;
         bool prepared, openedOnce, needsRefresh, realClose;
         bool showing, offscreenWarmed, needsRepaintOnOpen;
@@ -8788,18 +8953,51 @@ namespace DesktopGrids
             box.Select();
         }
 
-        int AddIcon(string path)
+        static string IconSlotKey(string path, bool isDir)
         {
-            if (iconIdx.ContainsKey(path)) return iconIdx[path];
+            string gk = Icons.GroupKey(path, isDir);
+            return gk ?? ("\u0001" + path.ToLowerInvariant());
+        }
+        int GetPlaceholderSlot(bool isDir)
+        {
+            int ph = isDir ? phFolderIdx : phFileIdx;
+            if (ph >= 0) return ph;
+            int idx = smallIcons.Images.Count;
+            Bitmap sb = Icons.Placeholder(isDir, smallIcons.ImageSize.Width);
+            Bitmap lb = Icons.Placeholder(isDir, largeIcons.ImageSize.Width);
+            try
+            {
+                smallIcons.Images.Add(sb);
+                largeIcons.Images.Add(lb);
+            }
+            catch { }
+            if (isDir) phFolderIdx = idx; else phFileIdx = idx;
+            return idx;
+        }
+        int AddIconSlot(string slotKey, Bitmap sb, Bitmap lb)
+        {
             int idx = smallIcons.Images.Count;
             try
             {
-                Bitmap b = Icons.Get(path, Directory.Exists(path));
-                if (b != null) { smallIcons.Images.Add(b); largeIcons.Images.Add(b); }
+                smallIcons.Images.Add(sb);
+                largeIcons.Images.Add(lb);
             }
-            catch { }
-            iconIdx[path] = idx;
+            catch { return -1; }
+            iconIdx[slotKey] = idx;
             return idx;
+        }
+        int AddIcon(string path, bool isDir)
+        {
+            // 文件夹 / 同扩展名文档共用一个图标槽；未提取完的图标也共用一张占位槽，翻页时不再往 ImageList 里塞图
+            string slotKey = IconSlotKey(path, isDir);
+            int idx;
+            if (iconIdx.TryGetValue(slotKey, out idx)) return idx;
+            if (pendingByKey.TryGetValue(slotKey, out idx)) return idx;
+            // 真实图标槽统一由后台回调批量补进 ImageList；这里只返回共享占位槽，保证任何翻页都不做逐条加图
+            int ph = GetPlaceholderSlot(isDir);
+            pendingByKey[slotKey] = ph;
+            pendingIcons.Add(new PendingIcon { SlotKey = slotKey, Path = path, IsDir = isDir, Version = iconListVersion });
+            return ph;
         }
 
         // 范围内部用规范 id 存储，界面显示走本地化文案；字面路径原样显示
@@ -9346,26 +9544,10 @@ namespace DesktopGrids
 
         void ApplyFilter()
         {
-            string q = box == null ? "" : box.Text.Trim();
-            // suspend 原生重绘，避免在清空/重建 ImageList 与列表项的过程中
-            // comctl32 在 WndProc 里读到半更新状态而崩溃（自测#19）
-            bool redrawOff = list.IsHandleCreated;
-            if (redrawOff) Native.SendMessage(list.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW=false
-            HideNativeListScrollBars();
-            list.BeginUpdate();
-            list.Items.Clear();
-            results.Clear();
-            iconIdx.Clear();
-            // 先在控件仍持有时解绑 ImageList，再清空/重建，最后绑定回去。
-            // 直接在绑定状态下 Clear 会让 comctl32 缓存的 HIMAGELIST 句柄失效，
-            // 重绘时按旧句柄取图触发原生 AccessViolation（自测#19 真机复现）。
-            list.SmallImageList = null;
-            list.LargeImageList = null;
-            smallIcons.Images.Clear();
-            largeIcons.Images.Clear();
-            AddHeaderArrowSlots();
+            // 查询/范围/排序/过滤条件变化时才全量扫描并排序；翻页只切 results 的当前页切片。
             List<FileRec> snapshot;
             lock (indexLock) snapshot = new List<FileRec>(index);
+            results.Clear();
             // 解析查询：空格分隔多词 AND，! 开头为排除词；支持匹配路径/大小写/全字
             List<string> include = new List<string>(), exclude = new List<string>();
             string raw = box == null ? "" : box.Text.Trim();
@@ -9409,36 +9591,223 @@ namespace DesktopGrids
                 }
                 return n * dirSign;
             });
+            RenderPage(true);
+            StartIconPrefetch();
+        }
+
+        // 后台按页序预热所有结果的图标缓存，用户翻到后续页时不再在 UI 线程现场提取上百个图标
+        void StartIconPrefetch()
+        {
+            int v = ++iconPrefetchVersion;
+            int sw = smallIcons.ImageSize.Width, lw = largeIcons.ImageSize.Width;
+            List<FileRec> snapshot = new List<FileRec>(results);
+            if (snapshot.Count == 0) return;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    int total = snapshot.Count;
+                    int pages = (total + PageSize - 1) / PageSize;
+                    for (int p = 0; p < pages; p++)
+                    {
+                        if (disposed || v != iconPrefetchVersion) return;
+                        int s = p * PageSize;
+                        int e = Math.Min(total, s + PageSize);
+                        int batchStart = s;
+                        for (int i = s; i < e; i++)
+                        {
+                            if (disposed || v != iconPrefetchVersion) return;
+                            FileRec rec = snapshot[i];
+                            try
+                            {
+                                Icons.GetSized(rec.Path, rec.IsDir, sw);
+                                Icons.GetSized(rec.Path, rec.IsDir, lw);
+                            }
+                            catch { }
+                            if (((i - s) & 3) == 3)
+                            {
+                                QueuePrefetchBatch(v, snapshot, batchStart, i + 1);
+                                batchStart = i + 1;
+                            }
+                        }
+                        if (batchStart < e) QueuePrefetchBatch(v, snapshot, batchStart, e);
+                    }
+                }
+                catch { }
+            });
+        }
+
+        void ShowPage()
+        {
+            RenderPage(false);
+        }
+
+        void QueuePrefetchBatch(int v, List<FileRec> snapshot, int from, int to)
+        {
+            try
+            {
+                if (disposed || IsDisposed || !IsHandleCreated) return;
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (disposed || v != iconPrefetchVersion) return;
+                    // 1) 当前页还在占位状态的图标就地替换成真实图标
+                    RefreshLoadedIcons();
+                    // 2) 后续页的图标趁用户看当前页时提前塞进 ImageList，翻页时只换列表条目、完全不用再加图
+                    PreloadIcons(snapshot, from, to);
+                });
+            }
+            catch { }
+        }
+
+        void PreloadIcons(List<FileRec> snapshot, int from, int to)
+        {
+            if (disposed || IsDisposed) return;
+            int sw = smallIcons.ImageSize.Width, lw = largeIcons.ImageSize.Width;
+            int end = Math.Min(to, snapshot.Count);
+            bool added = false;
+            for (int i = from; i < end; i++)
+            {
+                FileRec rec = snapshot[i];
+                bool isDir = rec.IsDir;
+                string slotKey = IconSlotKey(rec.Path, isDir);
+                int existing;
+                if (iconIdx.TryGetValue(slotKey, out existing)) continue;
+                // 当前页正在等它的（占位槽）留给 RefreshLoadedIcons 统一解析
+                if (pendingByKey.ContainsKey(slotKey)) continue;
+                Bitmap sb = null, lb = null;
+                if (!Icons.TryGetSizedCached(rec.Path, isDir, sw, out sb) || !Icons.TryGetSizedCached(rec.Path, isDir, lw, out lb)) continue;
+                if (sb == null || lb == null) continue;
+                if (AddIconSlot(slotKey, sb, lb) >= 0) added = true;
+            }
+            if (added && list != null && !disposed && !IsDisposed)
+            {
+                try { SyncCurrentPageIcons(); } catch { }
+            }
+        }
+
+        // 后台把已提取好的真实图标追加到真实槽并更新当前页引用；占位槽本身不再改动，避免销毁 ListView 正在用的图像
+        void SyncCurrentPageIcons()
+        {
+            if (list == null || list.IsDisposed) return;
+            for (int i = 0; i < list.Items.Count; i++)
+            {
+                ListViewItem it = list.Items[i];
+                string p = it.Tag as string;
+                if (string.IsNullOrEmpty(p)) continue;
+                bool isDir = false;
+                pageDirFlags.TryGetValue(p, out isDir);
+                int idx;
+                if (iconIdx.TryGetValue(IconSlotKey(p, isDir), out idx))
+                {
+                    if (it.ImageIndex != idx) it.ImageIndex = idx;
+                }
+            }
+        }
+
+        void RefreshLoadedIcons()
+        {
+            if (pendingIcons.Count == 0) return;
+            int sw = smallIcons.ImageSize.Width, lw = largeIcons.ImageSize.Width;
+            bool changed = false;
+            for (int i = pendingIcons.Count - 1; i >= 0; i--)
+            {
+                PendingIcon p = pendingIcons[i];
+                if (p.Version != iconListVersion) { pendingIcons.RemoveAt(i); continue; }
+                int idx;
+                if (iconIdx.TryGetValue(p.SlotKey, out idx))
+                {
+                    pendingIcons.RemoveAt(i);
+                    pendingByKey.Remove(p.SlotKey);
+                    changed = true;
+                    continue;
+                }
+                Bitmap sb = null, lb = null;
+                if (Icons.TryGetSizedCached(p.Path, p.IsDir, sw, out sb) && Icons.TryGetSizedCached(p.Path, p.IsDir, lw, out lb) && sb != null && lb != null)
+                {
+                    if (AddIconSlot(p.SlotKey, sb, lb) >= 0)
+                    {
+                        pendingIcons.RemoveAt(i);
+                        pendingByKey.Remove(p.SlotKey);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed && list != null && !disposed && !IsDisposed)
+            {
+                try { SyncCurrentPageIcons(); list.Invalidate(); } catch { }
+            }
+        }
+
+        void RenderPage(bool resetIcons)
+        {
             int total = results.Count;
             int pages = Math.Max(1, (total + PageSize - 1) / PageSize);
             if (page >= pages) page = pages - 1;
             if (page < 0) page = 0;
             int start = page * PageSize;
             int end = Math.Min(total, start + PageSize);
-            for (int i = start; i < end; i++)
+            // suspend 原生重绘，避免在清空/重建 ImageList 与列表项的过程中
+            // comctl32 在 WndProc 里读到半更新状态而崩溃（自测#19）
+            bool redrawOff = list.IsHandleCreated;
+            if (redrawOff) Native.SendMessage(list.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW=false
+            HideNativeListScrollBars();
+            list.BeginUpdate();
+            try
             {
-                FileRec rec = results[i];
-                ListViewItem it = new ListViewItem(rec.Name);
-                it.SubItems.Add(rec.Path);
-                it.SubItems.Add(rec.Created == DateTime.MinValue ? "" : rec.Created.ToString("yyyy-MM-dd HH:mm"));
-                it.SubItems.Add(rec.Modified == DateTime.MinValue ? "" : rec.Modified.ToString("yyyy-MM-dd HH:mm"));
-                it.SubItems.Add(FormatSize(rec.Size));
-                it.ImageIndex = AddIcon(rec.Path);
-                it.Tag = rec.Path;
-                list.Items.Add(it);
+                if (resetIcons)
+                {
+                    list.Items.Clear();
+                    iconIdx.Clear();
+                    pendingIcons.Clear();
+                    pendingByKey.Clear();
+                    phFolderIdx = phFileIdx = -1;
+                    iconListVersion++;
+                    // 先在控件仍持有时解绑 ImageList，再清空/重建，最后绑定回去。
+                    // 直接在绑定状态下 Clear 会让 comctl32 缓存的 HIMAGELIST 句柄失效，
+                    // 重绘时按旧句柄取图触发原生 AccessViolation（自测#19 真机复现）。
+                    list.SmallImageList = null;
+                    list.LargeImageList = null;
+                    smallIcons.Images.Clear();
+                    largeIcons.Images.Clear();
+                    AddHeaderArrowSlots();
+                }
+                else
+                {
+                    // 翻页只换当前页条目，保留已绑定的 ImageList 与已加载图标，避免每页重复清空重建
+                    list.Items.Clear();
+                }
+                pageDirFlags.Clear();
+                for (int i = start; i < end; i++)
+                {
+                    FileRec rec = results[i];
+                    pageDirFlags[rec.Path] = rec.IsDir;
+                    ListViewItem it = new ListViewItem(rec.Name);
+                    it.SubItems.Add(rec.Path);
+                    it.SubItems.Add(rec.Created == DateTime.MinValue ? "" : rec.Created.ToString("yyyy-MM-dd HH:mm"));
+                    it.SubItems.Add(rec.Modified == DateTime.MinValue ? "" : rec.Modified.ToString("yyyy-MM-dd HH:mm"));
+                    it.SubItems.Add(FormatSize(rec.Size));
+                    it.ImageIndex = AddIcon(rec.Path, rec.IsDir);
+                    it.Tag = rec.Path;
+                    list.Items.Add(it);
+                }
+                if (resetIcons)
+                {
+                    list.SmallImageList = smallIcons;
+                    list.LargeImageList = largeIcons;
+                }
+                HideNativeListScrollBars();
             }
-            list.SmallImageList = smallIcons;
-            list.LargeImageList = largeIcons;
-            HideNativeListScrollBars();
-            list.EndUpdate();
-            HideNativeListScrollBars();
-            if (redrawOff)
+            finally
             {
-                Native.SendMessage(list.Handle, 0x000B, new IntPtr(1), IntPtr.Zero); // WM_SETREDRAW=true
-                list.Invalidate();
+                list.EndUpdate();
+                if (redrawOff)
+                {
+                    Native.SendMessage(list.Handle, 0x000B, new IntPtr(1), IntPtr.Zero); // WM_SETREDRAW=true
+                    list.Invalidate();
+                }
             }
             bool multi = pages > 1;
-            prevBtn.Enabled = nextBtn.Enabled = multi && !(pages == 1);
+            prevBtn.Enabled = nextBtn.Enabled = multi;
             prevBtn.ForeColor = prevBtn.Enabled ? Theme.Text : Theme.Hint;
             nextBtn.ForeColor = nextBtn.Enabled ? Theme.Text : Theme.Hint;
             totalPages = pages;
@@ -9454,19 +9823,23 @@ namespace DesktopGrids
             string countText = I18n.F("itemsCount", total);
             if (multi) countText += AppData.Lang == "en" ? "  ·  Tab / ← → ↑ ↓ flip pages" : "  ·  Tab / ← → ↑ ↓ 翻页";
             status.Text = countText;
-            // 输入关键字且结果超过一页时，弹窗提示使用右下角分页（同一关键字只提示一次）
-            if (q.Length > 0 && total > PageSize)
+            if (resetIcons)
             {
-                if (warnedQuery != q)
+                // 输入关键字且结果超过一页时，弹窗提示使用右下角分页（同一关键字只提示一次）
+                string q = box == null ? "" : box.Text.Trim();
+                if (q.Length > 0 && total > PageSize)
                 {
-                    warnedQuery = q;
-                    MsgBox.Show(this, I18n.T("overLimitHint"), I18n.T("searchTitle"),
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (warnedQuery != q)
+                    {
+                        warnedQuery = q;
+                        MsgBox.Show(this, I18n.T("overLimitHint"), I18n.T("searchTitle"),
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
                 }
-            }
-            else
-            {
-                warnedQuery = "";
+                else
+                {
+                    warnedQuery = "";
+                }
             }
             if (emptyLab != null)
             {
@@ -9475,9 +9848,12 @@ namespace DesktopGrids
                 emptyLab.BringToFront();
             }
             if (list.Items.Count > 0) list.SelectedIndices.Add(0);
-            ApplyColumnWidths();
-            RefreshHeaderArrows();
-            ApplyIconSpacing();
+            if (resetIcons)
+            {
+                ApplyColumnWidths();
+                RefreshHeaderArrows();
+                ApplyIconSpacing();
+            }
             SyncListScroll();
         }
 
@@ -9508,7 +9884,7 @@ namespace DesktopGrids
             else if (np >= totalPages) np = 0;
             if (np == page) return;
             page = np;
-            ApplyFilter();
+            ShowPage();
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -9678,7 +10054,7 @@ namespace DesktopGrids
             if (v > totalPages) v = totalPages;
             jumpingPage = true;
             page = v - 1;
-            ApplyFilter();
+            ShowPage();
             jumpingPage = false;
         }
 
