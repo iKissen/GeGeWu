@@ -5920,7 +5920,7 @@ namespace DesktopGrids
             { "islandRailChatFmt", "未读 {0} 条", "{0} unread" },
             { "islandRailChatNone", "暂无未读消息", "No unread messages" },
             { "islandRailBox", "格格宝盒", "GeGe Box" },
-            { "islandRailBoxSub", "文件收纳与快捷工具", "File shelf & quick tools" },
+            { "islandRailBoxSub", "快捷入口与离线工具", "Quick links & offline tools" },
             { "islandRailWeather", "格格天气", "GeGe Weather" },
             { "islandRailWeatherOffline", "暂无天气数据", "No weather data" },
             { "islandTagAdd", "＋ 标签", "+ Tag" },
