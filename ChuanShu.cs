@@ -1092,6 +1092,7 @@ namespace DesktopGrids
         static Thread udpThread, tcpThread;
         static System.Threading.Timer heartbeat;
         static int autoRefreshTicks;   // D：累计心跳次数，到 CsRefreshMin 触发一次 Rescan
+        static int rescanBusy;         // 0=空闲，1=检索中；避免自动重扫与手动重扫叠加
         static bool udpBound, tcpBound;
         static string bindError = "";
         static Thread bootThread;
@@ -1237,23 +1238,20 @@ namespace DesktopGrids
                     {
                         autoRefreshTicks++;
                         int need = Math.Max(1, AppData.CsRefreshMin) * 12;   // 心跳 5s → 12 次/分钟
-                        if (autoRefreshTicks >= need) { autoRefreshTicks = 0; Rescan(); }
+                        if (autoRefreshTicks >= need) { autoRefreshTicks = 0; RescanAuto(false); }
                     }
                     else autoRefreshTicks = 0;
                 }
                 catch { }
             }, null, 1000, 5000);
             Announce();
-            // 启动后 1.2 秒补一次主动探测（单播扫本网段），覆盖广播被路由器/AP 隔离或默认网卡不对的情况
+            // 启动后 1.2 秒自动检索一次：刷新好友列表，找到才弹窗，找不到静默
             bootThread = new Thread(delegate()
             {
                 try
                 {
                     Thread.Sleep(1200);
-                    if (!running) return;
-                    SendProbeSweep();
-                    Thread.Sleep(2500);
-                    if (running) Announce();
+                    if (running) RescanAuto(true);
                 }
                 catch { }
             });
@@ -1356,42 +1354,80 @@ namespace DesktopGrids
 
         public static void CheckIdle() { CheckIdle(-1); }
 
-        // 手动重新检索局域网：先把已知好友全部置为离线，再逐个询问网段内主机，
-        // 在线的一端会回一个 Hello 把自己重新点亮；5 秒后没回声的仍保持离线。
-        public static void Rescan()
+        // 检索局域网好友：先把已知好友置为待确认，再逐个询问网段内主机；
+        // 搜索结束后用本轮真正回应的好友重建好友列表（没找到就清空好友，群聊完全不动）。
+        // 自动检索不再提示“正在检索”；只有找到好友（或手动检索找到）才弹一次结果，找不到静默。
+        public static void Rescan() { StartRescan(false, false); }
+
+        public static void RescanAuto(bool atStartup) { StartRescan(true, atStartup); }
+
+        static void StartRescan(bool auto, bool atStartup)
         {
             if (!running) return;
+            if (System.Threading.Interlocked.CompareExchange(ref rescanBusy, 1, 0) != 0) return;
             onlineNotifyReadyAt = DateTime.Now.AddSeconds(8);   // 重新检索会批量点亮好友，静默期避免刷屏
+            HashSet<string> beforeUids = new HashSet<string>();
             lock (lockObj)
             {
                 foreach (CsPeer p in CsStore.Peers.Values)
                 {
                     if (CsIpmsg.IsPeer(p.Uid)) continue;
+                    beforeUids.Add(p.Uid);
                     p.Status = "offline";
                     p.LastSeen = 0;
                 }
             }
-            try { CsStore.SavePeers(); } catch { }
-            if (OnPeersChanged != null) OnPeersChanged();
-            CompatNotify(I18n.T("csRescanning"));
 
             Thread t = new Thread(delegate()
             {
-                try { Announce(); } catch { }
-                SendProbeSweep();
-                Thread.Sleep(1200);
-                if (!running) return;
-                try { Broadcast(ProbeMessage()); } catch { }        // 补一次广播，覆盖启动稍慢的一端
-                try { CsIpmsg.Rescan(); } catch { }        // 飞秋兼容好友也重新通告一遍
-                Thread.Sleep(5000);   // 等一轮 5 秒心跳，兼容没有 Probe 应答的老版本
-                int n = 0;
-                lock (lockObj)
-                    foreach (CsPeer p in CsStore.Peers.Values)
-                        if (CsUi.IsOnline(p.Status)) n++;
-                CompatNotify(I18n.F("csRescanDone", n));
+                try
+                {
+                    try { Announce(); } catch { }
+                    SendProbeSweep();
+                    Thread.Sleep(1200);
+                    if (!running) return;
+                    try { Broadcast(ProbeMessage()); } catch { }        // 补一次广播，覆盖启动稍慢的一端
+                    try { CsIpmsg.Rescan(); } catch { }        // 飞秋兼容好友也重新通告一遍
+                    Thread.Sleep(5200);   // 等一轮 5 秒心跳，兼容没有 Probe 应答的老版本
+
+                    bool changed = false;
+                    int n = PrunePeersAfterRescan(beforeUids, out changed);
+                    try { CsStore.SavePeers(); } catch { }
+                    if (OnPeersChanged != null) OnPeersChanged();
+
+                    if (n > 0 && (!auto || atStartup || changed))
+                        CompatNotify(I18n.F("csRescanDone", n));
+                }
+                catch { }
+                finally { System.Threading.Interlocked.Exchange(ref rescanBusy, 0); }
             });
             t.IsBackground = true;
             t.Start();
+        }
+
+        // 用本轮检索结果重建好友列表：只保留真正回应（LastSeen>0）的自有协议好友；
+        // 飞秋兼容好友仍由 CsIpmsg 自己的 90 秒超时管理；群聊（CsStore.Groups）完全不碰。
+        static int PrunePeersAfterRescan(HashSet<string> beforeUids, out bool changed)
+        {
+            List<string> dead = new List<string>();
+            int n = 0;
+            changed = false;
+            lock (lockObj)
+            {
+                foreach (CsPeer p in CsStore.Peers.Values)
+                {
+                    if (CsIpmsg.IsPeer(p.Uid)) continue;
+                    if (p.LastSeen <= 0) dead.Add(p.Uid);
+                }
+                foreach (string uid in dead) CsStore.Peers.Remove(uid);
+                foreach (CsPeer p in CsStore.Peers.Values)
+                {
+                    if (CsUi.IsOnline(p.Status)) n++;
+                    if (beforeUids != null && !beforeUids.Contains(p.Uid)) changed = true;
+                }
+                if (dead.Count > 0) changed = true;
+            }
+            return n;
         }
 
         static CsMessage ProbeMessage()
