@@ -810,7 +810,8 @@ static class IslandPalette
 }
 
 // 消息来源：待办(活动+喝水) › 微信 › 钉钉 › 飞书 › QQ › 企业微信 › 格格传书
-// 待办 / 传书读原生计数；微信 / 钉钉 / 飞书读窗口标题里的未读数字 (3) / (12)；
+// 待办 / 传书读原生计数；微信旧版、钉钉、飞书读窗口标题未读数字 (3) / (12)；
+// 微信 4.x 窗口标题恒为“微信”，后台抓图识别左侧导航“消息”图标红色角标；
 // QQ 经典版读标题，QQ NT 读会话列表无障碍未读角标；企业微信 5.x 读左侧“消息”导航角标
 // （PrintWindow 后台抓图 + 红色角标 OCR，只读未读数字，不接触聊天内容，不装钩子，读不到不显示）
 static class IslandMsgs
@@ -830,6 +831,10 @@ static class IslandMsgs
     static readonly Regex UnreadRe = new Regex(@"[\(（\[]\s*(\d+)\s*[\)）\]]", RegexOptions.Compiled);
     static readonly Regex UnreadCnRe = new Regex(@"(\d+)\s*条?\s*(?:未读|新消息)", RegexOptions.Compiled);
     static readonly Regex UnreadLabelRe = new Regex(@"(?:未读|新消息)\s*[:：]?\s*(\d+)", RegexOptions.Compiled);
+    static int wechatScanBusy, wechatScanGen;
+    static bool wechatActive;
+    static IntPtr wechatMainHwnd = IntPtr.Zero;
+    static IntPtr wechatMainHint = IntPtr.Zero;
     static int qqScanBusy, qqScanGen;
     static bool qqUiaActive;
     static IntPtr qqMainHwnd = IntPtr.Zero;
@@ -874,6 +879,10 @@ static class IslandMsgs
     // 切换网络模式时清空外部来源的旧未读与“最新消息”记录，避免内网模式仍显示残留角标
     public static void OnModeChanged()
     {
+        wechatScanGen++;
+        wechatActive = false;
+        wechatMainHwnd = IntPtr.Zero;
+        wechatMainHint = IntPtr.Zero;
         qqScanGen++;
         qqUiaActive = false;
         qqMainHwnd = IntPtr.Zero;
@@ -968,7 +977,7 @@ static class IslandMsgs
     // 收集进程的所有顶层窗口标题（含主窗口之外的隐藏窗口/独立会话窗口）。
     // 新版 QQ（NT）常把未读数放在非 MainWindowTitle 的窗口上，只看主窗口会漏报；
     // 同时收集 QQ 窗口句柄，供后台线程通过 UI Automation 读取会话列表未读角标。
-    static Dictionary<int, List<string>> TopTitlesOf(Process[] procs, Dictionary<int, string> pidKey, List<IntPtr> qqHandles, List<IntPtr> wecomHandles)
+    static Dictionary<int, List<string>> TopTitlesOf(Process[] procs, Dictionary<int, string> pidKey, List<IntPtr> wechatHandles, List<IntPtr> qqHandles, List<IntPtr> wecomHandles)
     {
         Dictionary<int, List<string>> res = new Dictionary<int, List<string>>();
         try
@@ -979,6 +988,10 @@ static class IslandMsgs
                 GetWindowThreadProcessId(hWnd, out pid);
                 string key;
                 if (!pidKey.TryGetValue((int)pid, out key)) return true;
+                if (wechatHandles != null && key == "wechat")
+                {
+                    lock (wechatHandles) { if (!wechatHandles.Contains(hWnd)) wechatHandles.Add(hWnd); }
+                }
                 if (qqHandles != null && key == "qq")
                 {
                     lock (qqHandles) { if (!qqHandles.Contains(hWnd)) qqHandles.Add(hWnd); }
@@ -1009,6 +1022,16 @@ static class IslandMsgs
         return false;
     }
 
+    // 微信旧版（WeChat.exe）才从主窗口标题“微信(3)”读未读；
+    // 微信 4.x（Weixin.exe）窗口标题恒为“微信”，统一由 StartWechatScan 识别左侧“消息”角标。
+    // 独立“xxx的聊天记录(59)”（搜索聊天记录结果数）等窗口标题不是未读，不能解析。
+    static int ParseWechatTitle(string proc, string title)
+    {
+        if (string.IsNullOrEmpty(title) || proc == "weixin") return 0;
+        if (title.IndexOf("聊天记录", StringComparison.Ordinal) >= 0) return 0;
+        return ParseUnreadCore(title, false);
+    }
+
     // 低频轮询其他软件窗口标题未读数（5s 节流）
     public static void Poll(bool force)
     {
@@ -1027,8 +1050,10 @@ static class IslandMsgs
         Dictionary<string, int> found = new Dictionary<string, int>();
         found["wechat"] = 0; found["ding"] = 0; found["feishu"] = 0; found["qq"] = 0; found["wecom"] = 0;
         Dictionary<string, bool> foundRunning = new Dictionary<string, bool>();
+        bool wechatRunning = false;
         bool qqRunning = false;
         bool wecomRunning = false;
+        List<IntPtr> wechatHandles = new List<IntPtr>();
         List<IntPtr> qqHandles = new List<IntPtr>();
         List<IntPtr> wecomHandles = new List<IntPtr>();
         try
@@ -1045,6 +1070,11 @@ static class IslandMsgs
                         if (IsProc(pn, k)) { key = k; break; }
                     if (key == null) continue;
                     foundRunning[key] = true;
+                    if (key == "wechat")
+                    {
+                        wechatRunning = true;
+                        try { if (p.MainWindowHandle != IntPtr.Zero) wechatMainHint = p.MainWindowHandle; } catch { }
+                    }
                     if (key == "qq") qqRunning = true;
                     if (key == "wecom")
                     {
@@ -1054,7 +1084,7 @@ static class IslandMsgs
                     pidKey[p.Id] = key;
                     string t = "";
                     try { t = p.MainWindowTitle ?? ""; } catch { }
-                    int n = ParseUnreadCore(t, key == "qq" || key == "wecom");
+                    int n = key == "wechat" ? ParseWechatTitle(pn, t) : ParseUnreadCore(t, key == "qq" || key == "wecom");
                     if (n > found[key]) found[key] = n;
                 }
                 catch { }
@@ -1063,10 +1093,13 @@ static class IslandMsgs
             // 主窗口标题读不到时，再扫一遍该进程的全部顶层窗口（QQ NT / TIM 多窗口场景）
             if (pidKey.Count > 0)
             {
-                Dictionary<int, List<string>> extra = TopTitlesOf(ps, pidKey, qqHandles, wecomHandles);
+                Dictionary<int, List<string>> extra = TopTitlesOf(ps, pidKey, wechatHandles, qqHandles, wecomHandles);
                 foreach (KeyValuePair<int, List<string>> kv in extra)
                 {
                     string key = pidKey[kv.Key];
+                    // 微信 4.x / 企业微信只读主窗口左侧导航“消息”角标；
+                    // 独立“xxx的聊天记录(59)”窗口标题里的数字是搜索结果/记录数，不是未读数，不能计入
+                    if (key == "wechat" || key == "wecom") continue;
                     foreach (string t in kv.Value)
                     {
                         int n = ParseUnreadCore(t, key == "qq" || key == "wecom");
@@ -1076,6 +1109,12 @@ static class IslandMsgs
             }
         }
         catch { }
+        if (!wechatRunning)
+        {
+            wechatActive = false;
+            wechatMainHwnd = IntPtr.Zero;
+            wechatMainHint = IntPtr.Zero;
+        }
         if (!qqRunning)
         {
             qqUiaActive = false;
@@ -1089,7 +1128,8 @@ static class IslandMsgs
         }
         lock (outside)
         {
-            outside["wechat"] = found["wechat"];
+            if (found["wechat"] > 0) outside["wechat"] = found["wechat"];
+            else if (!wechatRunning || !wechatActive) outside["wechat"] = 0;
             outside["ding"] = found["ding"];
             outside["feishu"] = found["feishu"];
             if (found["qq"] > 0) outside["qq"] = found["qq"];
@@ -1102,12 +1142,38 @@ static class IslandMsgs
             runningExt.Clear();
             foreach (KeyValuePair<string, bool> rkv in foundRunning) runningExt[rkv.Key] = rkv.Value;
         }
+        // 微信 4.x 的窗口标题恒为“微信”，后台抓图识别左侧“消息”导航红底数字角标
+        if (wechatRunning && wechatHandles.Count > 0 && found["wechat"] == 0 && Configured("wechat") && !BlockedByIntranet("wechat"))
+            StartWechatScan(wechatHandles, wechatScanGen);
         // QQ NT 的窗口标题恒为 "QQ"，未读数只存在于会话列表无障碍角标里；后台线程扫描避免卡 UI
         if (qqRunning && qqHandles.Count > 0 && Configured("qq") && !BlockedByIntranet("qq"))
             StartQqUiaScan(qqHandles, qqScanGen);
         // 企业微信 5.x 的窗口标题不带未读数，后台抓图识别左侧“消息”导航红底数字角标
         if (wecomRunning && wecomHandles.Count > 0 && Configured("wecom") && !BlockedByIntranet("wecom"))
             StartWecomScan(wecomHandles, wecomScanGen);
+    }
+
+    static void StartWechatScan(List<IntPtr> handles, int gen)
+    {
+        if (System.Threading.Interlocked.CompareExchange(ref wechatScanBusy, 1, 0) != 0) return;
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                IntPtr main = WecomBadge.PickMain(handles, wechatMainHint);
+                if (main == IntPtr.Zero) main = wechatMainHwnd;
+                if (main == IntPtr.Zero) return;
+                if (wechatScanGen != gen || AppData.IntranetMode) return;
+                int n = WecomBadge.ScanWeChat(main);
+                if (wechatScanGen != gen || AppData.IntranetMode) return;
+                if (n < 0) return;
+                wechatMainHwnd = main;
+                wechatActive = true;
+                lock (outside) { outside["wechat"] = n > 99 ? 100 : n; }
+            }
+            catch { }
+            finally { System.Threading.Interlocked.Exchange(ref wechatScanBusy, 0); }
+        });
     }
 
     static void StartQqUiaScan(List<IntPtr> handles, int gen)
@@ -1460,6 +1526,8 @@ static class QqUia
 
 // 企业微信 5.x（DuiLib 自绘）：UIA 树为空，窗口标题也不带未读数。
 // 左侧导航“消息”图标右上角红色数字角标即总未读数（与分组未读合计一致）。
+// 微信 4.x（Qt 自绘）同理：会话列表不暴露未读角标，窗口标题恒为“微信”，
+// 左侧导航“消息”图标右上角红色角标即全部会话的未读总数。
 // 后台 PrintWindow 抓窗口左上区域 -> 红色连通域定位角标 -> 白色数字分割 + 微软雅黑粗体模板匹配。
 // 只识别角标数字，不读取会话列表和聊天内容；抓图失败/登录页/无角标返回 0，下次轮询继续。
 static class WecomBadge
@@ -1551,7 +1619,11 @@ static class WecomBadge
         catch { return false; }
     }
 
-    public static int Scan(IntPtr hwnd)
+    public static int Scan(IntPtr hwnd) { return ScanWindow(hwnd, false); }
+
+    public static int ScanWeChat(IntPtr hwnd) { return ScanWindow(hwnd, true); }
+
+    static int ScanWindow(IntPtr hwnd, bool wechat)
     {
         try
         {
@@ -1574,7 +1646,7 @@ static class WecomBadge
                     Capture(hwnd, bmp, 0);
                     if (!HasContent(bmp)) return -1;
                 }
-                return ScanBitmap(bmp, scale);
+                return ScanBitmapCore(bmp, scale, wechat);
             }
         }
         catch { return -1; }
@@ -1612,7 +1684,11 @@ static class WecomBadge
     }
 
     // 供探针直接对截图/合成图做识别：返回 -1 无效，0 无未读，>0 未读数（>99 归为 100 显示 99+）
-    public static int ScanBitmap(Bitmap src, float scale)
+    public static int ScanBitmap(Bitmap src, float scale) { return ScanBitmapCore(src, scale, false); }
+
+    public static int ScanBitmapWeChat(Bitmap src, float scale) { return ScanBitmapCore(src, scale, true); }
+
+    static int ScanBitmapCore(Bitmap src, float scale, bool wechat)
     {
         if (src == null || scale <= 0.2f) return -1;
         Bitmap bmp = src;
@@ -1633,13 +1709,17 @@ static class WecomBadge
             Marshal.Copy(bd.Scan0, buf, 0, buf.Length);
             int stride = bd.Stride;
             bmp.UnlockBits(bd);
-            return RecognizeRegion(buf, stride, cw, ch, scale);
+            // 企业微信“消息”在 y≈75–83；微信 4.x 左侧“消息”在 y≈104，且避开右侧会话列表的会话角标（x≈115+）
+            float minY = wechat ? 50f : 45f;
+            float maxY = wechat ? 130f : 98f;
+            float maxX = wechat ? 110f : 176f;
+            return RecognizeRegion(buf, stride, cw, ch, scale, minY, maxY, maxX);
         }
         catch { return -1; }
         finally { if (copy != null) try { copy.Dispose(); } catch { } }
     }
 
-    static int RecognizeRegion(byte[] buf, int stride, int cw, int ch, float scale)
+    static int RecognizeRegion(byte[] buf, int stride, int cw, int ch, float scale, float minY, float maxY, float maxX)
     {
         bool[] red = new bool[cw * ch];
         for (int y = 0; y < ch; y++)
@@ -1684,10 +1764,10 @@ static class WecomBadge
                 }
                 int bw = maxx - minx + 1, bh = maxy - miny + 1;
                 float cx = (minx + maxx) * 0.5f, cy = (miny + maxy) * 0.5f;
-                // 左侧导航首项“消息”在 5.x 位于 y≈75–83（随缩放/折叠略有变化）；限制在 45–98 之间，
-                // 避开更下方的“邮件”角标、智能表格红点以及顶部头像角标
-                if (cy < 45f * scale || cy > 98f * scale) continue;
-                if (cx > 176f * scale) continue;
+                // 只取左侧导航区域内的角标：企业微信“消息”在 y≈75–83（随缩放/折叠略有变化），
+                // 微信 4.x 在 y≈104；同时避开更下方的“邮件”角标、朋友圈红点、顶部头像角标以及会话列表角标
+                if (cy < minY * scale || cy > maxY * scale) continue;
+                if (cx > maxX * scale) continue;
                 if (bw < 4 || bh < 4) continue;
                 if (bw > 46f * scale || bh > 27f * scale) continue;
                 if (bw < bh * 0.70f || bw > bh * 3.2f) continue;
