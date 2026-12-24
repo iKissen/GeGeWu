@@ -1,0 +1,36 @@
+name: Publish Release Assets
+
+on:
+  push:
+    paths:
+      - .github/workflows/publish-release-assets.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download packages from Gitee and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG=v1.0.2-beta.20261224
+          curl -fL --retry 4 --retry-delay 5 -o GeGeWu.exe "https://gitee.com/Kissen/GeGeWu/releases/download/${TAG}/GeGeWu.exe"
+          curl -fL --retry 4 --retry-delay 5 -o GeGeWu-Win7.exe "https://gitee.com/Kissen/GeGeWu/releases/download/${TAG}/GeGeWu-Win7.exe"
+          echo "d516d2df70d5ea12c4e4f5023e300a110d7dc5171bdeb347c7e59de591530388  GeGeWu.exe" | sha256sum -c -
+          echo "b8e67736852ab78e9c44f7454c20df2c3dd584ec1ffe9d4c13a26af8d8f0303f  GeGeWu-Win7.exe" | sha256sum -c -
+          ls -lh GeGeWu.exe GeGeWu-Win7.exe
+      - name: Update release notes and replace assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v1.0.2-beta.20261224
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --title "GeGeWu 1.0.2 Beta" --notes-file .github/release_notes_20261224.md --prerelease
+          gh release upload "$TAG" GeGeWu.exe GeGeWu-Win7.exe --clobber
+          gh release view "$TAG" --json name,isPrerelease,assets
