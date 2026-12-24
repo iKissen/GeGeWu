@@ -1186,20 +1186,245 @@ namespace DesktopGrids
         public static void ReHideTempRevealedFiles(List<string> touched)
         {
             if (touched == null) return;
+            HashSet<string> managed = LoadHiddenPaths();
             foreach (string full in touched)
             {
                 try
                 {
-                    if (!File.Exists(full) && !Directory.Exists(full)) continue;
-                    FileAttributes a = File.GetAttributes(full);
-                    if ((a & FileAttributes.Hidden) == 0) File.SetAttributes(full, a | FileAttributes.Hidden);
+                    string key = (full ?? "").Trim().TrimEnd('\\', '/');
+                    // 期间已被用户移回桌面/移出受管名单的项不再重新隐藏，避免“退回桌面”后又消失
+                    if (key.Length == 0 || !managed.Contains(key)) continue;
+                    if (!File.Exists(key) && !Directory.Exists(key)) continue;
+                    FileAttributes a = File.GetAttributes(key);
+                    if ((a & FileAttributes.Hidden) == 0) File.SetAttributes(key, a | FileAttributes.Hidden);
                 }
                 catch { }
             }
         }
 
-        // 运行期间不再因为打开资源管理器/系统文件框而自动取消受管桌面项的隐藏属性，
-        // 否则桌面图标会在未退出/重启格格坞时反复出现；退出或异常退出时由 RestoreDesktopFolders / 守护进程统一恢复。
+        // ---- 资源管理器 / 系统文件对话框查看被收纳项 ----
+        // 隐藏属性会让文档标签里的桌面文件在资源管理器/文件选择框里看不到。
+        // 仅在用户真正查看“桌面”文件夹或打开系统文件选择框时临时取消受管项隐藏，
+        // 切回格格坞/其它程序/桌面后立即恢复隐藏并清理图标，避免桌面图标长时间重新出现。
+        [DllImport("user32.dll")]
+        static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [DllImport("shell32.dll", EntryPoint = "SHChangeNotify", CharSet = CharSet.Unicode)]
+        static extern void SHChangeNotifyPath(int wEventId, uint uFlags, string dwItem1, string dwItem2);
+
+        static List<string> browseRevealed;
+        static bool browseShown;
+        static bool browseNotified;
+        static DateTime browseGraceUntil = DateTime.MinValue;
+
+        static void NotifyDesktopDirectoryChanged()
+        {
+            try { SHChangeNotifyPath(0x00001000, 0x0005, Desktop, null); } catch { }
+        }
+
+        static bool IsExplorerAtDesktopWindow(IntPtr fg)
+        {
+            try
+            {
+                string desk = Path.GetFullPath(Desktop).TrimEnd('\\', '/');
+                Type t = Type.GetTypeFromProgID("Shell.Application");
+                if (t != null)
+                {
+                    object shell = Activator.CreateInstance(t);
+                    object wins = t.InvokeMember("Windows", System.Reflection.BindingFlags.InvokeMethod, null, shell, null);
+                    int count = Convert.ToInt32(wins.GetType().InvokeMember("Count", System.Reflection.BindingFlags.GetProperty, null, wins, null));
+                    for (int i = 0; i < count; i++)
+                    {
+                        try
+                        {
+                            object w = wins.GetType().InvokeMember("Item", System.Reflection.BindingFlags.InvokeMethod, null, wins, new object[] { i });
+                            int hwnd = Convert.ToInt32(w.GetType().InvokeMember("HWND", System.Reflection.BindingFlags.GetProperty, null, w, null));
+                            IntPtr wh = new IntPtr(hwnd);
+                            if (wh != fg && GetAncestor(wh, 2) != fg) continue;
+                            string url = Convert.ToString(w.GetType().InvokeMember("LocationURL", System.Reflection.BindingFlags.GetProperty, null, w, null));
+                            string path = "";
+                            if (!string.IsNullOrEmpty(url))
+                            {
+                                try { path = new Uri(url).LocalPath; } catch { path = url; }
+                            }
+                            return string.Equals(path.TrimEnd('\\', '/'), desk, StringComparison.OrdinalIgnoreCase);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            // COM 取不到位置时按窗口标题兜底（中英文桌面窗口）
+            try
+            {
+                StringBuilder tb = new StringBuilder(256);
+                GetWindowText(fg, tb, tb.Capacity);
+                string title = (tb.ToString() ?? "").Trim().ToLowerInvariant();
+                if (title == "桌面" || title == "desktop" || title.StartsWith("桌面 - ") || title.StartsWith("desktop - ")) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        static bool IsFileBrowsingForeground()
+        {
+            try
+            {
+                IntPtr h = GetForegroundWindow();
+                if (h == IntPtr.Zero) return false;
+                StringBuilder cb = new StringBuilder(128);
+                GetClassName(h, cb, cb.Capacity);
+                string cls = cb.ToString();
+                if (cls == "CabinetWClass" || cls == "ExploreWClass") return IsExplorerAtDesktopWindow(h);
+                if (cls == "#32770")
+                {
+                    StringBuilder tb = new StringBuilder(256);
+                    GetWindowText(h, tb, tb.Capacity);
+                    string title = (tb.ToString() ?? "").ToLowerInvariant();
+                    if (FindWindowEx(h, IntPtr.Zero, "DUIViewWndClassName", null) != IntPtr.Zero) return true;
+                    if (title.Contains("打开") || title.Contains("另存为") || title.Contains("选择") || title.Contains("浏览")
+                        || title.Contains("open") || title.Contains("save") || title.Contains("select") || title.Contains("browse"))
+                        return true;
+                }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        public static bool IsManagedDesktopPath(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path)) return false;
+                string full = Path.GetFullPath(path).TrimEnd('\\', '/');
+                string parent = Path.GetDirectoryName(full).TrimEnd('\\', '/');
+                string desk = Path.GetFullPath(Desktop).TrimEnd('\\', '/');
+                if (!string.Equals(parent, desk, StringComparison.OrdinalIgnoreCase)) return false;
+                return LoadHiddenPaths().Contains(full);
+            }
+            catch { return false; }
+        }
+
+        public static List<string> RevealAllManagedDesktopItems()
+        {
+            List<string> touched = new List<string>();
+            try
+            {
+                string desk = Path.GetFullPath(Desktop).TrimEnd('\\', '/');
+                foreach (string raw in LoadHiddenPaths())
+                {
+                    string full = (raw ?? "").Trim().TrimEnd('\\', '/');
+                    if (full.Length == 0) continue;
+                    string parent = "";
+                    try { parent = Path.GetDirectoryName(full).TrimEnd('\\', '/'); } catch { }
+                    if (!string.Equals(parent, desk, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!File.Exists(full) && !Directory.Exists(full)) continue;
+                    try
+                    {
+                        FileAttributes a = File.GetAttributes(full);
+                        if ((a & FileAttributes.Hidden) != 0)
+                        {
+                            File.SetAttributes(full, a & ~FileAttributes.Hidden);
+                            touched.Add(full);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return touched;
+        }
+
+        // 从灵动岛/格格搜索等主动打开“在资源管理器中显示”前调用，保证新开的窗口立即能看到被收纳文件
+        public static void PrepareDesktopExplorerReveal()
+        {
+            try
+            {
+                browseGraceUntil = DateTime.Now.AddMilliseconds(2200);
+                if (!browseShown)
+                {
+                    browseShown = true;
+                    browseNotified = false;
+                    browseRevealed = RevealAllManagedDesktopItems();
+                }
+            }
+            catch { }
+        }
+
+        public static void PollManagedDesktopReveal()
+        {
+            try
+            {
+                if (!File.Exists(HiddenFile))
+                {
+                    browseRevealed = null;
+                    browseShown = false;
+                    browseNotified = false;
+                    browseGraceUntil = DateTime.MinValue;
+                    return;
+                }
+                bool fgBrowse = IsFileBrowsingForeground();
+                bool want = DateTime.Now < browseGraceUntil || fgBrowse;
+                if (want)
+                {
+                    if (!browseShown)
+                    {
+                        browseShown = true;
+                        browseNotified = false;
+                        browseRevealed = RevealAllManagedDesktopItems();
+                    }
+                    if (fgBrowse && !browseNotified)
+                    {
+                        browseNotified = true;
+                        if (browseRevealed != null && browseRevealed.Count > 0) NotifyDesktopDirectoryChanged();
+                    }
+                }
+                else if (browseShown)
+                {
+                    browseShown = false;
+                    browseNotified = false;
+                    List<string> touched = browseRevealed;
+                    browseRevealed = null;
+                    ReHideTempRevealedFiles(touched);
+                    if (touched != null && touched.Count > 0) NotifyDesktopDirectoryChanged();
+                }
+            }
+            catch { }
+        }
+
+        public static void ShowInExplorer(string path)
+        {
+            try
+            {
+                bool exists = !string.IsNullOrEmpty(path) && (File.Exists(path) || Directory.Exists(path));
+                if (!exists)
+                {
+                    OpenDesktopInExplorer();
+                    return;
+                }
+                bool managed = IsManagedDesktopPath(path);
+                if (managed) PrepareDesktopExplorerReveal();
+                Process.Start("explorer.exe", "/select,\"" + path + "\"");
+            }
+            catch { }
+        }
+
+        public static void OpenDesktopInExplorer()
+        {
+            try
+            {
+                PrepareDesktopExplorerReveal();
+                Process.Start("explorer.exe", "\"" + Desktop + "\"");
+            }
+            catch { }
+        }
 
         // 从标签退回桌面的项目：清除隐藏属性并移出受管隐藏名单，确保桌面立即可见
         public static void UnhideMovedToDesktop(string path)
@@ -8174,7 +8399,7 @@ namespace DesktopGrids
                 cm.Items.Add(I18n.T("preview"), null, delegate { PreviewForm.Show(path); });
                 cm.Items.Add(I18n.T("showInExplorer"), null, delegate
                 {
-                    try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
+                    try { AppData.ShowInExplorer(path); } catch { }
                 });
                 cm.Items.Add(I18n.T("copyPath"), null, delegate
                 {
@@ -10279,7 +10504,7 @@ namespace DesktopGrids
         {
             if (list.SelectedItems.Count == 0) return;
             string path = (string)list.SelectedItems[0].Tag;
-            try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
+            try { AppData.ShowInExplorer(path); } catch { }
         }
 
         // 启动后在空闲时提前建好窗口与索引/图标缓存，并在最终位置以全透明状态完成首帧绘制；
@@ -11044,7 +11269,7 @@ namespace DesktopGrids
             if (list.SelectedItems.Count == 0) return;
             string p = list.SelectedItems[0].Tag as string;
             if (string.IsNullOrEmpty(p)) return;
-            try { Process.Start("explorer.exe", "/select,\"" + p + "\""); } catch { }
+            try { AppData.ShowInExplorer(p); } catch { }
         }
 
         void DeleteChecked()
@@ -12042,6 +12267,7 @@ namespace DesktopGrids
             tq.Interval = 300;
             tq.Tick += delegate
             {
+                try { AppData.PollManagedDesktopReveal(); } catch { }
                 if (newGridQueued) { newGridQueued = false; NewGrid(); }
                 if (settingsQueued) { settingsQueued = false; OpenSettings(); }
                 if (SearchQueued) { SearchQueued = false; Search(); }
@@ -14016,7 +14242,7 @@ namespace DesktopGrids
             cm.Items.Add(I18n.T("shelfOpenDir"), null, delegate
             {
                 if (list.SelectedIndex < 0 || list.SelectedIndex >= items.Count) return;
-                try { Process.Start("explorer.exe", "/select,\"" + items[list.SelectedIndex] + "\""); } catch { }
+                try { AppData.ShowInExplorer(items[list.SelectedIndex]); } catch { }
             });
             cm.Items.Add(new ToolStripSeparator());
             cm.Items.Add(I18n.T("shelfRemove"), null, delegate { RemoveSelected(); });

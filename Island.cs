@@ -2660,12 +2660,7 @@ static class IslandGrids
 
     public static void Locate(string path)
     {
-        try
-        {
-            if (File.Exists(path) || Directory.Exists(path)) Process.Start("explorer.exe", "/select,\"" + path + "\"");
-            else Process.Start("explorer.exe", "\"" + AppData.Desktop + "\"");
-        }
-        catch { }
+        AppData.ShowInExplorer(path);
     }
 
     // 简单输入框（无标题栏圆角卡片）：返回 null = 取消
@@ -4362,7 +4357,7 @@ class IslandForm : HubForm
                 if (AppData.IslandActiveTag != IslandGrids.DeskKey) { AppData.IslandActiveTag = IslandGrids.DeskKey; AppData.SaveSettings(); }
                 RefreshDeskTag();
             }));
-            cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagShowInExplorer"), null, delegate { IslandGrids.Open(AppData.Desktop); }));
+            cm.Items.Add(new ToolStripMenuItem(I18n.T("islandTagShowInExplorer"), null, delegate { AppData.OpenDesktopInExplorer(); }));
         }
         else
         {
