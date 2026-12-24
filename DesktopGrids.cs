@@ -1,4 +1,4 @@
-﻿// GeGeWu 2.0 —— 桌面格子（透明格 + 拖放 + 搜索 + 安装卸载）
+// GeGeWu 2.0 —— 桌面格子（透明格 + 拖放 + 搜索 + 安装卸载）
 // 纯 WinForms / .NET Framework 4.x，无第三方依赖
 using System;
 using System.Collections.Generic;
@@ -1326,6 +1326,57 @@ namespace DesktopGrids
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int cmd);
         [DllImport("user32.dll")]
+        static extern bool SetLayeredWindowAttributes(IntPtr hWnd, uint crKey, byte bAlpha, uint dwFlags);
+        public static void SetWindowAlpha(IntPtr hwnd, byte alpha)
+        {
+            try { if (hwnd != IntPtr.Zero) SetLayeredWindowAttributes(hwnd, 0, alpha, 0x2); } catch { }
+        }
+        [DllImport("user32.dll")]
+        static extern bool RedrawWindow(IntPtr hWnd, IntPtr rcUpdate, IntPtr hrgnUpdate, uint flags);
+        public static void RedrawAll(IntPtr hWnd)
+        {
+            try { RedrawWindow(hWnd, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0080 | 0x0100); } catch { }
+        }
+
+        [ComImport, Guid("56FDF344-FD6D-11d0-958A-006097C9A090")]
+        class TaskbarListCoClass { }
+        [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface ITaskbarList
+        {
+            void HrInit();
+            void AddTab(IntPtr hwnd);
+            void DeleteTab(IntPtr hwnd);
+            void ActivateTab(IntPtr hwnd);
+            void SetActiveAlt(IntPtr hwnd);
+        }
+        static ITaskbarList taskbarList;
+        public static void TaskbarTab(IntPtr hwnd, bool add)
+        {
+            try
+            {
+                if (hwnd == IntPtr.Zero) return;
+                if (taskbarList == null)
+                {
+                    taskbarList = (ITaskbarList)new TaskbarListCoClass();
+                    taskbarList.HrInit();
+                }
+                int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+                if (add)
+                {
+                    // WS_EX_TOOLWINDOW 窗口不会被任务栏接收：打开时先摘掉它，AddTab 才会真正出现任务栏按钮
+                    if ((ex & WS_EX_TOOLWINDOW) != 0) SetWindowLong(hwnd, GWL_EXSTYLE, ex & ~WS_EX_TOOLWINDOW);
+                    taskbarList.AddTab(hwnd);
+                }
+                else
+                {
+                    taskbarList.DeleteTab(hwnd);
+                    ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+                    if ((ex & WS_EX_TOOLWINDOW) == 0) SetWindowLong(hwnd, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
+                }
+            }
+            catch { }
+        }
+        [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
         public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
         [DllImport("user32.dll")]
@@ -1412,7 +1463,20 @@ namespace DesktopGrids
         public const int WS_CHILD = 0x40000000;
         public const int WS_POPUP = unchecked((int)0x80000000);
         const int WS_EX_NOACTIVATE = 0x08000000;
+        const int WS_EX_TRANSPARENT = 0x00000020;
         const int WS_EX_APPWINDOW = 0x00040000;
+        // 全透明常驻预热期间让鼠标完全穿透窗口，避免挡住下面桌面/其他程序
+        public static void SetClickThrough(IntPtr hwnd, bool on)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+                int nx = on ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+                if (nx != ex) SetWindowLong(hwnd, GWL_EXSTYLE, nx);
+            }
+            catch { }
+        }
         const uint SWP_NOACTIVATE = 0x0010;
         const uint SWP_FRAMECHANGED = 0x0020;
         const uint SWP_SHOWWINDOW = 0x0040;
@@ -7508,6 +7572,7 @@ namespace DesktopGrids
         volatile int indexVersion;
         bool disposed;
         bool prepared, openedOnce, needsRefresh, realClose;
+        bool showing, offscreenWarmed, needsRepaintOnOpen;
         List<string> pendingWatchers;
         System.Windows.Forms.Timer deb;
         Button scopeButton;
@@ -7565,6 +7630,9 @@ namespace DesktopGrids
             FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             MinimizeBox = false;
+            // 预热阶段把窗体在最终位置以全透明（Alpha=0）常驻，先完成布局和全部绘制；
+            // 真正打开时只把窗口透明度切回不透明，DWM 直接呈现已经画好的完整一帧，不会再出现逐块马赛克。
+            // 窗体保留 ShowInTaskbar=true 以便拥有正常的任务栏身份；预热/收起时经 ITaskbarList 删除任务栏按钮并加 WS_EX_TOOLWINDOW。
             ShowInTaskbar = true;
             Font = new Font("Microsoft YaHei", 9f);
             BackColor = Theme.WindowBg;
@@ -8845,7 +8913,7 @@ namespace DesktopGrids
                 if (list != null) list.Items.Clear();
                 page = 0;
             }
-            bool silent = !clearFirst && Visible;
+            bool silent = !clearFirst && showing;
             if (!silent)
             {
                 status.Text = I18n.T("indexBusy");
@@ -8881,10 +8949,11 @@ namespace DesktopGrids
                 try { BeginInvoke((MethodInvoker)delegate
                 {
                     if (v != indexVersion || disposed) return;
-                    if (Visible) StartWatchers(roots);
+                    if (showing) StartWatchers(roots);
                     else pendingWatchers = roots;
                     if (!sameIndex) ApplyFilter();
                     if (searching) SetSearching(false);
+                    if (!sameIndex && offscreenWarmed && !showing) Native.RedrawAll(Handle);
                 }); }
                 catch { }
             });
@@ -9752,17 +9821,68 @@ namespace DesktopGrids
             try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
         }
 
-        // 启动后在空闲时提前建好窗口与索引/图标缓存，真正唤起时不再现场构建控件、首次提取上百个图标
+        // 启动后在空闲时提前建好窗口与索引/图标缓存，并在最终位置以全透明状态完成首帧绘制；
+        // 真正唤起时只把透明度切回 1，DWM 直接呈现画好的完整窗口，不再出现马赛克过渡。
+        protected override bool ShowWithoutActivation { get { return offscreenWarmed; } }
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                // WS_EX_LAYERED：常驻预热时透明显示，由 SetLayeredWindowAttributes 控制显隐
+                cp.ExStyle |= 0x00080000;
+                return cp;
+            }
+        }
+
+        static Point CenterLocation(int w, int h)
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int cx = wa.X + (wa.Width - w) / 2;
+            int cy = wa.Y + (wa.Height - h) / 2;
+            return new Point(Math.Max(wa.X, cx), Math.Max(wa.Y, cy));
+        }
+
+        void ForceCreateControlTree()
+        {
+            try
+            {
+                System.Reflection.MethodInfo m = typeof(Control).GetMethod(
+                    "CreateControl",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+                    null, new Type[] { typeof(bool) }, null);
+                if (m != null) m.Invoke(this, new object[] { true });
+                else CreateHandle();
+            }
+            catch
+            {
+                if (!IsHandleCreated) { try { CreateHandle(); } catch { } }
+            }
+        }
+
         public void PrepareForOpen()
         {
             if (disposed || IsDisposed) return;
-            if (!IsHandleCreated)
-            {
-                // CreateControl() 对不可见窗体不会创建句柄；这里直接建隐藏句柄，
-                // 让后台索引完成后的 BeginInvoke 能回到 UI 线程把列表和图标提前装好。
-                try { CreateHandle(); } catch { }
-            }
+            if (!IsHandleCreated) ForceCreateControlTree();
             EnsurePrepared();
+            if (!offscreenWarmed)
+            {
+                offscreenWarmed = true;
+                try
+                {
+                    StartPosition = FormStartPosition.Manual;
+                    Location = CenterLocation(Width, Height);
+                    if (IsHandleCreated) Native.SetWindowAlpha(Handle, 0);   // 全透明常驻最终位置，先把首帧完整画好
+                    if (IsHandleCreated) Native.SetClickThrough(Handle, true);
+                    Show();        // ShowWithoutActivation：不抢焦点、不激活、不进 Alt+Tab
+                    if (IsHandleCreated)
+                    {
+                        Native.TaskbarTab(Handle, false);   // 预热期间从任务栏移除
+                        Native.RedrawAll(Handle);
+                    }
+                }
+                catch { }
+            }
         }
 
         void EnsurePrepared()
@@ -9774,17 +9894,20 @@ namespace DesktopGrids
             RebuildCache(false);
         }
 
-        void ResetForOpen()
+        bool ResetForOpen()
         {
+            bool rebuilt = false;
             if (deb != null) deb.Stop();
             if (box != null && box.Text.Length > 0)
             {
                 box.Text = "";
                 if (deb != null) deb.Stop();
-                if (index.Count > 0) ApplyFilter();
+                if (index.Count > 0) { ApplyFilter(); rebuilt = true; }
             }
+            if (rebuilt) needsRepaintOnOpen = true;
             page = 0;
             RefreshPlaceholder();
+            return rebuilt;
         }
 
         void PrepareForHide()
@@ -9801,19 +9924,57 @@ namespace DesktopGrids
             HideScopeMenu();
             if (caretLine != null) caretLine.Visible = false;
             boxFocused = false;
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            showing = false;
+            if (IsHandleCreated)
+            {
+                // 先切成全透明并鼠标穿透，再恢复最大化/最小化，所有重排重绘都发生在不可见状态
+                Native.SetWindowAlpha(Handle, 0);
+                Native.SetClickThrough(Handle, true);
+                Native.TaskbarTab(Handle, false);
+            }
+            if (maximized) { try { ToggleMaximize(); } catch { } needsRepaintOnOpen = true; }
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = FormWindowState.Normal;
+                needsRepaintOnOpen = true;
+            }
+            if (!offscreenWarmed)
+            {
+                Hide();
+            }
         }
 
-        // 复用同一个隐藏窗口：每次唤起只是 Show + 前置，不再 new SearchForm（省掉数百毫秒构造和首帧未完成绘制）
+        // 复用同一个常驻最终位置的全透明已绘制窗口：每次唤起只是把透明度切回 1 + 前置，
+        // 不再 new SearchForm、不移窗、也不会经历首次 Show 时控件逐块绘制的马赛克过程。
         public void OpenForSearch()
         {
             if (disposed || IsDisposed) return;
             try { PrepareForOpen(); } catch { }
             bool firstOpen = !openedOnce;
             openedOnce = true;
-            ResetForOpen();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            if (!Visible) Show();
+            showing = true;
+            bool rebuilt = ResetForOpen();
+            if (WindowState == FormWindowState.Minimized)
+            {
+                WindowState = FormWindowState.Normal;
+                needsRepaintOnOpen = true;
+            }
+            if (offscreenWarmed)
+            {
+                Native.SetClickThrough(Handle, false);
+                Native.TaskbarTab(Handle, true);
+                // 只有在内容确实变过时，才趁全透明同步重画一遍；常规唤起零重绘，只切透明度
+                if (needsRepaintOnOpen)
+                {
+                    needsRepaintOnOpen = false;
+                    Native.RedrawAll(Handle);
+                }
+                Native.SetWindowAlpha(Handle, 255);
+            }
+            else if (!Visible)
+            {
+                Show();
+            }
             if (pendingWatchers != null)
             {
                 List<string> roots = pendingWatchers;
@@ -9929,7 +10090,6 @@ namespace DesktopGrids
             {
                 e.Cancel = true;
                 PrepareForHide();
-                Hide();
                 return;
             }
             disposed = true;
@@ -9946,6 +10106,13 @@ namespace DesktopGrids
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            if (offscreenWarmed && !showing)
+            {
+                // 预热时的首次透明显示：不居中、不激活，只准备索引与占位提示
+                EnsurePrepared();
+                RefreshPlaceholder();
+                return;
+            }
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             int cx = wa.X + (wa.Width - Width) / 2;
             int cy = wa.Y + (wa.Height - Height) / 2;
