@@ -1080,6 +1080,20 @@ namespace DesktopGrids
                     catch (Exception ex) { Log("收纳桌面文件失败：" + full + " " + ex.Message); }
                 }
                 try { File.WriteAllLines(HiddenFile, hidden.ToArray(), Encoding.UTF8); } catch { }
+                // 用户正在资源管理器/文件框里查看时，刷新桌面收纳不能把刚放出的文件重新藏回去
+                if (browseShown)
+                {
+                    try
+                    {
+                        List<string> again = RevealAllManagedDesktopItems();
+                        if (again.Count > 0)
+                        {
+                            MergeBrowseRevealed(again);
+                            changed = true;
+                        }
+                    }
+                    catch { }
+                }
                 if (changed || hidden.Count > 0) RefreshDesktop();
             }
             catch (Exception ex) { Log("收集桌面文件和文件夹失败：" + ex.Message); }
@@ -1238,6 +1252,19 @@ namespace DesktopGrids
         static void NotifyDesktopDirectoryChanged()
         {
             try { SHChangeNotifyPath(0x00001000, 0x0005, Desktop, null); } catch { }
+        }
+
+        static void MergeBrowseRevealed(List<string> paths)
+        {
+            if (paths == null || paths.Count == 0) return;
+            if (browseRevealed == null) browseRevealed = new List<string>();
+            foreach (string p0 in paths)
+            {
+                bool seen = false;
+                foreach (string q in browseRevealed)
+                    if (string.Equals(q, p0, StringComparison.OrdinalIgnoreCase)) { seen = true; break; }
+                if (!seen) browseRevealed.Add(p0);
+            }
         }
 
         static string WindowClass(IntPtr h)
@@ -1458,6 +1485,17 @@ namespace DesktopGrids
                         browseShown = true;
                         browseNotified = false;
                         browseRevealed = RevealAllManagedDesktopItems();
+                    }
+                    else
+                    {
+                        // 收纳/刷新等路径可能重新加上 Hidden，轮询自愈，保持资源管理器里的文件可见
+                        List<string> again = RevealAllManagedDesktopItems();
+                        if (again.Count > 0)
+                        {
+                            MergeBrowseRevealed(again);
+                            browseNotified = true;
+                            NotifyDesktopDirectoryChanged();
+                        }
                     }
                     if (fgBrowse && !browseNotified)
                     {
