@@ -7689,7 +7689,7 @@ namespace DesktopGrids
         }
     }
 
-    class SearchForm : Form
+    class SearchForm : Form, IMessageFilter
     {
         TextBox box;
         Label status;
@@ -7722,6 +7722,7 @@ namespace DesktopGrids
         ThinScrollBar listScroll;
         System.Windows.Forms.Timer listScrollTimer;
         bool syncingListScroll;
+        int wheelAccum;
         bool boxFocused;
         int totalPages = 1;
         bool jumpingPage = false;
@@ -7816,6 +7817,7 @@ namespace DesktopGrids
             };
             FormClosed += delegate
             {
+                Application.RemoveMessageFilter(this);
                 if (caretTimer != null) caretTimer.Stop();
                 if (animTimer != null) animTimer.Stop();
                 if (deb != null) deb.Stop();
@@ -8199,6 +8201,7 @@ namespace DesktopGrids
             listScrollTimer.Interval = 120;
             listScrollTimer.Tick += delegate { SyncListScroll(); };
             listScrollTimer.Start();
+            Application.AddMessageFilter(this);
             LayoutListScroll();
 
             // 底部状态栏
@@ -10043,6 +10046,88 @@ namespace DesktopGrids
             listScroll.SetValueSilent(pos);
             syncingListScroll = false;
             listScroll.Invalidate();
+        }
+
+        // ListView 去掉了原生 WS_VSCROLL，系统不再替它处理滚轮；这里统一拦截文件区域（列表 + 细滑条）上的滚轮消息，
+// 不依赖焦点在哪（搜索框输入中也能直接滚列表），列表视图按行移动 TopItem，图标视图按行像素走 LVM_SCROLL。
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg != 0x020A) return false;   // WM_MOUSEWHEEL
+            if (disposed || IsDisposed || !showing || !Visible) return false;
+            if (list == null || listHost == null || !list.IsHandleCreated) return false;
+            try
+            {
+                long lp = m.LParam.ToInt64();
+                Point sp = new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF));
+                Rectangle hostScreen = listHost.RectangleToScreen(listHost.ClientRectangle);
+                if (!hostScreen.Contains(sp))
+                {
+                    if (listScroll == null || !listScroll.Visible || !listScroll.RectangleToScreen(listScroll.ClientRectangle).Contains(sp))
+                        return false;
+                }
+                int delta = (short)((long)m.WParam.ToInt64() >> 16);
+                if (delta == 0) return false;
+                if ((wheelAccum > 0 && delta < 0) || (wheelAccum < 0 && delta > 0)) wheelAccum = 0;
+                wheelAccum += delta;
+                int notches = wheelAccum / 120;
+                if (notches == 0) return true;
+                wheelAccum -= notches * 120;
+                WheelScrollList(notches);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        void WheelScrollList(int notches)
+        {
+            if (list == null || list.Items.Count == 0 || notches == 0) return;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            if (notches > 0)
+            {
+                // 滚轮向上：回到更靠前的内容
+                if (list.View == View.LargeIcon)
+                {
+                    Native.SCROLLINFO si; int maxPos;
+                    if (!GetIconScrollInfo(out si, out maxPos)) return;
+                    int h = listHost != null ? listHost.ClientSize.Height : list.ClientSize.Height;
+                    int cy = Math.Max(Dpi.S(76), h / Math.Max(1, IconRows));
+                    int rows = lines <= 0 ? IconRows : Math.Max(1, Math.Min(IconRows, lines));
+                    ScrollIconViewTo(si.nPos - notches * rows * cy);
+                    SyncListScroll();
+                }
+                else
+                {
+                    int perPage = (int)Native.SendMessage(list.Handle, 0x1028, IntPtr.Zero, IntPtr.Zero);
+                    if (perPage <= 0) perPage = Math.Max(1, (list.ClientSize.Height - Dpi.S(24)) / Math.Max(1, Dpi.S(24)));
+                    int rows = lines <= 0 ? perPage : Math.Max(1, Math.Min(perPage, lines));
+                    int top = 0;
+                    try { if (list.TopItem != null) top = list.TopItem.Index; } catch { top = 0; }
+                    ScrollListToTop(top - notches * rows);
+                    SyncListScroll();
+                }
+                return;
+            }
+            int down = -notches;
+            if (list.View == View.LargeIcon)
+            {
+                Native.SCROLLINFO si; int maxPos;
+                if (!GetIconScrollInfo(out si, out maxPos)) return;
+                int h = listHost != null ? listHost.ClientSize.Height : list.ClientSize.Height;
+                int cy = Math.Max(Dpi.S(76), h / Math.Max(1, IconRows));
+                int rows = lines <= 0 ? IconRows : Math.Max(1, Math.Min(IconRows, lines));
+                ScrollIconViewTo(si.nPos + down * rows * cy);
+                SyncListScroll();
+            }
+            else
+            {
+                int perPage = (int)Native.SendMessage(list.Handle, 0x1028, IntPtr.Zero, IntPtr.Zero);
+                if (perPage <= 0) perPage = Math.Max(1, (list.ClientSize.Height - Dpi.S(24)) / Math.Max(1, Dpi.S(24)));
+                int rows = lines <= 0 ? perPage : Math.Max(1, Math.Min(perPage, lines));
+                int top = 0;
+                try { if (list.TopItem != null) top = list.TopItem.Index; } catch { top = 0; }
+                ScrollListToTop(top + down * rows);
+                SyncListScroll();
+            }
         }
 
         void JumpToPage()
