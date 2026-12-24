@@ -1304,6 +1304,10 @@ namespace DesktopGrids
 
         [DllImport("user32.dll")]
         public static extern bool ShowScrollBar(IntPtr hWnd, int wBar, bool bShow);
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SCROLLINFO { public uint cbSize, fMask; public int nMin, nMax; public uint nPage; public int nPos, nTrackPos; }
+        [DllImport("user32.dll")]
+        public static extern bool GetScrollInfo(IntPtr hWnd, int nBar, ref SCROLLINFO si);
         [DllImport("user32.dll")]
         public static extern bool HideCaret(IntPtr hWnd);
         [DllImport("user32.dll")]
@@ -7916,7 +7920,8 @@ namespace DesktopGrids
             listScroll.ValueChanged += delegate
             {
                 if (syncingListScroll) return;
-                ScrollListToTop(listScroll.Value);
+                if (list != null && list.View == View.LargeIcon) ScrollIconViewTo(listScroll.Value);
+                else ScrollListToTop(listScroll.Value);
             };
             Controls.Add(listScroll);
             listScroll.BringToFront();
@@ -9436,6 +9441,35 @@ namespace DesktopGrids
             HideNativeListScrollBars();
         }
 
+        // 图标视图（LargeIcon）不支持 TopItem，改用原生滚动位置：LVM_SCROLL 按像素增量滚动，
+        // GetScrollInfo(SB_VERT) 读取/同步滚动范围与当前位置；滑条 Value 在此模式下即像素偏移。
+        const int LVM_SCROLL = 0x1014;
+        const int SB_VERT = 1;
+        const uint SIF_RANGE = 0x1, SIF_PAGE = 0x2, SIF_POS = 0x4;
+
+        bool GetIconScrollInfo(out Native.SCROLLINFO si, out int maxPos)
+        {
+            si = new Native.SCROLLINFO();
+            si.cbSize = (uint)Marshal.SizeOf(typeof(Native.SCROLLINFO));
+            si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            maxPos = 0;
+            if (list == null || !list.IsHandleCreated) return false;
+            if (!Native.GetScrollInfo(list.Handle, SB_VERT, ref si)) return false;
+            maxPos = Math.Max(si.nMin, si.nMax - (int)si.nPage + 1);
+            return true;
+        }
+
+        void ScrollIconViewTo(int pos)
+        {
+            Native.SCROLLINFO si; int maxPos;
+            if (!GetIconScrollInfo(out si, out maxPos)) return;
+            if (pos < si.nMin) pos = si.nMin;
+            else if (pos > maxPos) pos = maxPos;
+            int delta = pos - si.nPos;
+            if (delta != 0) Native.SendMessage(list.Handle, LVM_SCROLL, IntPtr.Zero, new IntPtr(delta));
+            HideNativeListScrollBars();
+        }
+
         void SyncListScroll()
         {
             if (list == null || listScroll == null || disposed || IsDisposed) return;
@@ -9452,13 +9486,39 @@ namespace DesktopGrids
             {
                 perPage = (int)Native.SendMessage(list.Handle, 0x1028, IntPtr.Zero, IntPtr.Zero);
                 if (perPage <= 0) perPage = Math.Max(1, (list.ClientSize.Height - Dpi.S(24)) / Math.Max(1, Dpi.S(24)));
+                if (total <= perPage)
+                {
+                    if (listScroll.Visible) listScroll.Visible = false;
+                    return;
+                }
+                LayoutListScroll();
+                if (!listScroll.Visible)
+                {
+                    listScroll.Visible = true;
+                    listScroll.BringToFront();
+                }
+                int top = 0;
+                try { if (list.TopItem != null) top = list.TopItem.Index; } catch { top = 0; }
+                int maxTop = Math.Max(0, total - perPage);
+                if (top < 0) top = 0;
+                else if (top > maxTop) top = maxTop;
+                syncingListScroll = true;
+                listScroll.Minimum = 0;
+                listScroll.LargeChange = perPage;
+                listScroll.Maximum = total - 1;
+                listScroll.SetValueSilent(top);
+                syncingListScroll = false;
+                listScroll.Invalidate();
+                return;
             }
-            else
+            // 图标视图：滑条绑定原生像素滚动范围/位置（TopItem 在 LargeIcon 下会抛异常，不能用来滚动或同步）
+            Native.SCROLLINFO si; int maxPos;
+            if (!GetIconScrollInfo(out si, out maxPos))
             {
-                int rows = Math.Max(1, list.ClientSize.Height / Math.Max(1, Dpi.S(76)));
-                perPage = Math.Max(1, rows * IconCols);
+                if (listScroll.Visible) listScroll.Visible = false;
+                return;
             }
-            if (total <= perPage)
+            if (maxPos <= si.nMin)
             {
                 if (listScroll.Visible) listScroll.Visible = false;
                 return;
@@ -9469,16 +9529,12 @@ namespace DesktopGrids
                 listScroll.Visible = true;
                 listScroll.BringToFront();
             }
-            int top = 0;
-            try { if (list.TopItem != null) top = list.TopItem.Index; } catch { top = 0; }
-            int maxTop = Math.Max(0, total - perPage);
-            if (top < 0) top = 0;
-            else if (top > maxTop) top = maxTop;
+            int pos = Math.Max(si.nMin, Math.Min(maxPos, si.nPos));
             syncingListScroll = true;
-            listScroll.Minimum = 0;
-            listScroll.LargeChange = perPage;
-            listScroll.Maximum = total - 1;
-            listScroll.SetValueSilent(top);
+            listScroll.Minimum = si.nMin;
+            listScroll.LargeChange = Math.Max(1, (int)si.nPage);
+            listScroll.Maximum = si.nMax;
+            listScroll.SetValueSilent(pos);
             syncingListScroll = false;
             listScroll.Invalidate();
         }
