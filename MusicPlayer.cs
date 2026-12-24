@@ -28,20 +28,24 @@ static class Music
 
     public static void CyclePlayMode()
     {
-        EnsureEngine();
-        if (form != null) form.CyclePlayModePublic();
-        else
+        FaultGuard.Run("music.mode", delegate
         {
-            AppData.MusicPlayMode = (PlayMode + 1) % 3;
-            AppData.SaveSettings();
-        }
+            EnsureEngine();
+            if (form != null) form.CyclePlayModePublic();
+            else
+            {
+                AppData.MusicPlayMode = (PlayMode + 1) % 3;
+                AppData.SaveSettings();
+            }
+        });
     }
 
     // 隐藏实例：灵动岛内嵌音乐页直接使用引擎，不再弹出独立播放器窗口
     public static void EnsureEngine()
     {
         if (!AppData.MusicEnabled) return;
-        if (form == null || form.IsDisposed) form = new MusicForm();
+        if (form == null || form.IsDisposed)
+            form = FaultGuard.Get<MusicForm>("music.engine", delegate { return new MusicForm(); }, null);
     }
 
     public static void SyncPlaylist(List<string> pl)
@@ -55,32 +59,47 @@ static class Music
 
     public static void PlayIndex(int i)
     {
-        EnsureEngine();
-        if (form != null) form.PlayIndexPublic(i);
+        FaultGuard.Run("music.play", delegate
+        {
+            EnsureEngine();
+            if (form != null) form.PlayIndexPublic(i);
+        });
     }
 
     public static void AddFiles()
     {
-        EnsureEngine();
-        if (form != null) form.AddFilesPublic();
+        FaultGuard.Run("music.add", delegate
+        {
+            EnsureEngine();
+            if (form != null) form.AddFilesPublic();
+        });
     }
 
     public static void AddFolder()
     {
-        EnsureEngine();
-        if (form != null) form.AddFolderPublic();
+        FaultGuard.Run("music.addfolder", delegate
+        {
+            EnsureEngine();
+            if (form != null) form.AddFolderPublic();
+        });
     }
 
     public static void SeekRatio(float ratio)
     {
-        if (form != null) form.SeekRatioPublic(ratio);
+        FaultGuard.Run("music.seek", delegate
+        {
+            if (form != null) form.SeekRatioPublic(ratio);
+        });
     }
 
     public static void Open()
     {
         if (!AppData.MusicEnabled) return;
-        EnsureEngine();
-        Island.ShowModule("music");
+        FaultGuard.Run("music.open", delegate
+        {
+            EnsureEngine();
+            Island.ShowModule("music");
+        });
     }
 
     public static void CloseIfDisabled()
@@ -148,10 +167,13 @@ class MusicForm : Form
         WidgetTheme.Apply(this, pal);
         Paint += delegate(object s, PaintEventArgs e)
         {
-            if (lyricsRect.Width > 4) WidgetTheme.Card(e.Graphics, lyricsRect, Dpi.S(10), pal);
-            if (barRect.Width > 4) WidgetTheme.Card(e.Graphics, barRect, Dpi.S(10), pal);
-            if (mode == 1 && cover != null) DrawCover(e.Graphics);
-            else if (mode == 2) DrawWave(e.Graphics);
+            FaultGuard.Run("music.paint", delegate
+            {
+                if (lyricsRect.Width > 4) WidgetTheme.Card(e.Graphics, lyricsRect, Dpi.S(10), pal);
+                if (barRect.Width > 4) WidgetTheme.Card(e.Graphics, barRect, Dpi.S(10), pal);
+                if (mode == 1 && cover != null) DrawCover(e.Graphics);
+                else if (mode == 2) DrawWave(e.Graphics);
+            });
         };
         ShowInTaskbar = true;
 
@@ -281,12 +303,19 @@ class MusicForm : Form
         Shown += delegate { LayoutInner(); };
         tick = new Timer();
         tick.Interval = 400;
-        tick.Tick += delegate { OnTick(); };
+        tick.Tick += delegate { FaultGuard.Run("music.tick", OnTick); };
         tick.Start();
         waveTimer = new Timer();
         waveTimer.Interval = 60;
-        waveTimer.Tick += delegate { wavePhase += 0.16; if (lyricsRect.Width > 4) Invalidate(new Rectangle(lyricsRect.X, lyricsRect.Y, lyricsRect.Width, lyricsRect.Height)); };
-        FormClosed += delegate { try { tick.Stop(); tick.Dispose(); } catch { } try { waveTimer.Stop(); waveTimer.Dispose(); } catch { } StopInternal();
+        waveTimer.Tick += delegate
+        {
+            FaultGuard.Run("music.wave", delegate
+            {
+                wavePhase += 0.16;
+                if (lyricsRect.Width > 4) Invalidate(new Rectangle(lyricsRect.X, lyricsRect.Y, lyricsRect.Width, lyricsRect.Height));
+            });
+        };
+        FormClosed += delegate { try { tick.Stop(); tick.Dispose(); } catch { } try { waveTimer.Stop(); waveTimer.Dispose(); } catch { } FaultGuard.Run("music.close", StopInternal);
             Music.HasTrack = false; Music.Playing = false; Music.Track = ""; Music.Artist = ""; Music.PosSec = 0; Music.LenSec = 0;
             Music.HasLyrics = false; Music.LrcPrev = ""; Music.LrcNow = ""; Music.LrcNext = "";
             Music.Toggle = null; Music.Next = null; Music.Prev = null; };

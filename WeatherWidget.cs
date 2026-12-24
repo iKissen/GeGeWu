@@ -62,7 +62,7 @@ class WeatherWidget : Form
 
         refresh = new System.Windows.Forms.Timer();
         refresh.Interval = 600000;   // 10 分钟刷新一次，极低开销
-        refresh.Tick += delegate { Invalidate(); };
+        refresh.Tick += delegate { FaultGuard.Run("weather.refresh", delegate { Invalidate(); }); };
         refresh.Start();
         FormClosed += delegate { try { refresh.Stop(); refresh.Dispose(); } catch { } };
 
@@ -71,6 +71,16 @@ class WeatherWidget : Form
     }
 
     void OnPaint(object sender, PaintEventArgs e)
+    {
+        try { PaintCore(e); }
+        catch (Exception ex)
+        {
+            FaultGuard.Report("weather.paint", ex);
+            try { e.Graphics.Clear(Color.FromArgb(70, 110, 150)); } catch { }
+        }
+    }
+
+    void PaintCore(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;

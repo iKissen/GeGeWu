@@ -11487,7 +11487,7 @@ static class CsUi
                 NetworkChange.NetworkAvailabilityChanged += delegate(object s, NetworkAvailabilityEventArgs e)
                 {
                     if (!e.IsAvailable) { Online = false; return; }
-                    if (!AppData.IntranetMode) Refresh(null, true);
+                    if (!AppData.IntranetMode) FaultGuard.Run("weather.network", delegate { Refresh(null, true); });
                 };
             }
             catch { }
@@ -11511,7 +11511,10 @@ static class CsUi
             {
                 _timer = new System.Windows.Forms.Timer();
                 _timer.Interval = 30 * 60 * 1000;
-                _timer.Tick += delegate { Refresh(owner, true); };
+                _timer.Tick += delegate
+                {
+                    FaultGuard.Run("weather.timer", delegate { Refresh(owner, true); });
+                };
                 _timer.Start();
             }
             Refresh(owner, false);
@@ -11525,49 +11528,69 @@ static class CsUi
 
         public static void Refresh(Form owner, bool force)
         {
-            if (AppData.IntranetMode) return;
-            if (_busy) return;
-            bool hourlyWeek = false;
-            if (Current != null && Current.Hourly != null && Current.Hourly.Count > 0)
-                hourlyWeek = Current.Hourly[Current.Hourly.Count - 1].Time.Date >= DateTime.Today.AddDays(7);
-            if (!force && Online && Current != null && AppData.WeatherStamp > 0 &&
-                (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6 &&
-                Current.Daily.Count >= 8 && hourlyWeek &&
-                Current.Uv >= 0 && Current.UvMax >= 0 && Current.Aqi >= 0 &&
-                Current.Daily[0].UvMax >= 0) return;
-            _busy = true;
-            ThreadPool.QueueUserWorkItem(delegate
+            bool mine = false;
+            try
             {
-                CsWeatherInfo info = null;
-                try { info = Fetch(); }
-                catch { }
-                finally { _busy = false; }
-                Online = info != null;
-                if (info != null)
+                if (AppData.IntranetMode) return;
+                if (_busy) return;
+                bool hourlyWeek = false;
+                if (Current != null && Current.Hourly != null && Current.Hourly.Count > 0)
+                    hourlyWeek = Current.Hourly[Current.Hourly.Count - 1].Time.Date >= DateTime.Today.AddDays(7);
+                if (!force && Online && Current != null && AppData.WeatherStamp > 0 &&
+                    (DateTime.Now - new DateTime(AppData.WeatherStamp)).TotalHours < 6 &&
+                    Current.Daily.Count >= 8 && hourlyWeek &&
+                    Current.Uv >= 0 && Current.UvMax >= 0 && Current.Aqi >= 0 &&
+                    Current.Daily[0].UvMax >= 0) return;
+                _busy = true;
+                mine = true;
+                ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
                 {
-                    Current = info;
-                    AppData.WeatherCity = info.City;
-                    AppData.WeatherText = info.Text;
-                    AppData.WeatherTemp = info.Temp;
-                    AppData.WeatherGlyph = info.Glyph;
-                    AppData.WeatherStamp = DateTime.Now.Ticks;
-                    if (info.Hourly.Count > 0) AppData.WeatherHourly = SaveHourly(info);
-                    if (info.Daily.Count > 0) AppData.WeatherDaily = SaveDaily(info);
-                    var inv = System.Globalization.CultureInfo.InvariantCulture;
-                    AppData.WeatherUv = info.Uv >= 0 ? info.Uv.ToString("0.#", inv) : "";
-                    AppData.WeatherUvMax = info.UvMax >= 0 ? info.UvMax.ToString("0.#", inv) : "";
-                    AppData.WeatherAqi = info.Aqi >= 0 ? info.Aqi.ToString("0", inv) : "";
-                    AppData.WeatherPm25 = info.Pm25 >= 0 ? info.Pm25.ToString("0", inv) : "";
-                    try { AppData.SaveSettings(); } catch { }
-                }
-                Form ui = owner;
-                if (ui == null || !ui.IsHandleCreated) ui = ChuanShu.UiOwner;
-                if (ui != null && ui.IsHandleCreated)
-                {
-                    try { ui.BeginInvoke((MethodInvoker)delegate { CsMainForm.ApplyWeather(); }); }
+                    CsWeatherInfo info = null;
+                    try { info = Fetch(); }
                     catch { }
+                    Online = info != null;
+                    if (info != null)
+                    {
+                        Current = info;
+                        AppData.WeatherCity = info.City;
+                        AppData.WeatherText = info.Text;
+                        AppData.WeatherTemp = info.Temp;
+                        AppData.WeatherGlyph = info.Glyph;
+                        AppData.WeatherStamp = DateTime.Now.Ticks;
+                        if (info.Hourly.Count > 0) AppData.WeatherHourly = SaveHourly(info);
+                        if (info.Daily.Count > 0) AppData.WeatherDaily = SaveDaily(info);
+                        var inv = System.Globalization.CultureInfo.InvariantCulture;
+                        AppData.WeatherUv = info.Uv >= 0 ? info.Uv.ToString("0.#", inv) : "";
+                        AppData.WeatherUvMax = info.UvMax >= 0 ? info.UvMax.ToString("0.#", inv) : "";
+                        AppData.WeatherAqi = info.Aqi >= 0 ? info.Aqi.ToString("0", inv) : "";
+                        AppData.WeatherPm25 = info.Pm25 >= 0 ? info.Pm25.ToString("0", inv) : "";
+                        try { AppData.SaveSettings(); } catch { }
+                    }
+                    Form ui = owner;
+                    if (ui == null || !ui.IsHandleCreated) ui = ChuanShu.UiOwner;
+                    if (ui != null && ui.IsHandleCreated)
+                    {
+                        try
+                        {
+                            ui.BeginInvoke((MethodInvoker)delegate
+                            {
+                                FaultGuard.Run("weather.apply", delegate { CsMainForm.ApplyWeather(); });
+                            });
+                        }
+                        catch { }
+                    }
                 }
-            });
+                catch (Exception ex) { FaultGuard.Report("weather.fetch", ex); }
+                finally { _busy = false; }
+                });
+            }
+            catch (Exception ex)
+            {
+                if (mine) _busy = false;
+                FaultGuard.Report("weather.refresh", ex);
+            }
         }
 
         public static void ApplyMode()

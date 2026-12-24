@@ -566,7 +566,7 @@ class ThinTextScroll : Control
         box.Disposed += delegate { try { Dispose(); } catch { } };
         timer = new System.Windows.Forms.Timer();
         timer.Interval = 120;
-        timer.Tick += delegate { Sync(false); };
+        timer.Tick += delegate { FaultGuard.Run("textscroll.sync", delegate { Sync(false); }); };
         timer.Start();
         Sync(true);
     }

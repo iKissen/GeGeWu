@@ -13600,6 +13600,61 @@ static class DesktopGuard
     }
 }
 
+    // 组件级异常隔离：天气 / 音乐 / 待办 / 日历 / 笔记 / 灵动岛绘制等小组件出错时，
+    // 只做节流日志并忽略本次失败，不向 UI 消息循环或后台线程抛出，避免拖垮整个程序。
+    static class FaultGuard
+    {
+        static readonly object sync = new object();
+        static readonly Dictionary<string, long> lastLog = new Dictionary<string, long>();
+        const long LogIntervalTicks = TimeSpan.TicksPerSecond * 30;
+
+        public static void Run(string tag, Action action)
+        {
+            if (action == null) return;
+            try { action(); }
+            catch (Exception ex) { Report(tag, ex); }
+        }
+
+        public static bool TryRun(string tag, Action action)
+        {
+            if (action == null) return true;
+            try { action(); return true; }
+            catch (Exception ex) { Report(tag, ex); return false; }
+        }
+
+        public static T Get<T>(string tag, Func<T> func, T fallback)
+        {
+            if (func == null) return fallback;
+            try { return func(); }
+            catch (Exception ex) { Report(tag, ex); return fallback; }
+        }
+
+        public static void Report(string tag, Exception ex)
+        {
+            try
+            {
+                if (ex == null) return;
+                string key = string.IsNullOrEmpty(tag) ? "component" : tag;
+                long now = DateTime.Now.Ticks;
+                lock (sync)
+                {
+                    long last;
+                    if (lastLog.TryGetValue(key, out last) && now - last < LogIntervalTicks) return;
+                    lastLog[key] = now;
+                }
+                string msg = "[组件异常已隔离][" + key + "] " + ex.GetType().Name + ": " + ex.Message;
+                string trace = ex.StackTrace;
+                if (!string.IsNullOrEmpty(trace))
+                {
+                    string[] lines = trace.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (lines.Length > 0) msg += " @ " + lines[0].Trim();
+                }
+                AppData.Log(msg);
+            }
+            catch { }
+        }
+    }
+
     // ---------------------------------------------------------------- 入口
     static class Program
     {
@@ -13623,13 +13678,13 @@ static class DesktopGuard
         {
             AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs a)
             {
-                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ggw_exc.txt"), DateTime.Now + "\r\n" + a.ExceptionObject + "\r\n\r\n"); } catch { }
+                FaultGuard.Report("fatal", a.ExceptionObject as Exception);
                 try { if (TrayApp.Current != null) TrayApp.Current.ReleaseAllNow(); } catch { }
             };
             Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs a)
             {
-                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ggw_exc.txt"), DateTime.Now + "\r\n" + a.Exception + "\r\n\r\n"); } catch { }
-                try { if (TrayApp.Current != null) TrayApp.Current.ReleaseAllNow(); } catch { }
+                // UI 线程上的单次组件异常：记录并继续运行，不释放桌面、不退出程序
+                FaultGuard.Report("ui", a.Exception);
             };
             try { Native.SetProcessDPIAware(); } catch { }
             Dpi.Init();
@@ -13642,6 +13697,8 @@ static class DesktopGuard
             catch { }
             try { Ux.Dark(); } catch { }
             Application.EnableVisualStyles();            Application.SetCompatibleTextRenderingDefault(false);
+            // 捕获 UI 线程未处理异常，交由 ThreadException 记录并继续运行（不让系统弹崩溃对话框退出）
+            try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); } catch { }
 
             Mem.Opaque = Array.IndexOf(args, "--opaque") >= 0 || Environment.GetEnvironmentVariable("DT_OPAQUE") == "1";
             string pm = Environment.GetEnvironmentVariable("DT_PARENT");
@@ -13709,7 +13766,7 @@ static class DesktopGuard
             try { Application.Run(app); }
             catch (Exception ex)
             {
-                try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "ggw_exc.txt"), DateTime.Now + "\r\n" + ex + "\r\n\r\n"); } catch { }
+                FaultGuard.Report("run", ex);
                 try { if (TrayApp.Current != null) TrayApp.Current.ReleaseAllNow(); } catch { }
             }
             try { CsShellMenu.Unregister(); } catch { }

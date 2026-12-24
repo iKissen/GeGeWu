@@ -439,7 +439,10 @@ namespace DesktopGrids
 
             saveTimer = new Timer();
             saveTimer.Interval = 1200;
-            saveTimer.Tick += delegate { saveTimer.Stop(); Commit(); };
+            saveTimer.Tick += delegate
+            {
+                FaultGuard.Run("note.autosave", delegate { saveTimer.Stop(); Commit(); });
+            };
 
             LayoutAll();
             ApplyPaper();

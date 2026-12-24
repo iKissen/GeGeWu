@@ -84,7 +84,7 @@ static class Reminders
         started = true;
         timer = new Timer();
         timer.Interval = 30000;
-        timer.Tick += delegate { try { Tick(); } catch { } };
+        timer.Tick += delegate { FaultGuard.Run("reminder.tick", Tick); };
         timer.Start();
         try { Tick(); } catch { }
     }
@@ -378,27 +378,35 @@ class WallCalendar : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (!Memorial) { PaintCore(e.Graphics); return; }
-        int w = Math.Max(1, Width), h = Math.Max(1, Height);
-        using (Bitmap bmp = new Bitmap(w, h))
+        try
         {
-            using (Graphics gb = Graphics.FromImage(bmp))
+            if (!Memorial) { PaintCore(e.Graphics); return; }
+            int w = Math.Max(1, Width), h = Math.Max(1, Height);
+            using (Bitmap bmp = new Bitmap(w, h))
             {
-                gb.Clear(Color.Transparent);
-                PaintCore(gb);
+                using (Graphics gb = Graphics.FromImage(bmp))
+                {
+                    gb.Clear(Color.Transparent);
+                    PaintCore(gb);
+                }
+                ColorMatrix cm = new ColorMatrix(new float[][] {
+                    new float[] { 0.299f, 0.299f, 0.299f, 0f, 0f },
+                    new float[] { 0.587f, 0.587f, 0.587f, 0f, 0f },
+                    new float[] { 0.114f, 0.114f, 0.114f, 0f, 0f },
+                    new float[] { 0f, 0f, 0f, 1f, 0f },
+                    new float[] { 0f, 0f, 0f, 0f, 1f }
+                });
+                using (ImageAttributes ia = new ImageAttributes())
+                {
+                    ia.SetColorMatrix(cm);
+                    e.Graphics.DrawImage(bmp, new Rectangle(0, 0, w, h), 0, 0, w, h, GraphicsUnit.Pixel, ia);
+                }
             }
-            ColorMatrix cm = new ColorMatrix(new float[][] {
-                new float[] { 0.299f, 0.299f, 0.299f, 0f, 0f },
-                new float[] { 0.587f, 0.587f, 0.587f, 0f, 0f },
-                new float[] { 0.114f, 0.114f, 0.114f, 0f, 0f },
-                new float[] { 0f, 0f, 0f, 1f, 0f },
-                new float[] { 0f, 0f, 0f, 0f, 1f }
-            });
-            using (ImageAttributes ia = new ImageAttributes())
-            {
-                ia.SetColorMatrix(cm);
-                e.Graphics.DrawImage(bmp, new Rectangle(0, 0, w, h), 0, 0, w, h, GraphicsUnit.Pixel, ia);
-            }
+        }
+        catch (Exception ex)
+        {
+            FaultGuard.Report("calendar.paint", ex);
+            try { e.Graphics.Clear(BackColor); } catch { }
         }
     }
 
@@ -818,14 +826,17 @@ class ReminderForm : Form
         WidgetTheme.Apply(this, pal);
         Paint += delegate(object s, PaintEventArgs e)
         {
-            if (rightCard.Width > 4)
+            FaultGuard.Run("calendar.form.paint", delegate
             {
-                using (GraphicsPath path = WidgetTheme.Round(rightCard, Dpi.S(12)))
+                if (rightCard.Width > 4)
                 {
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(236, pal.ListBg))) e.Graphics.FillPath(b, path);
-                    using (Pen pen = new Pen(Color.FromArgb(150, 255, 255, 255))) e.Graphics.DrawPath(pen, path);
+                    using (GraphicsPath path = WidgetTheme.Round(rightCard, Dpi.S(12)))
+                    {
+                        using (SolidBrush b = new SolidBrush(Color.FromArgb(236, pal.ListBg))) e.Graphics.FillPath(b, path);
+                        using (Pen pen = new Pen(Color.FromArgb(150, 255, 255, 255))) e.Graphics.DrawPath(pen, path);
+                    }
                 }
-            }
+            });
         };
         ShowInTaskbar = true;
 
@@ -1011,12 +1022,15 @@ festLab = new Label();
             wxTimer.Interval = 1500;
             wxTimer.Tick += delegate
             {
-                if (CsWeather.Current != wxRef || AppData.WeatherStamp != wxStamp)
+                FaultGuard.Run("calendar.weather", delegate
                 {
-                    wxRef = CsWeather.Current;
-                    wxStamp = AppData.WeatherStamp;
-                    RefreshWeather();
-                }
+                    if (CsWeather.Current != wxRef || AppData.WeatherStamp != wxStamp)
+                    {
+                        wxRef = CsWeather.Current;
+                        wxStamp = AppData.WeatherStamp;
+                        RefreshWeather();
+                    }
+                });
             };
         }
         wxTimer.Start();

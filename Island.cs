@@ -3375,34 +3375,47 @@ class IslandForm : HubForm
         clock = NewTimer(1000, delegate { OnClock(); }); clock.Start();
         collapseTimer = NewTimer(280, delegate
         {
-            collapseTimer.Stop();
-            if (!AutoCollapseForProbe) return;
-            if (modalOpen) { collapseTimer.Start(); return; }
-            if (ctxMenu != null && ctxMenu.Visible) { collapseTimer.Start(); return; }
-            if (externalDrag || down || dragging || pinned || itemMultiMode || itemSel.Count > 0) return;
-            if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) SetExpanded(false);
+            FaultGuard.Run("island.collapse", delegate
+            {
+                collapseTimer.Stop();
+                if (!AutoCollapseForProbe) return;
+                if (modalOpen) { collapseTimer.Start(); return; }
+                if (ctxMenu != null && ctxMenu.Visible) { collapseTimer.Start(); return; }
+                if (externalDrag || down || dragging || pinned || itemMultiMode || itemSel.Count > 0) return;
+                if (!RectangleToScreen(ClientRectangle).Contains(Cursor.Position)) SetExpanded(false);
+            });
         });
         headerClickTimer = NewTimer(Math.Max(200, SystemInformation.DoubleClickTime), delegate
         {
-            headerClickTimer.Stop();
-            if (!headerClickPending) return;
-            headerClickPending = false;
-            if (expanded && !thin) SetPinned(!pinned);
+            FaultGuard.Run("island.header.click", delegate
+            {
+                headerClickTimer.Stop();
+                if (!headerClickPending) return;
+                headerClickPending = false;
+                if (expanded && !thin) SetPinned(!pinned);
+            });
         });
         animTimer = NewTimer(15, delegate { OnAnim(); });
         avoidTimer = NewTimer(300, delegate
         {
-            if (!Visible || expanded || pinned || down || dragging) return;
-            if (ctxMenu != null && ctxMenu.Visible) return;
-            UpdateAvoidance();
+            FaultGuard.Run("island.avoid", delegate
+            {
+                if (!Visible || expanded || pinned || down || dragging) return;
+                if (ctxMenu != null && ctxMenu.Visible) return;
+                UpdateAvoidance();
+            });
         });
         avoidTimer.Start();
 
-        ctxMenu = BuildMenu();
-        RefreshTags(true);
-        EnsureActiveTag();
-        LoadItems(true);
-        UpdateTargets();
+        ctxMenu = FaultGuard.Get<ContextMenuStrip>("island.menu", delegate { return BuildMenu(); }, null);
+        if (ctxMenu == null) ctxMenu = new ContextMenuStrip();
+        FaultGuard.Run("island.init", delegate
+        {
+            RefreshTags(true);
+            EnsureActiveTag();
+            LoadItems(true);
+            UpdateTargets();
+        });
         try { CsWeather.Start(null); } catch { }
     }
 
@@ -3507,6 +3520,7 @@ class IslandForm : HubForm
         if (presenting || IsDisposed || !IsHandleCreated) return;
         int w = Math.Max(1, curW), h = Math.Max(1, curH);
         presenting = true;
+        bool renderOk = false;
         try
         {
             EnsureDib(w, h);
@@ -3515,8 +3529,10 @@ class IslandForm : HubForm
             {
                 g.Clear(Color.FromArgb(0, 0, 0, 0));
                 SetupGraphics(g);
-                Render(g, w, h);
+                try { Render(g, w, h); renderOk = true; }
+                catch (Exception ex) { FaultGuard.Report("island.render", ex); }
             }
+            if (!renderOk) return;
             IntPtr screenDC = GetDC(IntPtr.Zero);
             IntPtr mdc = CreateCompatibleDC(screenDC);
             IntPtr old = SelectObject(mdc, hDib);
@@ -3529,7 +3545,7 @@ class IslandForm : HubForm
             DeleteDC(mdc);
             ReleaseDC(IntPtr.Zero, screenDC);
         }
-        catch { }
+        catch (Exception ex) { FaultGuard.Report("island.present", ex); }
         finally { presenting = false; }
     }
 
@@ -3597,20 +3613,23 @@ class IslandForm : HubForm
 
     void OnAnim()
     {
-        int dw = targetW - curW, dh = targetH - curH;
-        if (Math.Abs(dw) <= 1 && Math.Abs(dh) <= 1)
+        FaultGuard.Run("island.anim", delegate
         {
-            animTimer.Stop();
-            curW = targetW; curH = targetH;
+            int dw = targetW - curW, dh = targetH - curH;
+            if (Math.Abs(dw) <= 1 && Math.Abs(dh) <= 1)
+            {
+                animTimer.Stop();
+                curW = targetW; curH = targetH;
+                ApplySize();
+                if (!expanded && !pinned) UpdateAvoidance();
+                return;
+            }
+            curW += (int)Math.Round(dw * 0.30);
+            curH += (int)Math.Round(dh * 0.30);
+            if (curW < 1) curW = 1;
+            if (curH < 1) curH = 1;
             ApplySize();
-            if (!expanded && !pinned) UpdateAvoidance();
-            return;
-        }
-        curW += (int)Math.Round(dw * 0.30);
-        curH += (int)Math.Round(dh * 0.30);
-        if (curW < 1) curW = 1;
-        if (curH < 1) curH = 1;
-        ApplySize();
+        });
     }
 
     // ---------------- 展开 / 收起 / 图钉 ----------------
@@ -3730,22 +3749,28 @@ class IslandForm : HubForm
     void OnClock()
     {
         msgTick++;
-        UpdateAvoidance();
-        RefreshTags(false);
-        EnsureActiveTag();
-        LoadItems(false);
-        UpdateTargets();
-        if ((curW != targetW || curH != targetH) && !animTimer.Enabled) animTimer.Start();
+        FaultGuard.Run("island.clock.avoid", UpdateAvoidance);
+        FaultGuard.TryRun("island.clock.items", delegate
+        {
+            RefreshTags(false);
+            EnsureActiveTag();
+            LoadItems(false);
+            UpdateTargets();
+        });
+        FaultGuard.Run("island.clock.anim", delegate
+        {
+            if ((curW != targetW || curH != targetH) && !animTimer.Enabled) animTimer.Start();
+        });
         if (!expanded)
         {
-            string sm = IslandMsgs.Summary();
+            string sm = FaultGuard.Get("island.clock.msg", delegate { return IslandMsgs.Summary() ?? ""; }, "");
             if (sm != tipText)
             {
                 tipText = sm;
                 try { tip.SetToolTip(this, sm.Length > 0 ? sm : (En ? "Click to expand" : "单击展开 · 拖动吸附")); } catch { }
             }
         }
-        Invalidate();
+        FaultGuard.Run("island.clock.paint", Invalidate);
     }
 
     Rectangle PillRect()
@@ -8389,14 +8414,17 @@ ContextMenuStrip BuildItemMenu(HitItem h)
         DrawRail(g, r, pal, mp, out hoverRail);
         tagSlots.Clear();
 
-        if (modulePage == "music") PaintMusicPage(g, r, pal, left, right, top, mp);
-        else if (modulePage == "todo") PaintTodoPage(g, r, pal, left, right, top, mp);
-        else if (modulePage == "weather") PaintWeatherPage(g, r, pal, left, right, top);
-        else if (msgCenterOpen) PaintMsgCenterPage(g, r, pal, left, right, top);
-        else PaintGridPage(g, r, pal, left, right, top, mp);
+        if (modulePage == "music") FaultGuard.Run("island.page.music", delegate { PaintMusicPage(g, r, pal, left, right, top, mp); });
+        else if (modulePage == "todo") FaultGuard.Run("island.page.todo", delegate { PaintTodoPage(g, r, pal, left, right, top, mp); });
+        else if (modulePage == "weather") FaultGuard.Run("island.page.weather", delegate { PaintWeatherPage(g, r, pal, left, right, top); });
+        else if (msgCenterOpen) FaultGuard.Run("island.page.msg", delegate { PaintMsgCenterPage(g, r, pal, left, right, top); });
+        else FaultGuard.Run("island.page.grid", delegate { PaintGridPage(g, r, pal, left, right, top, mp); });
 
-        DrawCollapseButton(g, r, pal, mp);
-        if (hoverRail != null && !sliderDrag && (modulePage != "grid" || string.IsNullOrEmpty(hoverTagKey))) DrawRailTip(g, r, hoverRail, pal);
+        FaultGuard.Run("island.page.chrome", delegate
+        {
+            DrawCollapseButton(g, r, pal, mp);
+            if (hoverRail != null && !sliderDrag && (modulePage != "grid" || string.IsNullOrEmpty(hoverTagKey))) DrawRailTip(g, r, hoverRail, pal);
+        });
     }
 
     // ================= 绘制入口 =================
