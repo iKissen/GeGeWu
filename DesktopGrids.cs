@@ -15604,9 +15604,22 @@ static class DesktopGuard
             }
         }
 
+        public static string BuildUpdateSetupArguments(string installDir)
+        {
+            string args = "/S /UPDATE";
+            string dir = (installDir ?? "").Trim();
+            if (dir.Length == 0) return args;
+            try { dir = Path.GetFullPath(dir); } catch { }
+            dir = dir.Replace("\"", "");
+            // 安装目录位于盘符/共享根目录时保留末尾反斜杠，并按 Windows 参数规则成对转义，避免 \" 被当成转义引号
+            if (dir.EndsWith("\\")) dir += "\\";
+            return args + " /DIR=\"" + dir + "\"";
+        }
+
         static void StartUpdateSetup(string path)
         {
-            ProcessStartInfo psi = new ProcessStartInfo(path, "/S /UPDATE");
+            // 传运行目录给安装器：优先于注册表，绿色版/移动过目录/卸载信息丢失也能原地更新
+            ProcessStartInfo psi = new ProcessStartInfo(path, BuildUpdateSetupArguments(AppData.InstallDir));
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.WorkingDirectory = Path.GetDirectoryName(path) ?? "";
