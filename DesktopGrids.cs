@@ -1204,35 +1204,77 @@ namespace DesktopGrids
 
         // ---- 资源管理器 / 系统文件对话框查看被收纳项 ----
         // 隐藏属性会让文档标签里的桌面文件在资源管理器/文件选择框里看不到。
-        // 仅在用户真正查看“桌面”文件夹或打开系统文件选择框时临时取消受管项隐藏，
-        // 切回格格坞/其它程序/桌面后立即恢复隐藏并清理图标，避免桌面图标长时间重新出现。
+        // 只跟踪用户主动打开/切到前台的“桌面”资源管理器窗口与系统文件对话框：
+        // 窗口打开期间保持文件可见（即使焦点切回灵动岛），窗口关闭、最小化或切到别的目录后立即恢复隐藏。
         [DllImport("user32.dll")]
         static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")]
         static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+        [DllImport("user32.dll")]
+        static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
         [DllImport("shell32.dll", EntryPoint = "SHChangeNotify", CharSet = CharSet.Unicode)]
         static extern void SHChangeNotifyPath(int wEventId, uint uFlags, string dwItem1, string dwItem2);
 
         static List<string> browseRevealed;
         static bool browseShown;
         static bool browseNotified;
-        static DateTime browseGraceUntil = DateTime.MinValue;
+        static DateTime pendingTrackUntil = DateTime.MinValue;
+        static readonly HashSet<IntPtr> trackedBrowseWindows = new HashSet<IntPtr>();
+        static readonly HashSet<IntPtr> baselineBrowseWindows = new HashSet<IntPtr>();
 
         static void NotifyDesktopDirectoryChanged()
         {
             try { SHChangeNotifyPath(0x00001000, 0x0005, Desktop, null); } catch { }
         }
 
-        static bool IsExplorerAtDesktopWindow(IntPtr fg)
+        static string WindowClass(IntPtr h)
         {
             try
             {
+                if (h == IntPtr.Zero) return "";
+                StringBuilder cb = new StringBuilder(128);
+                GetClassName(h, cb, cb.Capacity);
+                return cb.ToString();
+            }
+            catch { return ""; }
+        }
+
+        static bool IsSystemFileDialogWindow(IntPtr h)
+        {
+            try
+            {
+                if (h == IntPtr.Zero || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h)) return false;
+                if (WindowClass(h) != "#32770") return false;
+                if (FindWindowEx(h, IntPtr.Zero, "DUIViewWndClassName", null) != IntPtr.Zero) return true;
+                StringBuilder tb = new StringBuilder(256);
+                GetWindowText(h, tb, tb.Capacity);
+                string title = (tb.ToString() ?? "").ToLowerInvariant();
+                return title.Contains("打开") || title.Contains("另存为") || title.Contains("选择") || title.Contains("浏览")
+                    || title.Contains("open") || title.Contains("save") || title.Contains("select") || title.Contains("browse");
+            }
+            catch { return false; }
+        }
+
+        static bool IsExplorerAtDesktopWindow(IntPtr h)
+        {
+            try
+            {
+                if (h == IntPtr.Zero || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h)) return false;
+                string cls = WindowClass(h);
+                if (cls != "CabinetWClass" && cls != "ExploreWClass") return false;
                 string desk = Path.GetFullPath(Desktop).TrimEnd('\\', '/');
                 Type t = Type.GetTypeFromProgID("Shell.Application");
                 if (t != null)
@@ -1247,7 +1289,7 @@ namespace DesktopGrids
                             object w = wins.GetType().InvokeMember("Item", System.Reflection.BindingFlags.InvokeMethod, null, wins, new object[] { i });
                             int hwnd = Convert.ToInt32(w.GetType().InvokeMember("HWND", System.Reflection.BindingFlags.GetProperty, null, w, null));
                             IntPtr wh = new IntPtr(hwnd);
-                            if (wh != fg && GetAncestor(wh, 2) != fg) continue;
+                            if (wh != h && GetAncestor(wh, 2) != h) continue;
                             string url = Convert.ToString(w.GetType().InvokeMember("LocationURL", System.Reflection.BindingFlags.GetProperty, null, w, null));
                             string path = "";
                             if (!string.IsNullOrEmpty(url))
@@ -1265,7 +1307,7 @@ namespace DesktopGrids
             try
             {
                 StringBuilder tb = new StringBuilder(256);
-                GetWindowText(fg, tb, tb.Capacity);
+                GetWindowText(h, tb, tb.Capacity);
                 string title = (tb.ToString() ?? "").Trim().ToLowerInvariant();
                 if (title == "桌面" || title == "desktop" || title.StartsWith("桌面 - ") || title.StartsWith("desktop - ")) return true;
             }
@@ -1273,29 +1315,45 @@ namespace DesktopGrids
             return false;
         }
 
-        static bool IsFileBrowsingForeground()
+        static void SnapshotExplorerWindows()
+        {
+            baselineBrowseWindows.Clear();
+            try
+            {
+                EnumWindows(delegate(IntPtr h, IntPtr l)
+                {
+                    try
+                    {
+                        if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                        string cls = WindowClass(h);
+                        if (cls == "CabinetWClass" || cls == "ExploreWClass") baselineBrowseWindows.Add(h);
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+        }
+
+        static void CollectPendingExplorerWindows()
         {
             try
             {
-                IntPtr h = GetForegroundWindow();
-                if (h == IntPtr.Zero) return false;
-                StringBuilder cb = new StringBuilder(128);
-                GetClassName(h, cb, cb.Capacity);
-                string cls = cb.ToString();
-                if (cls == "CabinetWClass" || cls == "ExploreWClass") return IsExplorerAtDesktopWindow(h);
-                if (cls == "#32770")
+                EnumWindows(delegate(IntPtr h, IntPtr l)
                 {
-                    StringBuilder tb = new StringBuilder(256);
-                    GetWindowText(h, tb, tb.Capacity);
-                    string title = (tb.ToString() ?? "").ToLowerInvariant();
-                    if (FindWindowEx(h, IntPtr.Zero, "DUIViewWndClassName", null) != IntPtr.Zero) return true;
-                    if (title.Contains("打开") || title.Contains("另存为") || title.Contains("选择") || title.Contains("浏览")
-                        || title.Contains("open") || title.Contains("save") || title.Contains("select") || title.Contains("browse"))
-                        return true;
-                }
-                return false;
+                    try
+                    {
+                        if (baselineBrowseWindows.Contains(h) || trackedBrowseWindows.Contains(h)) return true;
+                        if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                        string cls = WindowClass(h);
+                        if (cls != "CabinetWClass" && cls != "ExploreWClass") return true;
+                        if (IsExplorerAtDesktopWindow(h)) trackedBrowseWindows.Add(h);
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
             }
-            catch { return false; }
+            catch { }
         }
 
         public static bool IsManagedDesktopPath(string path)
@@ -1342,12 +1400,14 @@ namespace DesktopGrids
             return touched;
         }
 
-        // 从灵动岛/格格搜索等主动打开“在资源管理器中显示”前调用，保证新开的窗口立即能看到被收纳文件
+        // 从灵动岛/格格搜索等主动打开“在资源管理器中显示”前调用：先放出文件并记录打开前的窗口快照，
+        // 随后由 Poll 跟踪新打开的桌面资源管理器窗口，直到它关闭/最小化/切走才恢复隐藏。
         public static void PrepareDesktopExplorerReveal()
         {
             try
             {
-                browseGraceUntil = DateTime.Now.AddMilliseconds(2200);
+                SnapshotExplorerWindows();
+                pendingTrackUntil = DateTime.Now.AddMilliseconds(2500);
                 if (!browseShown)
                 {
                     browseShown = true;
@@ -1367,11 +1427,30 @@ namespace DesktopGrids
                     browseRevealed = null;
                     browseShown = false;
                     browseNotified = false;
-                    browseGraceUntil = DateTime.MinValue;
+                    pendingTrackUntil = DateTime.MinValue;
+                    trackedBrowseWindows.Clear();
+                    baselineBrowseWindows.Clear();
                     return;
                 }
-                bool fgBrowse = IsFileBrowsingForeground();
-                bool want = DateTime.Now < browseGraceUntil || fgBrowse;
+                DateTime now = DateTime.Now;
+                IntPtr fg = GetForegroundWindow();
+                bool fgExplorer = fg != IntPtr.Zero && IsExplorerAtDesktopWindow(fg);
+                bool fgDialog = !fgExplorer && fg != IntPtr.Zero && IsSystemFileDialogWindow(fg);
+                bool fgBrowse = fgExplorer || fgDialog;
+                if (fgBrowse) trackedBrowseWindows.Add(fg);
+                if (now < pendingTrackUntil) CollectPendingExplorerWindows();
+                List<IntPtr> alive = new List<IntPtr>();
+                foreach (IntPtr h in trackedBrowseWindows)
+                {
+                    bool ok = IsWindow(h) && IsWindowVisible(h) && !IsIconic(h)
+                        && (IsExplorerAtDesktopWindow(h) || IsSystemFileDialogWindow(h));
+                    if (ok) alive.Add(h);
+                }
+                trackedBrowseWindows.Clear();
+                foreach (IntPtr h in alive) trackedBrowseWindows.Add(h);
+                bool pending = now < pendingTrackUntil;
+                if (!pending) baselineBrowseWindows.Clear();
+                bool want = pending || trackedBrowseWindows.Count > 0;
                 if (want)
                 {
                     if (!browseShown)
