@@ -1794,15 +1794,45 @@ namespace DesktopGrids
         static Rectangle GlyphBounds(Bitmap b)
         {
             int minX = b.Width, minY = b.Height, maxX = -1, maxY = -1;
-            for (int y = 0; y < b.Height; y++)
-                for (int x = 0; x < b.Width; x++)
+            // 搜索列表要一次提取几十上百个 256px 图标：用 LockBits 直接扫 Alpha，
+            // 比逐像素 GetPixel 快两个数量级，避免首次打开搜索窗时界面长时间卡顿/花屏。
+            BitmapData bd = null;
+            try
+            {
+                bd = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                int stride = Math.Abs(bd.Stride);
+                byte[] data = new byte[stride * b.Height];
+                Marshal.Copy(bd.Scan0, data, 0, data.Length);
+                for (int y = 0; y < b.Height; y++)
                 {
-                    if (b.GetPixel(x, y).A > 10)
+                    int row = y * stride;
+                    for (int x = 0; x < b.Width; x++)
                     {
-                        if (x < minX) minX = x; if (x > maxX) maxX = x;
-                        if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        if (data[row + x * 4 + 3] > 10)
+                        {
+                            if (x < minX) minX = x; if (x > maxX) maxX = x;
+                            if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        }
                     }
                 }
+            }
+            catch
+            {
+                minX = b.Width; minY = b.Height; maxX = -1; maxY = -1;
+                for (int y = 0; y < b.Height; y++)
+                    for (int x = 0; x < b.Width; x++)
+                    {
+                        if (b.GetPixel(x, y).A > 10)
+                        {
+                            if (x < minX) minX = x; if (x > maxX) maxX = x;
+                            if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        }
+                    }
+            }
+            finally
+            {
+                if (bd != null) { try { b.UnlockBits(bd); } catch { } }
+            }
             if (maxX < 0) return new Rectangle(0, 0, b.Width, b.Height);
             return new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
         }
@@ -7477,6 +7507,8 @@ namespace DesktopGrids
         List<FileSystemWatcher> watchers = new List<FileSystemWatcher>();
         volatile int indexVersion;
         bool disposed;
+        bool prepared, openedOnce, needsRefresh, realClose;
+        List<string> pendingWatchers;
         System.Windows.Forms.Timer deb;
         Button scopeButton;
         PictureBox scopeIconPic;
@@ -7561,6 +7593,7 @@ namespace DesktopGrids
             bar = new Panel();
             bar.SetBounds(0, 0, ClientSize.Width, Dpi.S(40));
             bar.BackColor = Theme.TopBar;
+            EnableDoubleBuffer(bar);
             MouseEventHandler dragDown = delegate(object s, MouseEventArgs e)
             {
                 if (e.Button != MouseButtons.Left) return;
@@ -7579,6 +7612,7 @@ namespace DesktopGrids
             toolBar = new Panel();
             toolBar.SetBounds(0, Dpi.S(40), ClientSize.Width, Dpi.S(36));
             toolBar.BackColor = Theme.BarBg;
+            EnableDoubleBuffer(toolBar);
             Controls.Add(toolBar);
 
             PictureBox logo = new PictureBox();
@@ -7731,6 +7765,7 @@ namespace DesktopGrids
             boxWrap = new Panel();
             boxWrap.BackColor = Theme.FieldBg;
             boxWrap.SetBounds(Dpi.S(184), Dpi.S(84), ClientSize.Width - Dpi.S(200), Dpi.S(34));
+            EnableDoubleBuffer(boxWrap);
             boxWrap.Paint += delegate(object s, PaintEventArgs e)
             {
                 Graphics g = e.Graphics;
@@ -7806,6 +7841,7 @@ namespace DesktopGrids
             listHost = new Panel();
             listHost.BackColor = Theme.RowBg;
             listHost.SetBounds(Dpi.S(16), Dpi.S(126), ClientSize.Width - Dpi.S(48), ClientSize.Height - Dpi.S(154));
+            EnableDoubleBuffer(listHost);
             Controls.Add(listHost);
             list = new NoNativeScrollListView();
             list.SetBounds(0, 0, listHost.Width + Dpi.S(64), listHost.Height);
@@ -7936,6 +7972,7 @@ namespace DesktopGrids
             statusBar = new Panel();
             statusBar.BackColor = Theme.BarBg;
             statusBar.SetBounds(0, ClientSize.Height - Dpi.S(28), ClientSize.Width, Dpi.S(28));
+            EnableDoubleBuffer(statusBar);
             Controls.Add(statusBar);
 
             status = new Label();
@@ -7987,6 +8024,7 @@ namespace DesktopGrids
             pageWrap = new Panel();
             pageWrap.BackColor = Theme.FieldBg;
             pageWrap.SetBounds(ClientSize.Width - Dpi.S(180), Dpi.S(5), Dpi.S(44), Dpi.S(18));
+            EnableDoubleBuffer(pageWrap);
             pageWrap.Paint += delegate(object s, PaintEventArgs e)
             {
                 using (Pen p = new Pen(pageBox != null && pageBox.Focused ? Theme.Accent : Theme.Border, 1f))
@@ -8792,16 +8830,27 @@ namespace DesktopGrids
             return roots;
         }
 
-        void RebuildCache()
+        void RebuildCache() { RebuildCache(true); }
+
+        void RebuildCache(bool clearFirst)
         {
+            if (disposed) return;
             StopWatchers();
+            pendingWatchers = null;
             int v = ++indexVersion;
-            lock (indexLock) { index.Clear(); indexSet.Clear(); }
-            // 切换范围先清空旧的文件列表，避免后台索引期间残留上一次结果误导用户
-            if (list != null) list.Items.Clear();
-            page = 0;
-            status.Text = I18n.T("indexBusy");
-            SetSearching(true);
+            if (clearFirst)
+            {
+                lock (indexLock) { index.Clear(); indexSet.Clear(); }
+                // 切换范围先清空旧的文件列表，避免后台索引期间残留上一次结果误导用户
+                if (list != null) list.Items.Clear();
+                page = 0;
+            }
+            bool silent = !clearFirst && Visible;
+            if (!silent)
+            {
+                status.Text = I18n.T("indexBusy");
+                SetSearching(true);
+            }
             List<string> roots = ResolveScopeRoots();
             // 盘符 / 此电脑属于宽范围：浅层遍历且最多取前 PageSize 条，避免在大盘符上全盘长时间遍历；
             // 个人目录保留较大上限，保证结果超过一页时可以正常翻页
@@ -8814,16 +8863,28 @@ namespace DesktopGrids
                 List<FileRec> found = new List<FileRec>();
                 foreach (string r in roots) Walk(r, found, 0, depthLimit, limit);
                 if (disposed || v != indexVersion) return;
+                bool sameIndex = false;
                 lock (indexLock)
                 {
+                    // 静默刷新（如再次打开搜索窗）时若索引没变化，就不重建列表，
+                    // 避免列表闪一下、图标重新塞 ImageList 造成可见卡顿。
+                    if (!clearFirst && index.Count == found.Count)
+                    {
+                        sameIndex = true;
+                        foreach (FileRec rec in found)
+                            if (!indexSet.Contains(rec.Path)) { sameIndex = false; break; }
+                    }
+                    index.Clear();
+                    indexSet.Clear();
                     foreach (FileRec rec in found) { index.Add(rec); indexSet.Add(rec.Path); }
                 }
                 try { BeginInvoke((MethodInvoker)delegate
                 {
                     if (v != indexVersion || disposed) return;
-                    StartWatchers(roots);
-                    ApplyFilter();
-                    SetSearching(false);
+                    if (Visible) StartWatchers(roots);
+                    else pendingWatchers = roots;
+                    if (!sameIndex) ApplyFilter();
+                    if (searching) SetSearching(false);
                 }); }
                 catch { }
             });
@@ -9691,6 +9752,93 @@ namespace DesktopGrids
             try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch { }
         }
 
+        // 启动后在空闲时提前建好窗口与索引/图标缓存，真正唤起时不再现场构建控件、首次提取上百个图标
+        public void PrepareForOpen()
+        {
+            if (disposed || IsDisposed) return;
+            if (!IsHandleCreated)
+            {
+                // CreateControl() 对不可见窗体不会创建句柄；这里直接建隐藏句柄，
+                // 让后台索引完成后的 BeginInvoke 能回到 UI 线程把列表和图标提前装好。
+                try { CreateHandle(); } catch { }
+            }
+            EnsurePrepared();
+        }
+
+        void EnsurePrepared()
+        {
+            if (prepared || disposed || IsDisposed) return;
+            prepared = true;
+            try { LoadHistory(); } catch { }
+            try { LoadBookmarks(); } catch { }
+            RebuildCache(false);
+        }
+
+        void ResetForOpen()
+        {
+            if (deb != null) deb.Stop();
+            if (box != null && box.Text.Length > 0)
+            {
+                box.Text = "";
+                if (deb != null) deb.Stop();
+                if (index.Count > 0) ApplyFilter();
+            }
+            page = 0;
+            RefreshPlaceholder();
+        }
+
+        void PrepareForHide()
+        {
+            // 取消尚未完成的索引刷新，避免窗口隐藏后后台回调继续重建列表
+            if (searching) { indexVersion++; SetSearching(false); }
+            needsRefresh = true;
+            if (caretTimer != null) caretTimer.Stop();
+            if (animTimer != null) animTimer.Stop();
+            if (deb != null) deb.Stop();
+            if (listScrollTimer != null) listScrollTimer.Stop();
+            StopWatchers();
+            pendingWatchers = null;
+            HideScopeMenu();
+            if (caretLine != null) caretLine.Visible = false;
+            boxFocused = false;
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        }
+
+        // 复用同一个隐藏窗口：每次唤起只是 Show + 前置，不再 new SearchForm（省掉数百毫秒构造和首帧未完成绘制）
+        public void OpenForSearch()
+        {
+            if (disposed || IsDisposed) return;
+            try { PrepareForOpen(); } catch { }
+            bool firstOpen = !openedOnce;
+            openedOnce = true;
+            ResetForOpen();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (!Visible) Show();
+            if (pendingWatchers != null)
+            {
+                List<string> roots = pendingWatchers;
+                pendingWatchers = null;
+                try { StartWatchers(roots); } catch { }
+            }
+            if (listScrollTimer != null) listScrollTimer.Start();
+            if (searching && animTimer != null) animTimer.Start();
+            if (!firstOpen && needsRefresh && !searching)
+            {
+                needsRefresh = false;
+                RebuildCache(false);
+            }
+            try { Activate(); } catch { }
+            BringToFront();
+            RefreshPlaceholder();
+        }
+
+        public void CloseForExit()
+        {
+            realClose = true;
+            try { Close(); } catch { }
+            if (!IsDisposed) { try { Dispose(); } catch { } }
+        }
+
         public void Reload()
         {
             Theme.Apply();
@@ -9775,9 +9923,23 @@ namespace DesktopGrids
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            // 点关闭按钮 / Esc / 探针 Close() 只隐藏并保留已建好的窗口和索引，下次唤起秒开；
+            // 应用退出（ApplicationExitCall / WindowsShutDown / CloseForExit）才真正销毁。
+            if (!realClose && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                PrepareForHide();
+                Hide();
+                return;
+            }
             disposed = true;
             indexVersion++;
             StopWatchers();
+            pendingWatchers = null;
+            if (caretTimer != null) caretTimer.Stop();
+            if (animTimer != null) animTimer.Stop();
+            if (deb != null) deb.Stop();
+            if (listScrollTimer != null) listScrollTimer.Stop();
             base.OnFormClosing(e);
         }
 
@@ -9788,9 +9950,7 @@ namespace DesktopGrids
             int cx = wa.X + (wa.Width - Width) / 2;
             int cy = wa.Y + (wa.Height - Height) / 2;
             Location = new Point(Math.Max(wa.X, cx), Math.Max(wa.Y, cy));
-            LoadHistory();
-            LoadBookmarks();
-            RebuildCache();
+            EnsurePrepared();
             RefreshPlaceholder();
         }
     }
@@ -11286,6 +11446,16 @@ namespace DesktopGrids
             t0.Tick += delegate { t0.Stop(); t0.Dispose(); Mem.Trim(); };
             t0.Start();
 
+            // 启动稳定后空闲预热格格搜索：提前建窗、扫描索引并缓存图标，灵动岛/热键唤起时秒开且首帧完整
+            System.Windows.Forms.Timer tw = new System.Windows.Forms.Timer();
+            tw.Interval = 1200;
+            tw.Tick += delegate
+            {
+                tw.Stop(); tw.Dispose();
+                try { PreloadSearch(); } catch (Exception ex) { AppData.Log("预热格格搜索失败：" + ex.Message); }
+            };
+            tw.Start();
+
             // 剪贴板历史：本机文本剪贴板变动后自动记一条（只在内存/本地 gege.db，不联网）
             System.Windows.Forms.Timer tc = new System.Windows.Forms.Timer();
             tc.Interval = 900;
@@ -12272,17 +12442,23 @@ namespace DesktopGrids
             catch (Exception ex) { AppData.Log("新建标签失败: " + ex.Message); }
         }
 
-        public void Search()
+        void PreloadSearch()
         {
-            if (searchForm != null && !searchForm.IsDisposed)
-            {
-                searchForm.Activate();
-                searchForm.BringToFront();
-                return;
-            }
+            if (searchForm != null && !searchForm.IsDisposed) return;
             searchForm = new SearchForm();
             searchForm.FormClosed += delegate { searchForm = null; };
-            searchForm.Show();
+            searchForm.PrepareForOpen();
+        }
+
+        public void Search()
+        {
+            if (searchForm == null || searchForm.IsDisposed)
+            {
+                searchForm = new SearchForm();
+                searchForm.FormClosed += delegate { searchForm = null; };
+                try { searchForm.PrepareForOpen(); } catch { }
+            }
+            searchForm.OpenForSearch();
         }
 
         public void TidyNow() { TidyDesktop(); }
@@ -12317,6 +12493,7 @@ namespace DesktopGrids
         void ExitApp()
         {
             ReleaseAll();
+            try { if (searchForm != null && !searchForm.IsDisposed) searchForm.CloseForExit(); } catch { }
             try { Notes.SaveAll(); } catch { }
             try { DmEngine.SetEnabled(false); DmForm.CloseAll(); DmData.Save(); } catch { }
             AppData.Save();
