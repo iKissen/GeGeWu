@@ -112,8 +112,8 @@ namespace DesktopGrids
 
         // ===== 借鉴轻语桌面：外观 / 配置 / 特色增强（低占用：均为事件驱动或按需读取）=====
         public const string DefaultUpdateUrl = "https://gitee.com/api/v5/repos/Kissen/GeGeWu/releases/latest";
-        public static string AppVersion = "1.0.2 Beta";              // 本地版本号（关于页 / 检查更新比对）
-        public static string AppBuild = "20261224";             // 本地构建日期，与 Gitee 发行版 tag 的日期后缀比对
+        public static string AppVersion = BuildVersion.AppVersion;   // 本地版本号（唯一来源 BuildVersion，关于页 / 检查更新比对）
+        public static string AppBuild = BuildVersion.AppBuild;       // 本地构建日期，与 Gitee 发行版 tag 的日期后缀比对
         public static string UpdateUrl = DefaultUpdateUrl;      // 更新源：默认 Gitee 发行版 API；也兼容纯文本三行（版本号|更新日志|下载地址）
         public static bool AutoUpdate = true;                   // 自动更新：启动后及定时静默检查，发现新版本自动下载安装
         public static bool RememberWindowPos = true;            // 窗口位置/尺寸记忆开关
@@ -13105,7 +13105,17 @@ namespace DesktopGrids
         void ShowEula()
         {
             string p = AppData.InstallFile("使用协议.txt");
-            if (File.Exists(p)) Process.Start("notepad.exe", "\"" + p + "\"");
+            if (File.Exists(p))
+            {
+                try
+                {
+                    string oldText = File.ReadAllText(p, Encoding.UTF8);
+                    string newText = BuildVersion.NormalizeAgreement(oldText);
+                    if (newText != oldText) File.WriteAllText(p, newText, new UTF8Encoding(false));
+                }
+                catch { }
+                Process.Start("notepad.exe", "\"" + p + "\"");
+            }
             else MsgBox.Show(I18n.T("eulaMissing"), I18n.T("appName"));
         }
 

@@ -1,4 +1,4 @@
-﻿// 格格坞 1.0.0 Beta —— 安装程序（新品牌标识：白鸽衔橄榄枝）
+﻿// 格格坞安装程序（版本号统一读取 DesktopGrids.BuildVersion）
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -17,7 +17,7 @@ namespace GeGeWuSetup
     static class Inst
     {
         public const string AppName = "格格坞";
-        public const string Ver = "1.0.0 Beta";
+        public const string Ver = BuildVersion.AppVersion;
         public const string Publisher = "GeGeWu";
         public const string RunName = "GeGeWuAutoStart";
         public const string MainExe = "格格坞.exe";
@@ -114,6 +114,32 @@ namespace GeGeWuSetup
                 int n;
                 while ((n = s.Read(buf, 0, buf.Length)) > 0) fs.Write(buf, 0, n);
             }
+            return true;
+        }
+
+        // 读取内嵌协议并把版本行统一为当前 BuildVersion，避免安装器/协议/关于页版本不一致
+        public static string AgreementText()
+        {
+            string t = null;
+            using (Stream s = Res("eula.txt"))
+            {
+                if (s != null) using (StreamReader sr = new StreamReader(s, Encoding.UTF8)) t = sr.ReadToEnd();
+            }
+            if (t == null)
+            {
+                using (Stream s = Res("使用协议.txt"))
+                {
+                    if (s != null) using (StreamReader sr = new StreamReader(s, Encoding.UTF8)) t = sr.ReadToEnd();
+                }
+            }
+            return t == null ? null : BuildVersion.NormalizeAgreement(t);
+        }
+
+        public static bool WriteAgreement(string dest)
+        {
+            string t = AgreementText();
+            if (t == null) return false;
+            File.WriteAllText(dest, t, new UTF8Encoding(false));
             return true;
         }
 
@@ -297,7 +323,7 @@ namespace GeGeWuSetup
                 // .NET 运行配置：优先使用 Win10/11 自带的 4.x，Win7 未装 4.x 时回落自带的 2.0/3.5
                 Extract("GeGeWu.exe.config", Path.Combine(dir, MainConfig));
                 Extract("Uninstall.exe.config", Path.Combine(dir, "Uninstall.exe.config"));
-                Extract("eula.txt", Path.Combine(dir, "使用协议.txt"));
+                WriteAgreement(Path.Combine(dir, "使用协议.txt"));
                 // 浏览器扩展：装到程序目录 browser-extension\gege-magnet，供偏好设置里「打开扩展文件夹」一键加载
                 Report(progress, 48, "正在释放卸载程序与浏览器扩展…");
                 try
@@ -964,12 +990,8 @@ namespace GeGeWuSetup
             link.Size = new Size(320, 22);
             link.LinkClicked += delegate
             {
-                string t;
-                Stream s = null;
-                foreach (string n in Assembly.GetExecutingAssembly().GetManifestResourceNames())
-                    if (n.EndsWith("eula.txt", StringComparison.OrdinalIgnoreCase) || n.EndsWith("使用协议.txt", StringComparison.OrdinalIgnoreCase)) { s = Assembly.GetExecutingAssembly().GetManifestResourceStream(n); break; }
-                if (s != null) { using (StreamReader sr = new StreamReader(s, Encoding.UTF8)) t = sr.ReadToEnd(); }
-                else t = "协议文件缺失。";
+                string t = Inst.AgreementText();
+                if (t == null) t = "协议文件缺失。";
                 using (EulaForm f = new EulaForm(t)) f.ShowDialog(this);
             };
             Controls.Add(link);

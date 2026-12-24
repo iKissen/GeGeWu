@@ -769,3 +769,48 @@ static class BrandLogo
         return b;
     }
 }
+
+namespace DesktopGrids
+{
+    // 全应用唯一版本号来源：发版只改这里，关于页、安装器、使用协议自动同步
+    public static class BuildVersion
+    {
+        public const string AppVersion = "1.0.2 Beta";
+        public const string AppBuild = "20261224";
+
+        public static string AgreementDate
+        {
+            get
+            {
+                string b = (AppBuild ?? "").Trim();
+                if (b.Length == 8) return b.Substring(0, 4) + "-" + b.Substring(4, 2) + "-" + b.Substring(6, 2);
+                return b;
+            }
+        }
+
+        public static string AgreementHeader
+        {
+            get { return "版本 " + AppVersion + " ｜ 生效日期：" + AgreementDate; }
+        }
+
+        // 将协议第二行统一为当前版本与构建日期，正文其余内容保持原样
+        public static string NormalizeAgreement(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            string nl = text.IndexOf("\r\n", StringComparison.Ordinal) >= 0 ? "\r\n" : "\n";
+            string[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            for (int i = 0; i < lines.Length && i < 6; i++)
+            {
+                string t = lines[i].TrimStart('\uFEFF', ' ', '\t');
+                if (t.StartsWith("版本 ", StringComparison.Ordinal))
+                {
+                    lines[i] = AgreementHeader;
+                    return string.Join(nl, lines);
+                }
+            }
+            int idx = text.IndexOf('\n');
+            if (idx < 0) return text + nl + AgreementHeader;
+            return text.Substring(0, idx + 1) + AgreementHeader + nl + text.Substring(idx + 1);
+        }
+    }
+}
