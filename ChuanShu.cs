@@ -4032,6 +4032,41 @@ namespace DesktopGrids
         }
     }
 
+    // 标题条头像旁的胶囊资料按钮：透明底 + 圆角填充，悬停反色；比普通 Label 更清爽，不遮父背景
+    class HeaderInfoButton : Control
+    {
+        public Color FillColor = Color.FromArgb(251, 243, 226);
+        public Color HoverColor = Color.FromArgb(201, 150, 43);
+        public Color LineColor = Color.FromArgb(232, 212, 170);
+        public Color HoverTextColor = Color.White;
+        bool hover;
+        public HeaderInfoButton()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            TabStop = false;
+            Cursor = Cursors.Hand;
+            Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            if (r.Width < 4 || r.Height < 4) return;
+            using (GraphicsPath p = BubblePanel.RoundRect(r, r.Height / 2))
+            {
+                using (SolidBrush b = new SolidBrush(hover ? HoverColor : FillColor)) g.FillPath(b, p);
+                using (Pen pen = new Pen(hover ? HoverColor : LineColor, 1f)) g.DrawPath(pen, p);
+            }
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, hover ? HoverTextColor : ForeColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+    }
+
     class SkinSendButton : Button
     {
         bool hot, down;
@@ -16300,11 +16335,11 @@ class CsGroupFilesForm : Form
         bool rowsScrollable;                // 内容是否超出视口（不能看 Visible：窗口未显示时它恒为 false）
         ChatWheelFilter wheelFilter;        // 把滚轮按光标位置路由给消息区
         Panel topPanel, infoPanel, infoContent, bottomPanel;
-        ThinScrollBar infoVScroll;          // 右侧资料栏极简胶囊滑条（无轨道底图）
-        Panel rightHost;                    // 右侧栏容器：细收放条 + 资料栏
-        Panel centerPanel;                  // 标题条与输入区之间的容器（消息区 + 右侧栏）
-        ToolTip infoTip;
-        InfoCollapseBar infoBar;
+        ThinScrollBar infoVScroll;          // 资料弹窗极简胶囊滑条（无轨道底图）
+        Panel centerPanel;                  // 标题条与输入区之间的容器（消息区 + 左侧会话栏）
+        Panel infoHost;                     // 资料弹窗关闭后停放 infoPanel 的隐藏宿主
+        Form infoPopup;                     // 「查看好友资料」弹窗（模态），复用原资料栏全部内容
+        HeaderInfoButton peerInfoBtn;        // 标题条头像旁的「查看好友资料」按钮
         // ---------- 左侧会话栏（好友 + 群聊，默认隐藏，点小箭头展开） ----------
         Panel leftHost;                     // 左栏容器：细收放条 + 会话列表
         Panel sidePanel;
@@ -16312,7 +16347,6 @@ class CsGroupFilesForm : Form
         TreeView convTree;
         ToolTip sideTip;
         bool sideOpen;                      // 左栏默认收起，每次打开聊天窗都从隐藏状态开始
-        bool infoOpen = AppData.CsChatInfoShow;  // 本窗口右栏状态，避免收放影响其它已打开的聊天窗
         Font sideBold;                      // 会话列表里「当前会话 / 分组标题」的粗体
         Label peerCap, shapeCap, fileCap, openDir;
         PeerInfoBox peerDetail;
@@ -16446,16 +16480,21 @@ class CsGroupFilesForm : Form
             shapeTimer.Interval = 110;
             shapeTimer.Tick += delegate
             {
+                if (infoPopup == null || infoPopup.IsDisposed || !infoPopup.Visible) return;
                 if (!shapeFigure || shapeBox == null || shapeBox.IsDisposed || !shapeBox.Visible) return;
                 if (FigureArt.HasArt && !shapeRotate) return;   // 静态插画不逐帧重绘，轮播时才有必要刷新
                 shapeFrame++;
                 shapeBox.Invalidate();
             };
             shapeTimer.Start();
-            FormClosed += delegate { try { shapeTimer.Stop(); shapeTimer.Dispose(); } catch { } };
+            FormClosed += delegate
+            {
+                try { shapeTimer.Stop(); shapeTimer.Dispose(); } catch { }
+                try { if (infoPopup != null && !infoPopup.IsDisposed) infoPopup.Close(); } catch { }
+            };
             LoadHistory();
             RefreshPeerInfo();
-            Shown += delegate { CsUi.HideTitleIcon(this); LayoutFrames(); LayoutInfo(); MarkVisibleAsRead(); };
+            Shown += delegate { CsUi.HideTitleIcon(this); LayoutFrames(); MarkVisibleAsRead(); };
             Activated += delegate { MarkVisibleAsRead(); };
             wheelFilter = new ChatWheelFilter(this);
             Application.AddMessageFilter(wheelFilter);
@@ -16850,6 +16889,16 @@ class CsGroupFilesForm : Form
             headAvatar.BackColor = Color.Transparent;
             top.Controls.Add(headAvatar);
 
+            // 头像旁的「查看好友资料」按钮：点开模态弹窗展示头像、资料、形象与聊天文件，不再常驻右侧栏
+            peerInfoBtn = new HeaderInfoButton();
+            peerInfoBtn.FillColor = FQ.Highlight;
+            peerInfoBtn.HoverColor = FQ.Accent;
+            peerInfoBtn.LineColor = FQ.Border;
+            peerInfoBtn.ForeColor = FQ.Accent;
+            peerInfoBtn.HoverTextColor = Color.White;
+            peerInfoBtn.Click += delegate { OpenInfoPopup(); };
+            top.Controls.Add(peerInfoBtn);
+
             // 顶部工具栏（QQ 风格：远程控制 / 发起群聊 / 更多，右侧竖居中）
             FlowLayoutPanel tools = new FlowLayoutPanel();
             tools.Dock = DockStyle.Right;
@@ -16922,25 +16971,16 @@ class CsGroupFilesForm : Form
             sidePanel.Controls.Add(convTree);
             leftHost.Controls.Add(sidePanel);
 
-            // 右侧资料栏（QQ 风格：头像居中、昵称、状态、签名、对方资料、对方形象、聊天文件）
-            // 外层容器承载「细收放条 + 资料栏」，收起后只剩细条，点一下再展开
-            rightHost = new Panel();
-            rightHost.Dock = DockStyle.None;
-            rightHost.BackColor = CardBg();
-            rightHost.Width = infoOpen ? Dpi.S(208) : Dpi.S(10);
-
-            infoBar = new InfoCollapseBar();
-            infoBar.Dock = DockStyle.None;
-            infoBar.Collapsed = !infoOpen;
-            infoBar.Click += delegate { SetInfoVisible(!infoOpen, true); };
-            rightHost.Controls.Add(infoBar);
-            infoTip = new ToolTip();
-            infoTip.SetToolTip(infoBar, infoOpen ? I18n.T("csInfoCollapse") : I18n.T("csInfoExpand"));
+            // 资料弹窗内容：头像居中、昵称、状态签名、对方资料、对方形象、聊天文件
+            // 平时停放在隐藏宿主里，点标题条头像旁的「查看好友资料」时整体搬进模态弹窗展示
+            infoHost = new Panel();
+            infoHost.Visible = false;
+            infoHost.Size = new Size(Dpi.S(344), Dpi.S(680));
 
             Panel info = new Panel();
             infoPanel = info;
             info.Dock = DockStyle.None; info.BackColor = CardBg();
-            info.Visible = infoOpen;
+            info.Visible = false;
             infoContent = new Panel();
             infoContent.BackColor = CardBg();
             infoContent.Location = Point.Empty;
@@ -17050,7 +17090,7 @@ class CsGroupFilesForm : Form
                 try { System.Diagnostics.Process.Start(CsNet.FindSavedPath(fileList.SelectedItem.ToString())); } catch { }
             };
             infoContent.Controls.Add(fileList);
-            // 右侧资料栏：内容放进独立面板，用极简胶囊滑条手动滚动，不再出现系统灰轨
+            // 资料栏内容放进独立面板，用极简胶囊滑条手动滚动，不再出现系统灰轨
             info.AutoScroll = false;
             infoVScroll = new ThinScrollBar();
             infoVScroll.SmallChange = Dpi.S(36);
@@ -17059,9 +17099,10 @@ class CsGroupFilesForm : Form
             info.Controls.Add(infoVScroll);
             infoVScroll.BringToFront();
             info.Resize += delegate { LayoutInfo(); };
-            rightHost.Controls.Add(info);
-            rightHost.Controls.SetChildIndex(infoBar, 0);   // 细条先切 10 宽
-            rightHost.Controls.SetChildIndex(info, 1);      // 资料栏 Fill 拿剩余
+            info.SetBounds(0, 0, infoHost.Width, infoHost.Height);
+            infoHost.Controls.Add(info);
+            Controls.Add(infoHost);
+            infoHost.SendToBack();
 
             // 中间区容器：让右侧资料栏只占「标题条之下、输入区之上」的高度，
             // 避免资料栏一直延伸到窗口底部被输入区盖住
@@ -17090,11 +17131,9 @@ class CsGroupFilesForm : Form
             scroll.MouseWheel += delegate(object s, MouseEventArgs e) { WheelRows(e.Delta); };
             rowsPanel.MouseWheel += delegate(object s, MouseEventArgs e) { WheelRows(e.Delta); };
             centerPanel.Controls.Add(leftHost);
-            centerPanel.Controls.Add(rightHost);
             centerPanel.Controls.Add(scroll);
             centerPanel.Controls.SetChildIndex(leftHost, 0);    // 左栏先切走 lw 宽
-            centerPanel.Controls.SetChildIndex(rightHost, 1);   // 右栏再切走 208 宽
-            centerPanel.Controls.SetChildIndex(scroll, 2);      // 消息区 Fill 拿剩余
+            centerPanel.Controls.SetChildIndex(scroll, 1);      // 消息区 Fill 拿剩余全部宽度（资料改为弹窗，不再常驻占宽）
             BuildLanUi();
 
             // 右侧文件列表已在资料栏创建
@@ -17275,7 +17314,6 @@ class CsGroupFilesForm : Form
             Controls.Add(bottom);
             Controls.Add(centerPanel);
             Resize += delegate { LayoutFrames(); };
-            SetInfoVisible(infoOpen, false);
             LayoutFrames();
             UpdatePlaceholder();
         }
@@ -17493,6 +17531,8 @@ class CsGroupFilesForm : Form
             bool el = ElementArt.Is(nowSkin.Key);
             if (topPanel != null) { topPanel.BackColor = CardBg(); topPanel.Invalidate(true); }
             if (infoPanel != null) { infoPanel.BackColor = CardBg(); infoPanel.Invalidate(); }
+            if (infoPopup != null && !infoPopup.IsDisposed) { infoPopup.BackColor = CardBg(); infoPopup.Invalidate(true); }
+            if (peerInfoBtn != null) { peerInfoBtn.FillColor = FQ.Highlight; peerInfoBtn.HoverColor = FQ.Accent; peerInfoBtn.LineColor = FQ.Border; peerInfoBtn.ForeColor = FQ.Accent; peerInfoBtn.HoverTextColor = Color.White; peerInfoBtn.Invalidate(); }
             if (leftHost != null) leftHost.BackColor = CardBg();
             if (sidePanel != null) sidePanel.BackColor = CardBg();
             if (convTree != null) { convTree.BackColor = CardBg(); convTree.ForeColor = FQ.Text; }
@@ -17626,10 +17666,8 @@ class CsGroupFilesForm : Form
             int oy = Chrome.TitleH(this);
             int th = Dpi.S(52), bh = ClampInputH(AppData.CsChatInputH);
             if (topPanel != null) topPanel.SetBounds(0, oy, w, th);
-            // 标题条文字随窗口左右拉宽尽量显示，显示不完由 AutoEllipsis 补 ...
-            int titleW = Math.Max(Dpi.S(40), w - Dpi.S(58) - Dpi.S(148));
-            if (topTitle != null) topTitle.SetBounds(Dpi.S(58), Dpi.S(6), titleW, Dpi.S(22));
-            if (subTitle != null) subTitle.SetBounds(Dpi.S(59), Dpi.S(28), titleW, Dpi.S(18));
+            // 标题条：头像 + 昵称自适应宽度，右侧紧跟「查看好友资料」按钮，再给工具栏留位
+            LayoutTopHeader(w);
             // 窗口尺寸变化时终止头像抖动并归位，避免动画中的临时坐标被当成基准
             if (avatarTimer != null)
             {
@@ -17649,14 +17687,12 @@ class CsGroupFilesForm : Form
             if (scroll != null)
             {
                 int lw = embedded ? 0 : (sideOpen ? Dpi.S(190) : Dpi.S(10));
-                int rw = infoOpen ? Dpi.S(208) : Dpi.S(10);
                 if (leftHost != null)
                 {
                     leftHost.Visible = !embedded;
                     leftHost.SetBounds(0, 0, lw, ch);
                 }
-                if (rightHost != null) rightHost.SetBounds(w - rw, 0, rw, ch);
-                int midW = Math.Max(0, w - lw - rw);
+                int midW = Math.Max(0, w - lw);
                 int topExtra = lanSelf ? (lanCardH + lanTaskH) : 0;
                 if (lanCard != null && lanSelf && lanCard.Visible) lanCard.SetBounds(lw, 0, midW, lanCardH);
                 if (lanTasks != null && lanSelf) lanTasks.SetBounds(lw, lanCardH, midW, lanTaskH);
@@ -17664,8 +17700,122 @@ class CsGroupFilesForm : Form
                 LayoutLanCard();
             }
             LayoutLeftHost();
-            LayoutRightHost();
-            if (infoPanel != null && infoPanel.Visible) LayoutInfo();   // 抖动被中断后头像位置需要重排
+        }
+
+        // 标题条排版：昵称按实际文字宽度自适应，后面紧跟「查看好友资料 / 群资料 / 连接信息」胶囊按钮
+        void LayoutTopHeader(int w)
+        {
+            if (topPanel == null || topTitle == null) return;
+            int toolsW = isGroup ? Dpi.S(206) : Dpi.S(132);
+            int right = Math.Max(Dpi.S(120), w - toolsW - Dpi.S(10));
+            int x0 = Dpi.S(58);
+            string btnText = InfoButtonText();
+            int btnW = 0;
+            if (peerInfoBtn != null)
+            {
+                if (peerInfoBtn.Text != btnText) peerInfoBtn.Text = btnText;
+                Size bs = TextRenderer.MeasureText(btnText, peerInfoBtn.Font);
+                btnW = Math.Max(Dpi.S(54), bs.Width + Dpi.S(18));
+            }
+            int nameMax = Math.Max(Dpi.S(36), right - x0 - (btnW > 0 ? btnW + Dpi.S(8) : 0));
+            string name = topTitle.Text ?? "";
+            Size ns = TextRenderer.MeasureText(name, topTitle.Font);
+            int titleW = Math.Min(nameMax, Math.Max(Dpi.S(28), ns.Width + Dpi.S(4)));
+            topTitle.SetBounds(x0, Dpi.S(6), titleW, Dpi.S(22));
+            if (peerInfoBtn != null)
+            {
+                // 与昵称同一行，避开第二行状态文字覆盖（透明 Label 会重绘父背景）
+                peerInfoBtn.SetBounds(x0 + titleW + Dpi.S(8), Dpi.S(6), btnW, Dpi.S(22));
+                peerInfoBtn.Visible = btnW > 0;
+                peerInfoBtn.BringToFront();
+            }
+            if (subTitle != null)
+                subTitle.SetBounds(Dpi.S(59), Dpi.S(28), Math.Max(Dpi.S(40), right - Dpi.S(59)), Dpi.S(18));
+        }
+
+        string InfoButtonText()
+        {
+            bool en = AppData.Lang == "en";
+            if (isGroup) return en ? "Group info" : "查看群资料";
+            if (conv == "self") return en ? "Connection" : "连接信息";
+            return en ? "View profile" : "查看好友资料";
+        }
+
+        string InfoDialogTitle()
+        {
+            bool en = AppData.Lang == "en";
+            if (isGroup) return en ? "Group info" : "群资料";
+            if (conv == "self") return en ? "Connection info" : "连接信息";
+            return en ? "Friend profile" : "好友资料";
+        }
+
+        // 找到当前真正可见的顶层窗口，作为模态弹窗的 owner（嵌入主窗时是 CsMainForm）
+        Form TopWindow()
+        {
+            Control c = this;
+            while (c != null)
+            {
+                Form f = c as Form;
+                if (f != null && f.TopLevel) return f;
+                c = c.Parent;
+            }
+            return this;
+        }
+
+        // 头像旁按钮：打开模态资料弹窗。复用原资料栏全部内容（头像/昵称/签名/资料明细/形象/聊天文件）
+        void OpenInfoPopup()
+        {
+            if (infoPanel == null || infoHost == null || infoPopup != null) return;
+            RefreshPeerInfo();
+            Form owner = TopWindow();
+            Form f = new Form();
+            f.Text = InfoDialogTitle();
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.MaximizeBox = false; f.MinimizeBox = false;
+            f.ShowInTaskbar = false;
+            f.StartPosition = FormStartPosition.CenterParent;
+            f.BackColor = CardBg();
+            f.ForeColor = FQ.Text;
+            f.Font = Font;
+            f.KeyPreview = true;
+            int pw = Dpi.S(344);
+            Rectangle wa = Screen.FromControl(owner).WorkingArea;
+            int ph = Math.Min(Dpi.S(680), Math.Max(Dpi.S(420), wa.Height - Dpi.S(50)));
+            f.ClientSize = new Size(pw, ph);
+            f.KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Escape) f.Close(); };
+            f.Shown += delegate { CsUi.HideTitleIcon(f); LayoutInfo(); };
+            f.FormClosed += delegate
+            {
+                try
+                {
+                    if (ReferenceEquals(infoPopup, f)) infoPopup = null;
+                    if (infoPanel != null && !infoPanel.IsDisposed)
+                    {
+                        infoPanel.Visible = false;
+                        infoPanel.SetBounds(0, 0, infoHost.Width, infoHost.Height);
+                        if (infoHost != null && !infoHost.IsDisposed) infoHost.Controls.Add(infoPanel);
+                    }
+                }
+                catch { }
+            };
+            infoPopup = f;
+            infoPanel.SetBounds(0, 0, f.ClientSize.Width, f.ClientSize.Height);
+            infoPanel.Visible = true;
+            if (infoVScroll != null) infoVScroll.SetValueSilent(0);
+            if (infoContent != null) infoContent.Top = 0;
+            f.Controls.Add(infoPanel);
+            try { f.ShowDialog(owner); }
+            finally
+            {
+                if (ReferenceEquals(infoPopup, f)) infoPopup = null;
+                if (!f.IsDisposed) { try { f.Dispose(); } catch { } }
+                if (infoPanel != null && !infoPanel.IsDisposed && infoPanel.Parent != infoHost)
+                {
+                    infoPanel.Visible = false;
+                    infoPanel.SetBounds(0, 0, infoHost.Width, infoHost.Height);
+                    infoHost.Controls.Add(infoPanel);
+                }
+            }
         }
 
         // 输入区默认高度；用户拖动过后用保存值，并限制在当前窗口可用范围内
@@ -17689,16 +17839,6 @@ class CsGroupFilesForm : Form
             if (save) AppData.SaveSettings();
         }
 
-        // 右侧栏内部：细收放条 10 宽靠左，资料栏吃满其余宽度
-        void LayoutRightHost()
-        {
-            if (rightHost == null || infoBar == null || infoPanel == null) return;
-            int h = rightHost.ClientSize.Height, w = rightHost.ClientSize.Width;
-            if (w <= 0) return;
-            infoBar.SetBounds(0, 0, Dpi.S(10), h);
-            if (infoPanel.Visible) infoPanel.SetBounds(Dpi.S(10), 0, Math.Max(0, w - Dpi.S(10)), h);
-        }
-
         // 左侧栏内部：会话列表吃满左侧，收放细条贴右边缘（与消息区相邻）
         void LayoutLeftHost()
         {
@@ -17709,7 +17849,7 @@ class CsGroupFilesForm : Form
             if (sidePanel.Visible) sidePanel.SetBounds(0, 0, Math.Max(0, w - Dpi.S(10)), h);
         }
 
-        // 右侧资料栏排版：窗口缩放 / 收放切换时统一重排，避免各处零散定位
+        // 资料弹窗内容排版：弹窗固定宽度内统一重排，避免各处零散定位
         void LayoutInfo()
         {
             if (infoPanel == null || avatarBox == null) return;
@@ -17752,33 +17892,39 @@ class CsGroupFilesForm : Form
                 return;
             }
 
-            // 单聊：右栏专注「对方资料 + 对方形象」，头像与昵称已在标题条和气泡里，不重复占位
+            // 单聊弹窗：顶部头像 + 昵称 + 状态签名，下面依次为资料明细、形象展示与聊天文件
+            // （形象卡片保持完整高度，内容超出弹窗高度时用极简胶囊滑条滚动）
             bool selfCard = (conv == "self");
-            avatarBox.Visible = false; titleLab.Visible = false; infoLab.Visible = false;
+            avatarBox.Visible = true; titleLab.Visible = true; infoLab.Visible = true;
             levelPic2.Visible = false; levelLab.Visible = false;
 
+            avatarBox.SetBounds((w - avatarBox.Width) / 2, Dpi.S(12), avatarBox.Width, avatarBox.Height);
+            avatarLoc = avatarBox.Location; avatarHome = avatarBox.Size;
+            titleLab.SetBounds(0, Dpi.S(72), w, Dpi.S(24));
+            infoLab.SetBounds(Dpi.S(10), Dpi.S(98), w - Dpi.S(20), Dpi.S(40));
+
             peerCap.Text = selfCard ? I18n.T("csMyInfo") : I18n.T("csPeerInfo");
-            peerCap.Location = new Point(Dpi.S(16), Dpi.S(12));
+            peerCap.Location = new Point(Dpi.S(16), Dpi.S(144));
             int detailH = peerDetail != null ? peerDetail.MeasureHeight(w - Dpi.S(30)) : Dpi.S(60);
             if (detailH < Dpi.S(56)) detailH = Dpi.S(56);
-            peerDetail.SetBounds(Dpi.S(16), Dpi.S(32), w - Dpi.S(30), detailH);
-            shapeCap.Location = new Point(Dpi.S(16), Dpi.S(32) + detailH + Dpi.S(12));
-            // 全身立绘需要更高一些：优先给形象留出高度，聊天文件保持在下方可滚动
+            peerDetail.SetBounds(Dpi.S(16), Dpi.S(164), w - Dpi.S(30), detailH);
+            shapeCap.Location = new Point(Dpi.S(16), Dpi.S(164) + detailH + Dpi.S(10));
+            // 全身立绘需要足够高度：弹窗内给形象留约 240px，聊天文件排在其后并允许滚动
             int shapeTop = shapeCap.Top + Dpi.S(18);
-            int shapeH = Math.Max(Dpi.S(140), Math.Min(Dpi.S(340), h - shapeTop - Dpi.S(96)));
+            int shapeH = Math.Max(Dpi.S(180), Math.Min(Dpi.S(250), h - shapeTop - Dpi.S(60)));
             shapeBox.SetBounds(Dpi.S(14), shapeTop, w - Dpi.S(28), shapeH);
             int y = shapeTop + shapeH + Dpi.S(8);
 
             fileCap.Location = new Point(Dpi.S(16), y);
             openDir.Location = new Point(w - Dpi.S(16) - openDir.Width, y);
-            fileList.SetBounds(Dpi.S(12), y + Dpi.S(22), w - Dpi.S(24), Math.Max(Dpi.S(52), h - y - Dpi.S(30)));
+            fileList.SetBounds(Dpi.S(12), y + Dpi.S(22), w - Dpi.S(24), Math.Max(Dpi.S(84), h - y - Dpi.S(30)));
             peerCap.Visible = true; peerDetail.Visible = true;
             shapeCap.Visible = true; shapeBox.Visible = true;
             memberCap.Visible = false; memberList.Visible = false;
             if (memberSearch != null) memberSearch.Visible = false;
             fileCap.Visible = true; openDir.Visible = true; fileList.Visible = true;
             // 内容超出可见高度时允许滚动，不挤掉下方聊天文件
-            LayoutInfoScroll(y + Dpi.S(84));
+            LayoutInfoScroll(y + Dpi.S(112));
         }
 
         void LayoutInfoScroll(int contentH)
@@ -17807,27 +17953,10 @@ class CsGroupFilesForm : Form
             infoContent.Top = -infoVScroll.Value;
         }
 
-        // 显示 / 隐藏右侧资料栏；细条始终保留，随时可再展开
-        // 与左侧会话栏互斥：打开右栏时先收起左栏，保证消息区宽度
-        void SetInfoVisible(bool on, bool save)
-        {
-            if (rightHost == null || infoBar == null) return;
-            if (on && sideOpen) SetSideVisible(false, false);
-            infoOpen = on;
-            infoBar.Collapsed = !on;
-            infoBar.Invalidate();
-            if (infoPanel != null) infoPanel.Visible = on;
-            if (infoTip != null) infoTip.SetToolTip(infoBar, on ? I18n.T("csInfoCollapse") : I18n.T("csInfoExpand"));
-            LayoutFrames();
-            if (on) LayoutInfo();
-            if (save) { AppData.CsChatInfoShow = on; AppData.SaveSettings(); }
-        }
-
-        // 显示 / 隐藏左侧会话栏；展开时自动收起右侧资料栏（两栏互斥）
+        // 显示 / 隐藏左侧会话栏（资料已改为弹窗，不再与右侧栏互斥）
         void SetSideVisible(bool on, bool save)
         {
             if (leftHost == null || sideBar == null || sidePanel == null) return;
-            if (on && infoOpen) SetInfoVisible(false, false);
             sideOpen = on;
             sideBar.Collapsed = !on;
             sideBar.Invalidate();
@@ -17972,7 +18101,6 @@ class CsGroupFilesForm : Form
             LoadHistory();
             RefreshPeerInfo();
             RefreshLanUi();
-            if (infoOpen) LayoutInfo();
             MarkVisibleAsRead();
             if (sideOpen) RefreshSideList();
             UpdatePlaceholder();
@@ -18039,7 +18167,8 @@ class CsGroupFilesForm : Form
                 temp = true;
             }
             if (bmp == null) return;
-            try { using (AvatarPreviewForm f = new AvatarPreviewForm(bmp, nm)) f.ShowDialog(this); }
+            Form owner = (infoPopup != null && !infoPopup.IsDisposed) ? infoPopup : TopWindow();
+            try { using (AvatarPreviewForm f = new AvatarPreviewForm(bmp, nm)) f.ShowDialog(owner); }
             finally { if (temp) { try { bmp.Dispose(); } catch { } } }
         }
 
@@ -18107,7 +18236,8 @@ class CsGroupFilesForm : Form
                         return true;
                     }
                 }
-                if (f.infoOpen && f.infoPanel != null && f.infoPanel.Visible && f.infoVScroll != null
+                if (f.infoPopup != null && !f.infoPopup.IsDisposed && f.infoPopup.Visible
+                    && f.infoPanel != null && f.infoPanel.Visible && f.infoVScroll != null
                     && f.infoVScroll.Visible && f.infoVScroll.MaxValue > 0)
                 {
                     Rectangle ir = f.infoPanel.RectangleToScreen(f.infoPanel.ClientRectangle);
@@ -18144,6 +18274,7 @@ class CsGroupFilesForm : Form
                 Text = I18n.T("pageChuanshu");
                 if (topTitle != null) { topTitle.Text = name; topTitle.ForeColor = FQ.Text; }  // 群名不着色
                 if (subTitle != null) subTitle.Text = I18n.F("csGroupFmt", members);
+                LayoutTopHeader(ClientSize.Width);
                 RefreshMembers();
                 return;
             }
@@ -18211,7 +18342,7 @@ class CsGroupFilesForm : Form
                 }
                 peerDetail.ValColor = FQ.Text; peerDetail.KeyColor = FQ.Hint;
                 peerDetail.Invalidate();
-                LayoutInfo();
+                if (infoPopup != null && !infoPopup.IsDisposed && infoPopup.Visible) LayoutInfo();
             }
 
             // 个人形象：只跟「形象」设置有关，和头像（照片/内置头像）互不影响
@@ -18270,6 +18401,7 @@ class CsGroupFilesForm : Form
                 }
             }
             if (subTitle != null) subTitle.Text = lanSelf ? CsWebInbox.StatusLine() : (status + " · " + ip);
+            LayoutTopHeader(ClientSize.Width);
         }
 
         // ---------- 消息渲染 ----------
