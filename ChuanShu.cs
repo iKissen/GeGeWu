@@ -254,7 +254,7 @@ namespace DesktopGrids
                 if (hits.Length > 0) return hits[0];
             }
             catch { }
-            // 局域网传输助手：电脑发出的任意路径文件不复制到接收目录，按登记表取原路径
+            // 传书助手：电脑发出的任意路径文件不复制到接收目录，按登记表取原路径
             try
             {
                 string op = CsWebInbox.ResolveOutgoingPath(Path.GetFileName(fileName));
@@ -487,6 +487,8 @@ namespace DesktopGrids
 
         // ---------- 界面小设置（贴边自动隐藏等） ----------
         public static bool PanAutoHide = true;   // 默认开启：鼠标移到顶部就下来，移开自动收起
+        public static bool HeaderCollapsed = false; // 用户信息栏是否收起为仅头像
+        public static bool SelfPinned = true;       // 传书助手默认置顶，可手动取消
 
         public static void LoadUi()
         {
@@ -498,6 +500,8 @@ namespace DesktopGrids
                 {
                     string s = line.Trim();
                     if (s.StartsWith("panAutoHide=")) PanAutoHide = s.EndsWith("1");
+                    else if (s.StartsWith("headerCollapsed=")) HeaderCollapsed = s.EndsWith("1");
+                    else if (s.StartsWith("selfPinned=")) SelfPinned = s.EndsWith("1");
                 }
             }
             catch { }
@@ -508,7 +512,9 @@ namespace DesktopGrids
             try
             {
                 File.WriteAllText(SafeFile("ui.txt"),
-                    "panAutoHide=" + (PanAutoHide ? "1" : "0") + Environment.NewLine, Encoding.UTF8);
+                    "panAutoHide=" + (PanAutoHide ? "1" : "0") + Environment.NewLine
+                    + "headerCollapsed=" + (HeaderCollapsed ? "1" : "0") + Environment.NewLine
+                    + "selfPinned=" + (SelfPinned ? "1" : "0") + Environment.NewLine, Encoding.UTF8);
             }
             catch { }
         }
@@ -905,6 +911,26 @@ namespace DesktopGrids
         public static bool IsGroupPinned(string gid)
         {
             lock (Groups) { CsGroup g; return Groups.TryGetValue(gid, out g) && g.Pinned; }
+        }
+        public static bool IsSelfPinned() { return SelfPinned; }
+        public static void ToggleSelfPin()
+        {
+            SelfPinned = !SelfPinned;
+            SaveUi(); RaiseChanged();
+        }
+        public static bool IsConvPinned(string conv)
+        {
+            if (string.IsNullOrEmpty(conv)) return false;
+            if (conv == "self") return SelfPinned;
+            if (conv.StartsWith("g_")) return IsGroupPinned(conv);
+            return IsPeerPinned(conv);
+        }
+        public static void ToggleConvPin(string conv)
+        {
+            if (string.IsNullOrEmpty(conv)) return;
+            if (conv == "self") ToggleSelfPin();
+            else if (conv.StartsWith("g_")) ToggleGroupPin(conv);
+            else TogglePeerPin(conv);
         }
         public static bool IsGroupMine(string gid)
         {
@@ -10350,7 +10376,7 @@ static class CsUi
         static CsFriendManagerForm friendManagerForm;
         static CsWebInboxForm webInboxForm;
 
-        // 手机收件箱升级为「局域网传输助手」：打开合并主窗的置顶会话（内置扫码卡片）
+        // 手机收件箱升级为「传书助手」：打开合并主窗的置顶会话（内置扫码卡片）
         public static void OpenWebInbox()
         {
             OpenChat(CsNet.Uid());
@@ -12125,8 +12151,8 @@ static class CsUi
         }
     }
 
-    // ===================== 局域网传输助手（手机扫码聊天 / 分块断点续传） =====================
-// 局域网传输助手：手机扫码后与电脑双向聊天、互发文件（分块 + 断点续传 + 百分比进度）
+    // ===================== 传书助手（手机扫码聊天 / 分块断点续传） =====================
+// 传书助手：手机扫码后与电脑双向聊天、互发文件（分块 + 断点续传 + 百分比进度）
     static class CsWebInbox
     {
         public const long LargeFileBytes = 1024L * 1024 * 1024;
@@ -12763,7 +12789,7 @@ static class CsUi
             return m;
         }
 
-        // 电脑端在「局域网传输助手」里发出的文字
+        // 电脑端在「传书助手」里发出的文字
         public static bool SendPcText(string text)
         {
             CsMessage m = new CsMessage();
@@ -13180,7 +13206,7 @@ static class CsUi
         {
             return @"<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>
 <meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover'>
-<title>局域网传输助手</title>
+<title>传书助手</title>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0}
@@ -13232,7 +13258,7 @@ textarea#txt:focus{border-color:#c79a45}
 .mask .box p{margin:0 0 14px;font-size:13px;color:#7b6d58;line-height:1.6}
 .empty{text-align:center;color:#a39a8a;font-size:12.5px;padding:18px 6px}
 </style></head><body>
-<header><span id='dot' class='dot off'></span><div class='htxt'><b>局域网传输助手</b><span id='sub'>正在连接电脑…</span></div><button id='disc' class='hbtn'>断开</button></header>
+<header><span id='dot' class='dot off'></span><div class='htxt'><b>传书助手</b><span id='sub'>正在连接电脑…</span></div><button id='disc' class='hbtn'>断开</button></header>
 <div id='banner' class='banner'></div>
 <div id='chat'><div class='empty' id='empty'>发条消息，或点左下角 ＋ 发送照片和文件</div></div>
 <div class='inputbar'><button id='plus' class='iconbtn'>＋</button><textarea id='txt' rows='1' placeholder='输入消息…'></textarea><button id='send' class='sendbtn'>发送</button></div>
@@ -13671,17 +13697,19 @@ else{
         Panel content, rail;
         Panel headPanel, searchPanel, bottomPanel;
         Panel searchField;
-        Button plusBtn, weatherBtn, skinBtn;
+        Button plusBtn, weatherBtn, skinBtn, headToggleBtn;
         Button clockBtn;                       // P1-7 时间/农历组件（30s 刷新，仅分钟变化时重绘）
+        bool headCollapsed;                    // 用户信息栏收起态：只保留头像
         System.Windows.Forms.Timer clockTick;
         Form skinPopup;
         DateTime skinClosedAt = DateTime.MinValue;
         PictureBox levelPic;
         SwitchTabs tabs;
-        int mode = 0;                 // 0 消息（默认，置顶传输助手+会话） 1 联系人
+        int mode = 0;                 // 0 消息（默认，传书助手+会话） 1 联系人
         int contactTab = 0;           // 0 好友 1 群聊
         Button[] railBtns;
         Button railTodo, railMusic, railMore, railNotes, railSearch, railBox;   // 组件抽屉：待办 / 音乐 / 更多 / 便签 / 搜索 / 宝盒
+        Button railPhone;                                                       // 左侧手机图标：快速跳转传书助手
         bool railManageMode;                                            // 更多面板：管理态
         // ---------- 合并后的三栏主窗：中间会话列表 + 右侧嵌入式聊天区 ----------
         Panel chatHost;
@@ -13759,6 +13787,7 @@ else{
                 CsWeather.Start(this);
                 UpdateWeatherButton();
                 CsStore.LoadUi();
+                ApplyHeaderCollapsed(CsStore.HeaderCollapsed, false);
                 try { RefreshContacts(); SelectConvNode(currentConv); } catch { }
                 if (CsStore.PanAutoHide) SetAutoHide(true);
                 // 新手引导：仅首次打开传书弹一次
@@ -13805,6 +13834,7 @@ else{
                 chatView.BringToFront();
             }
             SelectConvNode(conv);
+            PaintRail();
             tree.Invalidate();
         }
 
@@ -14000,7 +14030,7 @@ else{
             }
         }
 
-        ToolTip weatherTipTip, levelTipTip;
+        ToolTip weatherTipTip, levelTipTip, headToggleTip;
 
         void UpdateWeatherButton()
         {
@@ -14119,6 +14149,12 @@ else{
                         g.DrawLines(pen, new PointF[] { new PointF(-3.8f, -4.8f), new PointF(-3.8f, -8.2f), new PointF(3.8f, -8.2f), new PointF(3.8f, -4.8f) });
                         g.DrawLine(pen, -2.4f, 0.4f, 2.4f, 0.4f);
                         break;
+                    case "phone":
+                        using (GraphicsPath p = RailRound(new RectangleF(-5.6f, -9.0f, 11.2f, 18.0f), 2.4f))
+                            g.DrawPath(pen, p);
+                        g.DrawLine(pen, -1.5f, -6.4f, 1.5f, -6.4f);
+                        g.FillEllipse(brush, -1.0f, 6.3f, 2.0f, 2.0f);
+                        break;
                 }
             }
             g.Restore(st);
@@ -14127,19 +14163,26 @@ else{
         void PaintRail()
         {
             if (railBtns == null) return;
+            bool selfOn = mode == 0 && currentConv == "self";
             for (int i = 0; i < railBtns.Length; i++)
             {
-                bool on = i == mode;
+                bool on = (i == 0 && mode == 0 && !selfOn) || (i == 1 && mode == 1);
                 railBtns[i].ForeColor = on ? FQ.Accent : FQ.Hint;
                 railBtns[i].BackColor = on ? FQ.Highlight : FQ.Panel;
                 railBtns[i].Invalidate();
             }
+            if (railPhone != null)
+            {
+                railPhone.ForeColor = selfOn ? FQ.Accent : FQ.Hint;
+                railPhone.BackColor = selfOn ? FQ.Highlight : FQ.Panel;
+                railPhone.Invalidate();
+            }
         }
 
-        // 侧栏组件按钮动态竖排：待办/音乐/便签/搜索（按钉选）+ 更多
+        // 侧栏组件按钮动态竖排：传书助手手机入口下方依次排待办/音乐/便签/搜索（按钉选）+ 更多
         void LayoutRailWidgets()
         {
-            int y = 104, step = 46;
+            int y = 150, step = 46;
             Button[] seq = { railTodo, railMusic, railNotes, railSearch, railBox };
             foreach (Button b in seq)
             {
@@ -14202,7 +14245,11 @@ else{
         void LayoutContent(Panel header, Panel search, Panel bottom)
         {
             int w = content.ClientSize.Width, h = content.ClientSize.Height;
-            header.Width = w; search.Width = w;
+            int hh = Dpi.S(headCollapsed ? 56 : 78);
+            if (header.Height != hh) header.Height = hh;
+            header.Width = w;
+            search.Top = header.Height;
+            search.Width = w;
             bool showTabs = mode == 1 && tabs != null;
             if (tabs != null)
             {
@@ -14213,18 +14260,77 @@ else{
             bottom.SetBounds(0, h - Dpi.S(38), w, Dpi.S(38));
             if (secNotice != null) secNotice.SetBounds(Dpi.S(4), 0, Math.Max(Dpi.S(40), w - Dpi.S(8)), Dpi.S(38));
             tree.SetBounds(Dpi.S(6), top + Dpi.S(6), w - Dpi.S(12), h - top - Dpi.S(38) - Dpi.S(12));
+
+            bool vis = !headCollapsed;
+            if (headAvatar != null) headAvatar.Location = new Point(Dpi.S(14), Dpi.S(headCollapsed ? 8 : 16));
             if (nameLab != null)
             {
-                // 昵称可用宽度随面板拉宽而增加，放不下时由 AutoEllipsis 显示 ...
-                int nw = Math.Max(Dpi.S(40), w - Dpi.S(64) - Dpi.S(74));
-                nameLab.SetBounds(Dpi.S(64), Dpi.S(14), nw, Dpi.S(22));
+                nameLab.Visible = vis;
+                if (vis)
+                {
+                    // 昵称可用宽度随面板拉宽而增加，放不下时由 AutoEllipsis 显示 ...
+                    int nw = Math.Max(Dpi.S(40), w - Dpi.S(64) - Dpi.S(74));
+                    nameLab.SetBounds(Dpi.S(64), Dpi.S(14), nw, Dpi.S(22));
+                }
             }
             if (levelPic != null && nameLab != null)
-                levelPic.Location = new Point(Dpi.S(64) + CsUi.NickTextWidth(nameLab) + Dpi.S(5), Dpi.S(9));
-            if (signLab != null) signLab.Width = Math.Max(Dpi.S(40), w - Dpi.S(64) - Dpi.S(30));
-            if (ipLab != null) ipLab.Width = Math.Max(Dpi.S(40), w - Dpi.S(64));            if (plusBtn != null) plusBtn.Location = new Point(w - Dpi.S(42), Dpi.S(9));
-            if (skinBtn != null) skinBtn.Location = new Point(w - Dpi.S(30), Dpi.S(8));
+            {
+                levelPic.Visible = vis;
+                if (vis)
+                    levelPic.Location = new Point(Dpi.S(64) + CsUi.NickTextWidth(nameLab) + Dpi.S(5), Dpi.S(9));
+            }
+            if (signLab != null)
+            {
+                signLab.Visible = vis;
+                if (vis) signLab.Width = Math.Max(Dpi.S(40), w - Dpi.S(64) - Dpi.S(30));
+            }
+            if (ipLab != null)
+            {
+                ipLab.Visible = vis;
+                if (vis) ipLab.Width = Math.Max(Dpi.S(40), w - Dpi.S(64));
+            }
+            if (skinBtn != null)
+            {
+                skinBtn.Visible = vis;
+                if (vis) skinBtn.Location = new Point(w - Dpi.S(30), Dpi.S(8));
+            }
+            if (headToggleBtn != null)
+                headToggleBtn.Location = new Point(w - Dpi.S(headCollapsed ? 30 : 56), Dpi.S(headCollapsed ? 17 : 8));
+            if (plusBtn != null) plusBtn.Location = new Point(w - Dpi.S(42), Dpi.S(9));
             if (searchField != null) searchField.SetBounds(Dpi.S(10), Dpi.S(9), w - Dpi.S(10) - Dpi.S(48), Dpi.S(28));
+        }
+
+        void ApplyHeaderCollapsed(bool collapsed, bool save)
+        {
+            if (collapsed && signEdit != null) CommitSignEdit();
+            headCollapsed = collapsed;
+            if (save)
+            {
+                CsStore.HeaderCollapsed = collapsed;
+                CsStore.SaveUi();
+            }
+            if (headToggleTip != null && headToggleBtn != null)
+                headToggleTip.SetToolTip(headToggleBtn, collapsed ? "展开资料栏" : "收起资料栏");
+            if (headToggleBtn != null) headToggleBtn.Invalidate();
+            Relayout();
+        }
+
+        void PaintHeadToggleButton(object s, PaintEventArgs pe)
+        {
+            Graphics g = pe.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool hot = headToggleBtn.ClientRectangle.Contains(headToggleBtn.PointToClient(Cursor.Position));
+            Color c = hot ? FQ.Accent : FQ.Hint;
+            float cx = headToggleBtn.Width / 2f, cy = headToggleBtn.Height / 2f;
+            float dx = 4.2f * Dpi.F, dy = 2.3f * Dpi.F;
+            using (Pen pen = new Pen(c, Math.Max(1.2f, 1.5f * Dpi.F)))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                if (headCollapsed)
+                    g.DrawLines(pen, new PointF[] { new PointF(cx - dx, cy - dy), new PointF(cx, cy + dy), new PointF(cx + dx, cy - dy) });
+                else
+                    g.DrawLines(pen, new PointF[] { new PointF(cx - dx, cy + dy), new PointF(cx, cy - dy), new PointF(cx + dx, cy + dy) });
+            }
         }
 
         // 换肤按钮图标：一件小衣服，填充当前皮肤主色；缩小到按钮内约 2/3，避免撑满顶栏
@@ -14377,6 +14483,20 @@ else{
                 rail.Controls.Add(rb);
                 railBtns[i] = rb;
             }
+            // 左侧手机入口（仿微信侧栏）：点击直接跳到传书助手（手机扫码互传）
+            railPhone = RailButton("phone");
+            railPhone.Location = new Point(Dpi.S(3), Dpi.S(104));
+            railPhone.Click += delegate
+            {
+                mode = 0;
+                if (tabs != null) tabs.Visible = false;
+                RefreshContacts();
+                OpenConversation("self");
+                Relayout();
+                PaintRail();
+            };
+            new ToolTip().SetToolTip(railPhone, "传书助手 · 手机扫码互传");
+            rail.Controls.Add(railPhone);
             // 组件抽屉：待办 / 音乐 / 更多（常驻最左侧竖排，点击打开组件；显隐与偏好设置同步）
             railTodo = RailButton("calendar");
             railTodo.Click += delegate { if (TrayApp.Current != null) TrayApp.Current.OpenCalendar(); if (railTodo != null) railTodo.Invalidate(); };
@@ -14565,6 +14685,22 @@ else{
             skinBtn.Click += delegate { PickSkin(); };
             new ToolTip().SetToolTip(skinBtn, I18n.T("csSkinTip"));
             header.Controls.Add(skinBtn);
+
+            // 资料栏收起/展开按钮：收起后高度只保留头像
+            headToggleBtn = new Button();
+            headToggleBtn.FlatStyle = FlatStyle.Flat;
+            headToggleBtn.Cursor = Cursors.Hand;
+            headToggleBtn.BackColor = FQ.Head;
+            headToggleBtn.ForeColor = FQ.Hint;
+            headToggleBtn.FlatAppearance.BorderSize = 0;
+            headToggleBtn.FlatAppearance.MouseOverBackColor = FQ.Highlight;
+            headToggleBtn.Size = new Size(Dpi.S(22), Dpi.S(22));
+            headToggleBtn.Location = new Point(header.Width - Dpi.S(56), Dpi.S(8));
+            headToggleBtn.Paint += PaintHeadToggleButton;
+            headToggleBtn.Click += delegate { ApplyHeaderCollapsed(!headCollapsed, true); };
+            headToggleTip = new ToolTip();
+            headToggleTip.SetToolTip(headToggleBtn, "收起资料栏");
+            header.Controls.Add(headToggleBtn);
 
             // 搜索行：QQ 式浅灰圆角输入条 + 右侧加号
             searchPanel = new Panel();
@@ -14789,6 +14925,13 @@ else{
                 skinBtn.FlatAppearance.MouseOverBackColor = FQ.Highlight;
                 skinBtn.Invalidate();
             }
+            if (headToggleBtn != null)
+            {
+                headToggleBtn.BackColor = FQ.Head;
+                headToggleBtn.ForeColor = FQ.Hint;
+                headToggleBtn.FlatAppearance.MouseOverBackColor = FQ.Highlight;
+                headToggleBtn.Invalidate();
+            }
             if (nameLab != null) nameLab.ForeColor = CsUi.RankColor(Level.Index());
             if (signLab != null) signLab.ForeColor = FQ.Hint;
             if (ipLab != null) ipLab.ForeColor = FQ.Hint;
@@ -14841,6 +14984,36 @@ else{
             bool hasName = !string.IsNullOrEmpty(p.Remark) || !string.IsNullOrEmpty(p.Name);
             if (hasName) return !string.IsNullOrEmpty(p.Remark) ? p.Remark : p.Name;
             return !string.IsNullOrEmpty(p.IP) ? p.IP : p.Uid;
+        }
+
+        TreeNode SelfConvNode()
+        {
+            TreeNode n = new TreeNode(WithUnread("self", "传书助手"));
+            n.Tag = "self";
+            n.ToolTipText = CsWebInbox.StatusLine();
+            return n;
+        }
+
+        void AddRecentConvNode(TreeNode root, string conv)
+        {
+            if (conv == "self") { root.Nodes.Add(SelfConvNode()); return; }
+            if (conv.StartsWith("g_"))
+            {
+                TreeNode n = new TreeNode(WithUnread(conv, GroupName(conv)));
+                n.Tag = "g:" + conv;
+                n.ImageIndex = 0;
+                if (ChuanShu.UnreadOf(conv) > 0) n.ForeColor = FQ.Accent;
+                root.Nodes.Add(n);
+                return;
+            }
+            CsPeer p;
+            lock (CsStore.Peers) CsStore.Peers.TryGetValue(conv, out p);
+            string nm = p != null ? p.Name : conv;
+            TreeNode pn = new TreeNode(WithUnread(conv, p != null ? PeerListText(p) : nm));
+            pn.Tag = "p:" + conv;
+            pn.ImageIndex = p != null ? CsIcons.AvatarIndex(p.Uid, p.Name, p.Avatar, p.AvatarKey) : 1;
+            if (ChuanShu.UnreadOf(conv) > 0) pn.ForeColor = FQ.Accent;
+            root.Nodes.Add(pn);
         }
 
         TreeNode PeerNode(CsPeer p)
@@ -14918,7 +15091,7 @@ else{
             Bitmap bmp = null; string name = ""; string sub = ""; bool online = false;
             if (tag == "self")
             {
-                name = "局域网传输助手"; sub = CsWebInbox.StatusLine(); online = CsWebInbox.Connected;
+                name = "传书助手"; sub = CsWebInbox.StatusLine(); online = CsWebInbox.Connected;
                 bmp = CachedAvatar("self|" + av, av, delegate { return CsIcons.PersonBmp(av); });
             }
             else if (tag.StartsWith("g:"))
@@ -14967,13 +15140,31 @@ else{
             if (!string.IsNullOrEmpty(sub))
                 TextRenderer.DrawText(g, sub, fSub, new Point(tx, b.Y + Dpi.S(27)), FQ.Hint, TextFormatFlags.Left | TextFormatFlags.NoPadding);
 
+            bool pinnedRow = false;
+            if (mode == 0)
+            {
+                if (tag == "self") pinnedRow = CsStore.IsSelfPinned();
+                else if (tag.StartsWith("p:")) pinnedRow = CsStore.IsPeerPinned(tag.Substring(2));
+                else if (tag.StartsWith("g:")) pinnedRow = CsStore.IsGroupPinned(tag.Substring(2));
+            }
+            int right = tree.ClientSize.Width - Dpi.S(10);
+            if (pinnedRow)
+            {
+                string pt = "置顶";
+                Size psz = TextRenderer.MeasureText(pt, fSub);
+                int px = right - psz.Width;
+                TextRenderer.DrawText(g, pt, fSub, new Point(px, b.Y + (b.Height - psz.Height) / 2), FQ.Accent,
+                    TextFormatFlags.Left | TextFormatFlags.NoPadding);
+                right = px - Dpi.S(6);
+            }
+
             int un = ChuanShu.UnreadOf(ConvOf(tag));
             if (un > 0)
             {
                 string t = un > 99 ? "99+" : un.ToString();
                 Size sz = TextRenderer.MeasureText(t, fSub);
                 int bw = Math.Max(Dpi.S(18), sz.Width + Dpi.S(8)), bh = Dpi.S(18);
-                Rectangle br = new Rectangle(b.Right - bw - Dpi.S(8), b.Y + (b.Height - bh) / 2, bw, bh);
+                Rectangle br = new Rectangle(right - bw, b.Y + (b.Height - bh) / 2, bw, bh);
                 using (GraphicsPath bp = RoundRect(br, bh / 2))
                 using (SolidBrush bb = new SolidBrush(FQ.Accent)) g.FillPath(bb, bp);
                 TextRenderer.DrawText(g, t, fSub, br, Color.White,
@@ -15062,35 +15253,45 @@ else{
 
             if (mode == 0)
             {
-                // 置顶固定的「局域网传输助手」（旧 self 会话升级，保留历史）
-                TreeNode lan = new TreeNode(WithUnread("self", "局域网传输助手"));
-                lan.Tag = "self";
-                lan.ToolTipText = CsWebInbox.StatusLine();
-                root.Nodes.Add(lan);
+                // 置顶会话：传书助手默认置顶（可取消），好友/群聊也支持置顶（默认不置顶）
+                HashSet<string> pinnedConvs = new HashSet<string>();
+                if (CsStore.IsSelfPinned()) pinnedConvs.Add("self");
+                foreach (string conv in CsStore.Recent)
+                    if (conv != "self" && CsStore.IsConvPinned(conv)) pinnedConvs.Add(conv);
+                lock (CsStore.Peers)
+                    foreach (CsPeer p in CsStore.Peers.Values)
+                        if (p.Uid != CsNet.Uid() && p.Pinned) pinnedConvs.Add(p.Uid);
+                lock (CsStore.Groups)
+                    foreach (CsGroup g in CsStore.Groups.Values)
+                        if (g.Pinned) pinnedConvs.Add(g.Id);
+
+                List<string> pinnedOrder = new List<string>();
+                if (pinnedConvs.Contains("self")) { pinnedOrder.Add("self"); pinnedConvs.Remove("self"); }
                 foreach (string conv in CsStore.Recent)
                 {
-                    if (conv == "self") continue;   // 已作为置顶项显示
-                    if (conv.StartsWith("g_"))
+                    if (pinnedConvs.Contains(conv)) { pinnedOrder.Add(conv); pinnedConvs.Remove(conv); }
+                }
+                List<string> extra = new List<string>(pinnedConvs);
+                extra.Sort(StringComparer.OrdinalIgnoreCase);
+                pinnedOrder.AddRange(extra);
+                foreach (string conv in pinnedOrder) AddRecentConvNode(root, conv);
+
+                // 未置顶：传书助手始终显示；有最近记录时按最近位置排，否则放在普通会话顶部
+                bool selfShown = pinnedOrder.Contains("self");
+                if (!selfShown && !CsStore.Recent.Contains("self"))
+                {
+                    root.Nodes.Add(SelfConvNode());
+                    selfShown = true;
+                }
+                foreach (string conv in CsStore.Recent)
+                {
+                    if (conv != "self" && pinnedOrder.Contains(conv)) continue;
+                    if (conv == "self")
                     {
-                        TreeNode n = new TreeNode(WithUnread(conv, GroupName(conv)));
-                        n.Tag = "g:" + conv;
-                        n.ImageIndex = 0;
-                        if (ChuanShu.UnreadOf(conv) > 0) n.ForeColor = FQ.Accent;
-                        root.Nodes.Add(n);
+                        if (!selfShown) { root.Nodes.Add(SelfConvNode()); selfShown = true; }
+                        continue;
                     }
-                    else
-                    {
-                        CsPeer p;
-                        lock (CsStore.Peers) CsStore.Peers.TryGetValue(conv, out p);
-                        string nm = p != null ? p.Name : (conv == "self" ? CsNet.DisplayName() + I18n.T("csMeSuffix") : conv);
-                        string hay = (nm + " " + (p != null ? (p.IP ?? "") + " " + (p.Remark ?? "") : conv)).ToLowerInvariant();
-                        if (q.Length > 0 && hay.IndexOf(q) < 0) continue;   // 支持昵称/备注/IP 检索
-                        TreeNode n = new TreeNode(WithUnread(conv, p != null ? PeerListText(p) : nm));
-                        n.Tag = "p:" + conv;
-                        n.ImageIndex = p != null ? CsIcons.AvatarIndex(p.Uid, p.Name, p.Avatar, p.AvatarKey) : 1;
-                        if (ChuanShu.UnreadOf(conv) > 0) n.ForeColor = FQ.Accent;
-                        root.Nodes.Add(n);
-                    }
+                    AddRecentConvNode(root, conv);
                 }
             }
             else if (mode == 1 && contactTab == 0)
@@ -15127,18 +15328,31 @@ else{
                 else
                 {
                     // S1：置顶 / 特别关心 先作为独立段，其余好友按分组（已从分组中排除，避免重复）
+                    // 传书助手默认在好友列表置顶（可右键取消置顶）；取消后归入「我的好友」分组
+                    bool selfPinned = CsStore.IsSelfPinned();
                     List<CsPeer> pinned = shown.FindAll(delegate(CsPeer p) { return p.Pinned; });
                     List<CsPeer> special = shown.FindAll(delegate(CsPeer p) { return !p.Pinned && p.Special; });
-                    AddPeerSection(root, "📌 " + I18n.T("csSectionPinned"), pinned);
+                    if (selfPinned || pinned.Count > 0)
+                    {
+                        TreeNode pn = new TreeNode("📌 " + I18n.T("csSectionPinned") + "  " + (pinned.Count + (selfPinned ? 1 : 0)));
+                        pn.ForeColor = FQ.Hint;
+                        pn.NodeFont = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
+                        if (selfPinned) pn.Nodes.Add(SelfConvNode());
+                        foreach (CsPeer p in pinned) pn.Nodes.Add(PeerNode(p));
+                        pn.Expand();
+                        root.Nodes.Add(pn);
+                    }
                     AddPeerSection(root, "⭐ " + I18n.T("csSectionSpecial"), special);
                     foreach (string gname in CsStore.ContactGroups)
                     {
+                        bool selfHere = !selfPinned && gname == CsStore.ContactGroups[0];
                         List<CsPeer> inGroup = new List<CsPeer>();
                         foreach (CsPeer p in shown) if (!p.Pinned && !p.Special && (p.Group ?? CsStore.ContactGroups[0]) == gname) inGroup.Add(p);
-                        if (inGroup.Count == 0 && (pinned.Count > 0 || special.Count > 0)) continue;
-                        TreeNode gn = new TreeNode(CsStore.GroupLabel(gname) + "  " + inGroup.Count);
+                        if (inGroup.Count == 0 && !selfHere && (pinned.Count > 0 || selfPinned || special.Count > 0)) continue;
+                        TreeNode gn = new TreeNode(CsStore.GroupLabel(gname) + "  " + (inGroup.Count + (selfHere ? 1 : 0)));
                         gn.ForeColor = FQ.Hint;
                         gn.NodeFont = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
+                        if (selfHere) gn.Nodes.Add(SelfConvNode());
                         foreach (CsPeer p in inGroup) gn.Nodes.Add(PeerNode(p));
                         gn.Expand();
                         root.Nodes.Add(gn);
@@ -15324,7 +15538,9 @@ else{
 
             if (tag == "self")
             {
-                AddItem(menu, "打开传输助手", delegate { OpenConversation("self"); });
+                AddItem(menu, "打开传书助手", delegate { OpenConversation("self"); });
+                AddItem(menu, CsStore.IsSelfPinned() ? I18n.T("csMenuUnpin") : I18n.T("csMenuPin"),
+                    delegate { CsStore.ToggleSelfPin(); RefreshContacts(); });
                 AddItem(menu, CsWebInbox.Connected ? "断开手机连接" : "刷新二维码", delegate
                 {
                     if (CsWebInbox.Connected) CsWebInbox.DisconnectPhone(); else CsWebInbox.RestartSession();
@@ -15340,7 +15556,7 @@ else{
                 AddItem(menu, I18n.T("csSendMsg"), delegate { ChuanShu.OpenChat(uid); });
                 // S1：置顶 / 特别关心（本地偏好，切换即重建列表）
                 AddItem(menu, CsStore.IsPeerPinned(uid) ? I18n.T("csMenuUnpin") : I18n.T("csMenuPin"),
-                    delegate { CsStore.TogglePeerPin(uid); });
+                    delegate { CsStore.TogglePeerPin(uid); RefreshContacts(); });
                 AddItem(menu, CsStore.IsPeerSpecial(uid) ? I18n.T("csMenuUnspecial") : I18n.T("csMenuSpecial"),
                     delegate { CsStore.TogglePeerSpecial(uid); });
                 bool blocked = CsStore.IsBlocked(uid);
@@ -15352,7 +15568,7 @@ else{
                 string gid = tag.Substring(2);
                 AddItem(menu, I18n.T("csOpenGroup"), delegate { ChuanShu.OpenChat(gid); });
                 AddItem(menu, CsStore.IsGroupPinned(gid) ? I18n.T("csMenuUnpin") : I18n.T("csMenuPin"),
-                    delegate { CsStore.ToggleGroupPin(gid); });
+                    delegate { CsStore.ToggleGroupPin(gid); RefreshContacts(); });
                 AddItem(menu, I18n.T("csInviteToGroup"), delegate { InviteToGroup(gid); });
                 CsGroup gg;
                 if (CsStore.Groups.TryGetValue(gid, out gg) && gg.Owner == CsNet.Uid())
@@ -16330,7 +16546,7 @@ class CsGroupFilesForm : Form
         string conv;
         bool isGroup;
         bool embedded;                     // 合并主窗右侧嵌入模式：隐藏自带会话栏/关闭键，保留全部聊天与皮肤/形象能力
-        // ---------- 局域网传输助手界面（仅 self 会话显示） ----------
+        // ---------- 传书助手界面（仅 self 会话显示） ----------
         Panel lanCard;
         PictureBox lanQr;
         Label lanTitle, lanHint, lanAddr, lanState;
@@ -16515,7 +16731,7 @@ class CsGroupFilesForm : Form
             // 好友上下线 / 改名后刷新左侧会话列表（只在左栏展开时重建）
             CsService.OnPeersChanged += SidePeersChanged;
             FormClosed += delegate { try { CsService.OnPeersChanged -= SidePeersChanged; } catch { } };
-            // 局域网传输助手：合并主窗内嵌时订阅连接/进度变化，节流刷新卡片与任务条
+            // 传书助手：合并主窗内嵌时订阅连接/进度变化，节流刷新卡片与任务条
             if (embedded)
             {
                 lanTimer = new System.Windows.Forms.Timer();
@@ -17331,7 +17547,7 @@ class CsGroupFilesForm : Form
             UpdatePlaceholder();
         }
 
-        // ---------- 局域网传输助手：扫码连接卡 + 大文件进度任务条 ----------
+        // ---------- 传书助手：扫码连接卡 + 大文件进度任务条 ----------
         void BuildLanUi()
         {
             lanCard = new Panel();
@@ -17351,7 +17567,7 @@ class CsGroupFilesForm : Form
             centerPanel.Controls.Add(lanCard);
 
             lanTitle = new Label();
-            lanTitle.Text = "局域网传输助手";
+            lanTitle.Text = "传书助手";
             lanTitle.Font = new Font("Microsoft YaHei", 12f, FontStyle.Bold);
             lanTitle.ForeColor = FQ.Text;
             lanTitle.BackColor = Color.Transparent;
@@ -17475,7 +17691,7 @@ class CsGroupFilesForm : Form
             }
             if (topTitle != null)
             {
-                topTitle.Text = "局域网传输助手";
+                topTitle.Text = "传书助手";
                 if (subTitle != null) subTitle.Text = CsWebInbox.StatusLine();
             }
             LayoutFrames();
@@ -17506,7 +17722,7 @@ class CsGroupFilesForm : Form
             lanRefresh.SetBounds(x + Dpi.S(84), by, Dpi.S(86), Dpi.S(28));
         }
 
-        // 供主窗切换会话调用：同一个会话也强制刷新（例如再次点击传输助手）
+        // 供主窗切换会话调用：同一个会话也强制刷新（例如再次点击传书助手）
         public void SelectConv(string target)
         {
             if (target == CsNet.Uid()) target = "self";
@@ -18293,9 +18509,9 @@ class CsGroupFilesForm : Form
             }
             CsPeer p = null;
             lock (CsStore.Peers) { CsStore.Peers.TryGetValue(conv, out p); }
-            if (p == null && conv == "self") p = CsStore.SelfPeer();   // 自己/传输助手窗口
+            if (p == null && conv == "self") p = CsStore.SelfPeer();   // 自己/传书助手窗口
             bool lanSelf = (conv == "self");
-            string nm = lanSelf ? "局域网传输助手" : (p != null ? CsUi.PeerName(p) : conv);   // 备注>昵称>IP
+            string nm = lanSelf ? "传书助手" : (p != null ? CsUi.PeerName(p) : conv);   // 备注>昵称>IP
             string ip = p != null ? p.IP : conv;
             bool hasNick = lanSelf || (p != null && CsUi.HasNick(p));
             titleLab.Text = nm;
@@ -18404,7 +18620,7 @@ class CsGroupFilesForm : Form
             if (topTitle != null)
             {
                 topTitle.Text = nm;
-                // 顶栏昵称按等级着色：自己取本机等级，对方取随 Hello 同步的等级；传输助手用普通正文色
+                // 顶栏昵称按等级着色：自己取本机等级，对方取随 Hello 同步的等级；传书助手用普通正文色
                 int topRank = lanSelf ? -1 : (p != null ? p.Level : -1);
                 topTitle.ForeColor = topRank >= 0 ? CsUi.RankColor(topRank) : FQ.Text;
                 if (topRank >= 0)
@@ -19198,7 +19414,7 @@ class CsGroupFilesForm : Form
             catch { return true; }
         }
 
-        // 电脑 → 手机：登记文件给局域网传输助手，由手机端按 Range 分块下载并回传百分比进度
+        // 电脑 → 手机：登记文件给传书助手，由手机端按 Range 分块下载并回传百分比进度
         public void SendLanFile(string path)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
@@ -19207,7 +19423,7 @@ class CsGroupFilesForm : Form
             CsMessage m = CsWebInbox.SendPcFile(path);
             if (m == null) { AppendSystem("文件发送失败：无法读取文件"); return; }
             LoadHistory();
-            AppendSystem("已发送到局域网传输助手：" + Path.GetFileName(path) + "（在手机上点保存即可接收）");
+            AppendSystem("已发送到传书助手：" + Path.GetFileName(path) + "（在手机上点保存即可接收）");
         }
 
         void SendAnyFile()
@@ -19231,7 +19447,7 @@ class CsGroupFilesForm : Form
             AppendSystem(I18n.F(reachable ? "csFolderSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(d.SelectedPath.TrimEnd('\\', '/'))));
         }
 
-        // 传输助手会话里选文件夹 / 拖入文件夹：逐个登记为电脑 → 手机文件，手机端可分别断点下载
+        // 传书助手会话里选文件夹 / 拖入文件夹：逐个登记为电脑 → 手机文件，手机端可分别断点下载
         void SendLanFolder(string dir)
         {
             if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
@@ -19255,7 +19471,7 @@ class CsGroupFilesForm : Form
                 catch { }
             }
             LoadHistory();
-            AppendSystem("已发送文件夹「" + Path.GetFileName(dir.TrimEnd('\\', '/')) + "」共 " + sent + " 个文件到传输助手");
+            AppendSystem("已发送文件夹「" + Path.GetFileName(dir.TrimEnd('\\', '/')) + "」共 " + sent + " 个文件到传书助手");
         }
 
         void ExportHistory(string conv)
