@@ -13607,6 +13607,77 @@ else{
         }
     }
 
+    // 传书助手扫码卡底部中间的折叠/展开按钮：胶囊 + 文字 + 上下折线箭头
+    class LanFoldButton : Control
+    {
+        public bool Collapsed;
+        bool hover, down;
+
+        public LanFoldButton()
+        {
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+            TabStop = false;
+            Font = new Font("Microsoft YaHei", 8.5f);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) { down = true; Invalidate(); }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (down) { down = false; Invalidate(); }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
+            Color fill = (hover || down) ? FQ.Accent : FQ.FieldBg;
+            Color fg = (hover || down) ? Color.White : FQ.Hint;
+            using (GraphicsPath p = BubblePanel.RoundRect(r, Math.Max(4, r.Height / 2)))
+            {
+                using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+                using (Pen pen = new Pen((hover || down) ? FQ.Accent : FQ.PillLine, 1f)) g.DrawPath(pen, p);
+            }
+            string label = AppData.Lang == "en"
+                ? (Collapsed ? "Expand" : "Collapse")
+                : (Collapsed ? "展开" : "收起");
+            float gap = Dpi.S(4), chevW = Dpi.S(8);
+            float tw;
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                tw = g.MeasureString(label, Font, 200, sf).Width;
+            float total = tw + gap + chevW;
+            float sx = Math.Max(0, (Width - total) / 2f);
+            using (SolidBrush br = new SolidBrush(fg))
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                sf.Alignment = StringAlignment.Near;
+                sf.LineAlignment = StringAlignment.Center;
+                g.DrawString(label, Font, br, new RectangleF(sx, 0, tw + 1, Height), sf);
+            }
+            float cx = sx + tw + gap + chevW / 2f, cy = Height / 2f;
+            float dx = 3.2f * Dpi.F, dy = 1.8f * Dpi.F;
+            using (Pen pen = new Pen(fg, Math.Max(1.2f, 1.4f * Dpi.F)))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                // 展开时箭头向上（点击收起），折叠时箭头向下（点击展开）
+                if (Collapsed)
+                    g.DrawLines(pen, new PointF[] { new PointF(cx - dx, cy - dy), new PointF(cx, cy + dy), new PointF(cx + dx, cy - dy) });
+                else
+                    g.DrawLines(pen, new PointF[] { new PointF(cx - dx, cy + dy), new PointF(cx, cy - dy), new PointF(cx + dx, cy + dy) });
+            }
+        }
+    }
+
     // 手机收件箱窗口：二维码 + 地址 + 收发计数，关闭窗口即停止服务
     class CsWebInboxForm : Form
     {
@@ -16645,6 +16716,9 @@ class CsGroupFilesForm : Form
         PictureBox lanQr;
         Label lanTitle, lanHint, lanAddr, lanState, lanNotice;
         Button lanCopy, lanRefresh, closeBtn;
+        LanFoldButton lanFold;
+        ToolTip lanFoldTip;
+        bool lanCardCollapsed;             // 传书助手扫码卡折叠态：默认展开，折叠后点中间按钮可再次展开
         LanTaskPanel lanTasks;
         System.Windows.Forms.Timer lanTimer;
         bool lanDirty;
@@ -17794,10 +17868,33 @@ class CsGroupFilesForm : Form
             lanRefresh.Font = new Font("Microsoft YaHei", 8.5f);
             lanCard.Controls.Add(lanRefresh);
 
+            // 底部正中折叠/展开按钮：默认展开，折叠后保留摘要行，点一下即可再次展开
+            lanFold = new LanFoldButton();
+            lanFold.Visible = false;
+            lanFold.Click += delegate { ToggleLanCard(); };
+            lanCard.Controls.Add(lanFold);
+            lanFoldTip = new ToolTip();
+            lanFoldTip.SetToolTip(lanFold, AppData.Lang == "en" ? "Collapse QR card" : "收起二维码卡片");
+
             lanTasks = new LanTaskPanel();
             lanTasks.Visible = false;
             lanTasks.BackColor = CardBg();
             centerPanel.Controls.Add(lanTasks);
+        }
+
+        void ToggleLanCard()
+        {
+            lanCardCollapsed = !lanCardCollapsed;
+            if (lanFold != null)
+            {
+                lanFold.Collapsed = lanCardCollapsed;
+                lanFold.Invalidate();
+            }
+            if (lanFoldTip != null && lanFold != null)
+                lanFoldTip.SetToolTip(lanFold, AppData.Lang == "en"
+                    ? (lanCardCollapsed ? "Expand QR card" : "Collapse QR card")
+                    : (lanCardCollapsed ? "展开二维码卡片" : "收起二维码卡片"));
+            LayoutFrames();
         }
 
         void CopyLanUrl()
@@ -17826,6 +17923,7 @@ class CsGroupFilesForm : Form
             if (lanNotice != null) { lanNotice.BackColor = Color.Transparent; lanNotice.ForeColor = Color.FromArgb(198, 56, 44); }
             if (lanCopy != null) lanCopy.BackColor = CardBg();
             if (lanRefresh != null) lanRefresh.BackColor = CardBg();
+            if (lanFold != null) lanFold.Invalidate();
         }
 
         internal void RefreshLanUi()
@@ -17884,6 +17982,45 @@ class CsGroupFilesForm : Form
             int w = lanCard.Width, h = lanCard.Height;
             if (w <= 0 || h <= 0) return;
             int pad = Dpi.S(26);
+            int foldW = Dpi.S(82), foldH = Dpi.S(22);
+            int foldX = Math.Max(Dpi.S(8), (w - foldW) / 2);
+            int foldY = Math.Max(Dpi.S(6), h - foldH - Dpi.S(12));
+            if (lanFold != null)
+            {
+                lanFold.Collapsed = lanCardCollapsed;
+                lanFold.SetBounds(foldX, foldY, foldW, foldH);
+                lanFold.Visible = true;
+                lanFold.BringToFront();
+            }
+
+            if (lanCardCollapsed)
+            {
+                // 折叠态：只保留一行摘要 + 居中折叠按钮，点按钮再次展开
+                int titleW = TextRenderer.MeasureText(lanTitle.Text, lanTitle.Font).Width + Dpi.S(6);
+                titleW = Math.Max(Dpi.S(48), Math.Min(titleW, w / 3));
+                lanTitle.SetBounds(pad, Math.Max(Dpi.S(4), (h - Dpi.S(22)) / 2), titleW, Dpi.S(22));
+                int stateX = pad + titleW + Dpi.S(10);
+                int stateW = Math.Max(0, foldX - stateX - Dpi.S(10));
+                lanState.SetBounds(stateX, Math.Max(Dpi.S(4), (h - Dpi.S(20)) / 2), stateW, Dpi.S(20));
+                if (lanQr != null) lanQr.Visible = false;
+                if (lanNotice != null) lanNotice.Visible = false;
+                if (lanHint != null) lanHint.Visible = false;
+                if (lanAddr != null) lanAddr.Visible = false;
+                if (lanCopy != null) lanCopy.Visible = false;
+                if (lanRefresh != null) lanRefresh.Visible = false;
+                return;
+            }
+
+            // 展开态：完整显示二维码、说明、地址与复制/刷新按钮
+            if (lanQr != null) lanQr.Visible = true;
+            if (lanNotice != null) lanNotice.Visible = true;
+            if (lanAddr != null) lanAddr.Visible = true;
+            if (lanCopy != null) lanCopy.Visible = true;
+            if (lanRefresh != null) lanRefresh.Visible = true;
+
+            bool full = h >= Dpi.S(230);   // 极矮卡片收起三行说明，避免与底部折叠按钮重叠
+            if (lanHint != null) lanHint.Visible = full;
+
             int noticeH = Dpi.S(22);
             Size ns = TextRenderer.MeasureText(lanNotice.Text, lanNotice.Font);
             int noticeW = Math.Max(Dpi.S(80), ns.Width + Dpi.S(8));
@@ -17897,11 +18034,20 @@ class CsGroupFilesForm : Form
             lanNotice.SetBounds(pad, qy + qr + Dpi.S(4), leftW, noticeH);
             int x = pad + leftW + Dpi.S(18);
             int rw = Math.Max(Dpi.S(100), w - x - Dpi.S(24));
-            lanTitle.SetBounds(x, Dpi.S(16), rw, Dpi.S(24));
-            lanState.SetBounds(x, Dpi.S(42), rw, Dpi.S(20));
-            lanHint.SetBounds(x, Dpi.S(66), rw, Dpi.S(56));
-            lanAddr.SetBounds(x, Dpi.S(124), rw, Dpi.S(18));
-            int by = Math.Max(Dpi.S(144), h - Dpi.S(48));
+            int by = Math.Max(Dpi.S(72), foldY - Dpi.S(34));
+            if (full)
+            {
+                lanTitle.SetBounds(x, Dpi.S(16), rw, Dpi.S(24));
+                lanState.SetBounds(x, Dpi.S(42), rw, Dpi.S(20));
+                lanHint.SetBounds(x, Dpi.S(66), rw, Dpi.S(56));
+                lanAddr.SetBounds(x, Dpi.S(124), rw, Dpi.S(18));
+            }
+            else
+            {
+                lanTitle.SetBounds(x, Dpi.S(8), rw, Dpi.S(22));
+                lanState.SetBounds(x, Dpi.S(32), rw, Dpi.S(18));
+                lanAddr.SetBounds(x, Dpi.S(54), rw, Dpi.S(18));
+            }
             lanCopy.SetBounds(x, by, Dpi.S(78), Dpi.S(28));
             lanRefresh.SetBounds(x + Dpi.S(84), by, Dpi.S(86), Dpi.S(28));
         }
@@ -18129,7 +18275,8 @@ class CsGroupFilesForm : Form
             if (centerPanel != null) centerPanel.SetBounds(0, oy + th, w, ch);
             bool lanSelf = (conv == "self");
             int lanCardH = 0, lanTaskH = 0;
-            if (lanSelf && lanCard != null && lanCard.Visible) lanCardH = Math.Min(Dpi.S(278), Math.Max(Dpi.S(150), ch - Dpi.S(64)));
+            if (lanSelf && lanCard != null && lanCard.Visible)
+                lanCardH = lanCardCollapsed ? Dpi.S(50) : Math.Min(Dpi.S(278), Math.Max(Dpi.S(150), ch - Dpi.S(64)));
             if (lanSelf && lanTasks != null && lanTasks.Visible) lanTaskH = lanTasks.PreferredHeight();
             if (scroll != null)
             {
