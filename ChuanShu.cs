@@ -13664,7 +13664,7 @@ else{
     {
         TreeView tree;
         TextBox searchBox;
-        Label searchHint;
+        Label searchHint, secNotice;
         Label nameLab, signLab, ipLab;
         TextBox signEdit;
         AvatarView headAvatar;
@@ -14211,6 +14211,7 @@ else{
             }
             int top = header.Height + search.Height + (showTabs ? tabs.Height : 0);
             bottom.SetBounds(0, h - Dpi.S(38), w, Dpi.S(38));
+            if (secNotice != null) secNotice.SetBounds(Dpi.S(4), 0, Math.Max(Dpi.S(40), w - Dpi.S(8)), Dpi.S(38));
             tree.SetBounds(Dpi.S(6), top + Dpi.S(6), w - Dpi.S(12), h - top - Dpi.S(38) - Dpi.S(12));
             if (nameLab != null)
             {
@@ -14655,6 +14656,17 @@ else{
             bottomPanel.BackColor = FQ.Panel;
             content.Controls.Add(bottomPanel);
 
+            // 窗口左下角常驻小字：每次打开传书助手都能看到安全保密提醒
+            secNotice = new Label();
+            secNotice.Text = AppData.Lang == "en" ? "Please comply with your organization's confidentiality policy" : "请遵守本单位安全保密协议";
+            secNotice.Font = new Font("Microsoft YaHei", 8f);
+            secNotice.ForeColor = FQ.Hint;
+            secNotice.BackColor = FQ.Panel;
+            secNotice.AutoSize = false;
+            secNotice.TextAlign = ContentAlignment.MiddleCenter;
+            secNotice.TabStop = false;
+            bottomPanel.Controls.Add(secNotice);
+
             // 右侧聊天区容器（嵌入式聊天窗由 InitHubChat 装入）
             chatHost = new Panel();
             chatHost.BackColor = FQ.White;
@@ -14761,6 +14773,7 @@ else{
             if (headPanel != null) { headPanel.BackColor = FQ.Head; headPanel.Invalidate(); }
             if (searchPanel != null) searchPanel.BackColor = FQ.White;
             if (bottomPanel != null) bottomPanel.BackColor = FQ.Panel;
+            if (secNotice != null) { secNotice.ForeColor = FQ.Hint; secNotice.BackColor = FQ.Panel; }
             if (tree != null) { tree.BackColor = FQ.White; tree.ForeColor = FQ.Text; }
             if (plusBtn != null)
             {
