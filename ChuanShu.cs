@@ -14254,14 +14254,14 @@ else{
             return p;
         }
 
-        static void PaintRailIcon(Graphics g, Rectangle bounds, string kind, Color col)
+        internal static void PaintRailIcon(Graphics g, Rectangle bounds, string kind, Color col)
         {
             if (kind == null || kind == "") return;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             float k = Dpi.S(20) / 24f;
             GraphicsState st = g.Save();
-            g.TranslateTransform(bounds.Width / 2f, bounds.Height / 2f);
+            g.TranslateTransform(bounds.X + bounds.Width / 2f, bounds.Y + bounds.Height / 2f);
             g.ScaleTransform(k, k);
             using (Pen pen = new Pen(col, 1.75f))
             using (SolidBrush brush = new SolidBrush(col))
@@ -14326,6 +14326,25 @@ else{
                             g.DrawPath(pen, p);
                         g.DrawLines(pen, new PointF[] { new PointF(-3.8f, -4.8f), new PointF(-3.8f, -8.2f), new PointF(3.8f, -8.2f), new PointF(3.8f, -4.8f) });
                         g.DrawLine(pen, -2.4f, 0.4f, 2.4f, 0.4f);
+                        break;
+                    case "weather":
+                        {
+                            // 太阳 + 云：给「更多功能」面板复用同一套线性图标
+                            g.DrawEllipse(pen, -8.0f, -8.2f, 5.4f, 5.4f);
+                            g.DrawLine(pen, -5.3f, -10.4f, -5.3f, -9.0f);
+                            g.DrawLine(pen, -10.2f, -5.5f, -8.8f, -5.5f);
+                            g.DrawLine(pen, -8.9f, -9.0f, -7.9f, -8.0f);
+                            g.DrawLine(pen, -1.7f, -9.0f, -2.7f, -8.0f);
+                            using (GraphicsPath cp = new GraphicsPath())
+                            {
+                                cp.AddBezier(-5.6f, 5.8f, -8.6f, 5.8f, -9.2f, 1.8f, -6.2f, 1.2f);
+                                cp.AddBezier(-6.2f, 1.2f, -5.8f, -2.8f, 0.8f, -3.6f, 2.6f, -0.2f);
+                                cp.AddBezier(2.6f, -0.2f, 6.8f, -0.8f, 8.6f, 5.4f, 4.4f, 5.8f);
+                                cp.AddLine(4.4f, 5.8f, -5.6f, 5.8f);
+                                cp.CloseFigure();
+                                g.DrawPath(pen, cp);
+                            }
+                        }
                         break;
                     case "phone":
                         using (GraphicsPath p = RailRound(new RectangleF(-5.6f, -9.0f, 11.2f, 18.0f), 2.4f))
@@ -23306,7 +23325,7 @@ class RailMoreForm : Form
     bool manage;
     Dictionary<string, bool> pending = new Dictionary<string, bool>();
     string[] ids = { "todo", "weather", "music", "notes", "search", "box" };
-    string[] icons = { "📅", "⛅", "🎵", "📝", "🔍", "🧰" };
+    string[] iconKinds = { "calendar", "weather", "music", "notes", "search", "box" };   // 与左侧栏共用同一套矢量图标
     string[] labels;
     Rectangle[] cardRects;
     Rectangle rManage, rClose, rOk, rCancel;
@@ -23450,9 +23469,9 @@ class RailMoreForm : Form
                 using (SolidBrush cb = new SolidBrush(hot == i ? Color.FromArgb(246, 240, 226) : Color.White)) g.FillPath(cb, cp);
                 using (Pen pen = new Pen(Color.FromArgb(232, 226, 210))) g.DrawPath(pen, cp);
             }
-            using (Font fi = new Font("Segoe UI Symbol", 18f))
-            using (SolidBrush ib = new SolidBrush(Color.FromArgb(90, 83, 68)))
-                g.DrawString(icons[i], fi, ib, cr.X + (cr.Width - Dpi.S(26)) / 2, cr.Y + Dpi.S(12));
+            int iconBox = Dpi.S(26);
+            Rectangle ir = new Rectangle(cr.X + (cr.Width - iconBox) / 2, cr.Y + Dpi.S(11), iconBox, iconBox);
+            CsMainForm.PaintRailIcon(g, ir, iconKinds[i], Color.FromArgb(90, 83, 68));
             using (Font fl = new Font("Microsoft YaHei", 9f))
             using (SolidBrush lb = new SolidBrush(Color.FromArgb(74, 74, 68)))
             {
