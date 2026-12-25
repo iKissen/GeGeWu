@@ -573,6 +573,12 @@ static class Island
         if (form != null && !form.IsDisposed) form.Relayout();
     }
 
+    // 前台窗口切换（如切回桌面 / 窗口最小化）后立即重算避让，不等 300ms 轮询
+    public static void RefreshAvoidance()
+    {
+        if (form != null && !form.IsDisposed) form.RefreshAvoidanceNow();
+    }
+
     // 标签被其他入口改过后刷新数据
     public static void RefreshTags()
     {
@@ -3945,8 +3951,11 @@ class IslandForm : HubForm
         Rectangle cur = Bounds;
         Rectangle near = Rectangle.Inflate(cur, S(24), S(16));
         bool inside = near.Contains(Cursor.Position);
-        if (avoidHold && !inside) avoidHold = false;
-        if (avoidHold) return;
+        if (avoidHold)
+        {
+            if (inside) return;
+            avoidHold = false;
+        }
 
         Rectangle wa = curScreen.WorkingArea;
         Rectangle pill = PillRect();
@@ -3970,6 +3979,13 @@ class IslandForm : HubForm
             avoidShift = newShift;
             if (!thin && !animTimer.Enabled) Place();
         }
+    }
+
+    // 外部（前台窗口变化）触发的即时避让重算，供 TrayApp 全屏监听调用
+    public void RefreshAvoidanceNow()
+    {
+        if (IsDisposed || !Visible) return;
+        UpdateAvoidance();
     }
 
     // ---------------- 鼠标 ----------------

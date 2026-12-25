@@ -227,6 +227,7 @@ namespace DesktopGrids
         public static bool CsDragDirectSend = false;      // 拖拽文件发送时无需点发送，直接发送
         public static bool CsChatInfoShow = true;         // 聊天窗右侧资料栏是否展开（可点细条收起）
         public static int CsChatInputH = 0;               // 聊天窗输入区高度（0=默认），拖动分隔条可调
+        public static int CsMainListW = 0;                // 主窗左侧会话列表宽度（0=默认 296），拖动分隔条可调
         public static int CsHideWindowMs = 200;           // 截图时隐藏当前窗口等待时间（毫秒）
         public static int CsTipSeconds = 4;               // 信息提示停留时间（秒）
         public static bool CsOnlineNotify = false;        // 上线 / 下线通知提示
@@ -491,6 +492,7 @@ namespace DesktopGrids
                     else if (k == "csDragDirectSend") CsDragDirectSend = p[1].Trim() != "0";
                     else if (k == "csChatInfoShow") CsChatInfoShow = p[1].Trim() != "0";
                     else if (k == "csChatInputH") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsChatInputH = Math.Max(0, Math.Min(2000, pv)); }
+                    else if (k == "csMainListW") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsMainListW = Math.Max(0, Math.Min(3000, pv)); }
                     else if (k == "csHideWindowMs") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsHideWindowMs = Math.Max(0, Math.Min(5000, pv)); }
                     else if (k == "csTipSeconds") { int pv; if (int.TryParse(p[1].Trim(), out pv)) CsTipSeconds = Math.Max(1, Math.Min(60, pv)); }
                     else if (k == "csOnlineNotify") CsOnlineNotify = p[1].Trim() != "0";
@@ -688,6 +690,7 @@ namespace DesktopGrids
                 "csDragDirectSend=" + (CsDragDirectSend ? "1" : "0") + Environment.NewLine +
                 "csChatInfoShow=" + (CsChatInfoShow ? "1" : "0") + Environment.NewLine +
                 "csChatInputH=" + CsChatInputH + Environment.NewLine +
+                "csMainListW=" + CsMainListW + Environment.NewLine +
                 "csHideWindowMs=" + CsHideWindowMs + Environment.NewLine +
                 "csTipSeconds=" + CsTipSeconds + Environment.NewLine +
                 "csOnlineNotify=" + (CsOnlineNotify ? "1" : "0") + Environment.NewLine +
@@ -1731,6 +1734,8 @@ namespace DesktopGrids
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
         public static bool IsDesktopShell(IntPtr h)
         {
@@ -7009,6 +7014,7 @@ namespace DesktopGrids
             { "csNoShapeSelf", "暂无形象", "No avatar art" },
             { "csNoShapePeer", "对方未设置形象", "Contact has not set avatar art" },
             { "csGripTip", "拖动调整输入框高度（双击在默认 / 加高之间切换）", "Drag to resize the input (double-click toggles)" },
+            { "csListGripTip", "拖动调整会话列表宽度（双击恢复默认）", "Drag to resize the conversation list (double-click resets)" },
             { "csEmojiTip", "表情", "Stickers" },
             { "csShotTip", "截图", "Screenshot" },
             { "csImageTip", "图片", "Image" },
@@ -7451,7 +7457,6 @@ namespace DesktopGrids
             { "csSignEmpty", "编辑个性签名", "Edit signature" },
             { "csSignTip", "点击编辑个性签名", "Click to edit signature" },
             { "csExit", "退出传书", "Exit Messenger" },
-            { "csDockHide", "贴边自动隐藏", "Auto-hide at screen edge" },
             { "csNewGroup", "新建群聊", "New group chat" },
             { "csBroadcast", "广播消息", "Broadcast message" },
             { "csFriendMgr", "好友管理器", "Friend Manager" },
@@ -12435,6 +12440,16 @@ namespace DesktopGrids
             };
             tw.Start();
 
+            // 启动稳定后空闲预热传书主窗：提前建窗，首次从托盘打开也能立即完整显示
+            System.Windows.Forms.Timer tcs = new System.Windows.Forms.Timer();
+            tcs.Interval = 2200;
+            tcs.Tick += delegate
+            {
+                tcs.Stop(); tcs.Dispose();
+                try { ChuanShu.PrewarmMain(); } catch (Exception ex) { AppData.Log("预热传书主窗失败：" + ex.Message); }
+            };
+            tcs.Start();
+
             // 剪贴板历史：本机文本剪贴板变动后自动记一条（只在内存/本地 gege.db，不联网）
             System.Windows.Forms.Timer tc = new System.Windows.Forms.Timer();
             tc.Interval = 900;
@@ -12965,30 +12980,58 @@ namespace DesktopGrids
         void StartFullWatch()
         {
             if (fullWatch != null) return;
-            fullscreenNow = DetectFullscreen();
+            IntPtr startFg = Native.GetForegroundWindow();
+            fullscreenNow = DetectFullscreen(startFg);
+            IntPtr lastFg = startFg;
             fullWatch = new System.Windows.Forms.Timer();
-            fullWatch.Interval = 1000;
+            fullWatch.Interval = 200;   // 200ms 轮询：切回桌面 / 退出全屏后尽快恢复，避免接近 1 秒的延迟
             fullWatch.Tick += delegate
             {
-                bool now = DetectFullscreen();
-                if (now == fullscreenNow) return;
-                fullscreenNow = now;
-                UpdateHubVisibility();
+                IntPtr fg = Native.GetForegroundWindow();
+                bool now = DetectFullscreen(fg);
+                bool fgChanged = fg != lastFg;
+                lastFg = fg;
+                if (now != fullscreenNow)
+                {
+                    fullscreenNow = now;
+                    UpdateHubVisibility();
+                }
+                else if (fgChanged)
+                {
+                    // 切换到桌面 / 最小化窗口后立即重新避让，不让胶囊停在旧的避让位置或细线状态
+                    try { Island.RefreshAvoidance(); } catch { }
+                }
             };
             fullWatch.Start();
         }
 
-        static bool DetectFullscreen()
+        static bool IsShellFullscreenWindow(IntPtr fg)
+        {
+            if (fg == IntPtr.Zero || Native.IsDesktopShell(fg)) return true;
+            StringBuilder sb = new StringBuilder(128);
+            Native.GetClassName(fg, sb, sb.Capacity);
+            string cls = sb.ToString();
+            // 任务栏、托盘、开始菜单宿主、菜单与气泡类窗口即使铺满屏幕也不算全屏应用
+            return cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || cls == "TrayNotifyWnd"
+                || cls == "DV2ControlHost" || cls == "tooltips_class32" || cls == "#32768"
+                || cls == "IME" || cls == "MSCTFIME UI";
+        }
+
+        static bool DetectFullscreen() { return DetectFullscreen(Native.GetForegroundWindow()); }
+
+        static bool DetectFullscreen(IntPtr fg)
         {
             try
             {
-                IntPtr fg = Native.GetForegroundWindow();
-                if (fg == IntPtr.Zero) return false;
+                if (fg == IntPtr.Zero || !Native.IsWindow(fg) || !Native.IsWindowVisible(fg) || Native.IsIconic(fg)) return false;
+                if (IsShellFullscreenWindow(fg)) return false;
+                int cloaked = 0;
+                try { if (Native.DwmGetWindowAttribute(fg, 14, out cloaked, sizeof(int)) == 0 && cloaked != 0) return false; } catch { }
                 Native.RECT r;
                 if (!Native.GetWindowRect(fg, out r)) return false;
                 Screen sc = Screen.FromHandle(fg);
                 Rectangle b = new Rectangle(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
-                // 覆盖整个显示器（含任务栏区）视为全屏 / 游戏
+                // 覆盖整个显示器（含任务栏区）视为全屏 / 游戏；桌面 Progman/WorkerW 不算
                 return b.Width >= sc.Bounds.Width && b.Height >= sc.Bounds.Height;
             }
             catch { return false; }

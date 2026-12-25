@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -386,6 +386,9 @@ namespace DesktopGrids
         public string Group = "";
         public string Text = "";
         public string FileName = "";
+        public string ImgGroup = "";       // 多图折叠组号（手机批量照片或电脑折叠发送）
+        public int ImgTotal;               // 折叠组总张数（0=旧消息未知）
+        public int ImgIndex = -1;          // 在折叠组内的序号（从 0 开始）
         public long FileSize;
         public long FileOffset;
         public string AvatarKey = "";
@@ -409,6 +412,7 @@ namespace DesktopGrids
             Dictionary<string, string> d = new Dictionary<string, string>();
             d["Type"] = Type; d["From"] = From; d["To"] = To; d["Group"] = Group ?? "";
             d["Text"] = Text ?? ""; d["FileName"] = FileName ?? "";
+            d["ImgGroup"] = ImgGroup ?? ""; d["ImgTotal"] = ImgTotal.ToString(); d["ImgIndex"] = ImgIndex.ToString();
             d["FileSize"] = FileSize.ToString(); d["FileOffset"] = FileOffset.ToString();
             d["AvatarKey"] = AvatarKey ?? ""; d["Name"] = Name ?? ""; d["Sign"] = Sign ?? "";
             d["Op"] = Op ?? ""; d["Extra"] = Extra ?? ""; d["Id"] = Id ?? "";
@@ -436,6 +440,10 @@ namespace DesktopGrids
             m.Group = CsNet.Get(d, "Group", "");
             m.Text = CsNet.Get(d, "Text", "");
             m.FileName = CsNet.Get(d, "FileName", "");
+            m.ImgGroup = CsNet.Get(d, "ImgGroup", "");
+            int itot, iidx;
+            int.TryParse(CsNet.Get(d, "ImgTotal", "0"), out itot); m.ImgTotal = itot;
+            if (!int.TryParse(CsNet.Get(d, "ImgIndex", "-1"), out iidx)) iidx = -1; m.ImgIndex = iidx;
             long sz, off;
             long.TryParse(CsNet.Get(d, "FileSize", "0"), out sz); m.FileSize = sz;
             long.TryParse(CsNet.Get(d, "FileOffset", "0"), out off); m.FileOffset = off;
@@ -485,8 +493,7 @@ namespace DesktopGrids
 
         public static void RaiseChanged() { if (OnChanged != null) OnChanged(); }
 
-        // ---------- 界面小设置（贴边自动隐藏等） ----------
-        public static bool PanAutoHide = true;   // 默认开启：鼠标移到顶部就下来，移开自动收起
+        // ---------- 界面小设置 ----------
         public static bool HeaderCollapsed = false; // 用户信息栏是否收起为仅头像
         public static bool SelfPinned = true;       // 传书助手默认置顶，可手动取消
 
@@ -499,8 +506,7 @@ namespace DesktopGrids
                 foreach (string line in File.ReadAllLines(f, Encoding.UTF8))
                 {
                     string s = line.Trim();
-                    if (s.StartsWith("panAutoHide=")) PanAutoHide = s.EndsWith("1");
-                    else if (s.StartsWith("headerCollapsed=")) HeaderCollapsed = s.EndsWith("1");
+                    if (s.StartsWith("headerCollapsed=")) HeaderCollapsed = s.EndsWith("1");
                     else if (s.StartsWith("selfPinned=")) SelfPinned = s.EndsWith("1");
                 }
             }
@@ -512,8 +518,7 @@ namespace DesktopGrids
             try
             {
                 File.WriteAllText(SafeFile("ui.txt"),
-                    "panAutoHide=" + (PanAutoHide ? "1" : "0") + Environment.NewLine
-                    + "headerCollapsed=" + (HeaderCollapsed ? "1" : "0") + Environment.NewLine
+                    "headerCollapsed=" + (HeaderCollapsed ? "1" : "0") + Environment.NewLine
                     + "selfPinned=" + (SelfPinned ? "1" : "0") + Environment.NewLine, Encoding.UTF8);
             }
             catch { }
@@ -4006,6 +4011,21 @@ namespace DesktopGrids
             DoubleBuffered = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
         }
+    }
+
+    // 普通容器双缓冲：主窗拖动分隔条时避免半透明/底色块残留成马赛克
+    class BufferedPanel : Panel
+    {
+        public BufferedPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+        }
+    }
+
+    // 会话树：拖动调宽时只同步刷新露出的条带，不使用整树双缓冲合成，避免每次局部刷新都重绘整棵树
+    class BufferedTreeView : TreeView
+    {
     }
 
     class SkinRowsPanel : Panel
@@ -10324,11 +10344,21 @@ static class CsUi
         {
             EnsureStarted();
             if (main == null || main.IsDisposed) { main = new CsMainForm(); }
-            main.Show();
-            main.WindowState = FormWindowState.Normal;
-            main.BringToFront();
-            main.Activate();
+            main.ShowSmooth();
             CsShellMenu.Sync(true);
+        }
+
+        // 空闲预热主窗：启动稳定后提前构建隐藏的传书主窗，首次从托盘打开也能立即呈现
+        public static void PrewarmMain()
+        {
+            try
+            {
+                if (!AppData.CsEnabled) return;
+                EnsureStarted();
+                if (main == null || main.IsDisposed) { main = new CsMainForm(); }
+                main.PrewarmHandle();
+            }
+            catch (Exception ex) { AppData.Log("预热传书主窗失败：" + ex.Message); }
         }
 
         // E：全局热键切换传书主窗显示 / 隐藏
@@ -10337,8 +10367,8 @@ static class CsUi
             try
             {
                 if (main == null || main.IsDisposed) { Open(); return; }
-                if (main.Visible) main.Hide();
-                else { main.Show(); main.WindowState = FormWindowState.Normal; main.BringToFront(); main.Activate(); }
+                if (main.Visible) main.HideForTray();
+                else main.ShowSmooth();
             }
             catch { }
         }
@@ -10717,7 +10747,7 @@ static class CsUi
                     foreach (string p in paths)
                         try { CsService.SendFile(uid, p); } catch { }
             }
-            if (main != null && !main.IsDisposed) { main.Show(); main.BringToFront(); }
+            if (main != null && !main.IsDisposed) { main.ShowSmooth(); }
         }
     }
 
@@ -10887,8 +10917,10 @@ static class CsUi
             foot.Controls.Add(dots);
             // 底部按钮由 LayoutOnboard 统一按右侧对齐定位，避免父容器初始宽度变化时 Anchor 把按钮推到窗口外
             skipBtn = Ui.ModernButton(en ? "Skip" : "跳过", false);
+            StyleOnboardSecondary(skipBtn);
             skipBtn.Click += delegate { Finish(); };
             prevBtn = Ui.ModernButton(en ? "Back" : "上一步", false);
+            StyleOnboardSecondary(prevBtn);
             prevBtn.Click += delegate { if (step > 0) { step--; RenderStep(); } };
             nextBtn = Ui.ModernButton(en ? "Next" : "下一步", true);
             nextBtn.Click += delegate { if (step < Steps - 1) { step++; RenderStep(); } else Finish(); };
@@ -10906,6 +10938,18 @@ static class CsUi
             LayoutOnboard();
 
             RenderStep();
+        }
+
+        // 引导弹窗固定为浅色皮肤，次要按钮不能沿用系统深色主题的底色（否则深底深字看不清）
+        void StyleOnboardSecondary(Button b)
+        {
+            b.UseVisualStyleBackColor = false;
+            b.BackColor = FQ.White;
+            b.ForeColor = FQ.Text;
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = FQ.Border;
+            b.FlatAppearance.MouseOverBackColor = FQ.Panel;
+            b.FlatAppearance.MouseDownBackColor = FQ.Highlight;
         }
 
         void LayoutOnboard()
@@ -11047,7 +11091,7 @@ static class CsUi
             TextBox sub = Box(y); sub.Text = AppData.CsSubnet ?? "";
             sub.SetBounds(Dpi.S(120), Dpi.S(y - 4), Dpi.S(300), Dpi.S(26));
             sub.Leave += delegate { AppData.CsSubnet = sub.Text.Trim(); Save(); };
-            Button rescan = Ui.ModernButton(en ? "Rescan now" : "立即重新扫描", false); rescan.SetBounds(Dpi.S(120), Dpi.S(y + 34), Dpi.S(150), Dpi.S(32));
+            Button rescan = Ui.ModernButton(en ? "Rescan now" : "立即重新扫描", false); StyleOnboardSecondary(rescan); rescan.SetBounds(Dpi.S(120), Dpi.S(y + 34), Dpi.S(150), Dpi.S(32));
             rescan.Click += delegate { try { CsService.Rescan(); } catch { } };
             right.Controls.Add(rescan);
             y += 90;
@@ -12252,6 +12296,7 @@ static class CsUi
             public string Text = "";
             public string Name = "";
             public string ImgGroup = "";
+            public int ImgTotal;
             public bool IsImage;
             public long Size;
             public long TimeTicks;
@@ -12261,6 +12306,8 @@ static class CsUi
         public class UploadTask
         {
             public string Id = "", Name = "", Fingerprint = "", PartPath = "", MetaPath = "";
+            public string GroupId = "";
+            public int GroupTotal, GroupIndex = -1;
             public long Size, Offset, LastTick, LastOffset;
             public double Speed;
             public string State = "uploading";
@@ -12717,7 +12764,8 @@ static class CsUi
             if (method == "POST" && path == "/api/upload/init")
             {
                 Touch();
-                Reply(ns, 200, "application/json; charset=utf-8", UploadInit(Q(qs, "name"), QLong(qs, "size"), Q(qs, "fp")));
+                Reply(ns, 200, "application/json; charset=utf-8", UploadInit(Q(qs, "name"), QLong(qs, "size"), Q(qs, "fp"),
+                    Q(qs, "gid"), (int)QLong(qs, "gtotal"), (int)QLong(qs, "gidx")));
                 return;
             }
 
@@ -12805,21 +12853,24 @@ static class CsUi
             {
                 it.Kind = "file";
                 it.Name = m.FileName ?? "";
-                // 电脑端合并发送的照片：手机端识别分组并去掉 ig<组号>_<序号>_ 前缀
+                string raw = m.FileName ?? "";
+                string grp = m.ImgGroup ?? "";
+                // 电脑端折叠发送的照片：文件名带 ig<组号>_<序号>_ 前缀，手机端据此识别分组并去掉前缀
                 if (!fromPhone && !((m.Extra ?? "").StartsWith("lan_out")))
                 {
-                    string raw = m.FileName ?? "";
                     if (raw.StartsWith("ig", StringComparison.Ordinal))
                     {
                         string[] a = raw.Split(new char[] { '_' }, 3);
                         int gidx;
                         if (a.Length == 3 && a[0].Length >= 6 && int.TryParse(a[1], out gidx))
                         {
-                            it.ImgGroup = a[0];
+                            if (grp.Length == 0) grp = a[0];
                             it.Name = a[2];
                         }
                     }
                 }
+                it.ImgGroup = grp;
+                it.ImgTotal = m.ImgTotal;
                 it.Size = m.FileSize;
                 string p = explicitPath;
                 if (string.IsNullOrEmpty(p))
@@ -12866,7 +12917,8 @@ static class CsUi
             log.Clear(); nextSeq = 0;
             List<CsMessage> hist;
             try { hist = new List<CsMessage>(CsStore.Hist("self")); } catch { hist = new List<CsMessage>(); }
-            int start = Math.Max(0, hist.Count - 80);
+            // 手机端最多一次发 100 张照片，首次同步保留最近 400 条以便刷新后仍能看到完整折叠组
+            int start = Math.Max(0, hist.Count - 400);
             for (int i = start; i < hist.Count; i++)
             {
                 WebLogItem it = MakeLogItem(hist[i], null);
@@ -12916,6 +12968,7 @@ static class CsUi
                         sb.Append(",\"size\":").Append(it.Size);
                         if (it.IsImage) sb.Append(",\"img\":true");
                         if (!string.IsNullOrEmpty(it.ImgGroup)) sb.Append(",\"gid\":\"").Append(JsonEsc(it.ImgGroup)).Append("\"");
+                        if (it.ImgTotal > 0) sb.Append(",\"gtotal\":").Append(it.ImgTotal);
                     }
                     sb.Append('}');
                 }
@@ -12945,11 +12998,12 @@ static class CsUi
             return m;
         }
 
-        static CsMessage AddPhoneFile(string finalName, long size, string localPath)
+        static CsMessage AddPhoneFile(string finalName, long size, string localPath, string imgGroup, int imgTotal, int imgIndex)
         {
             CsMessage m = new CsMessage();
             m.Type = "FileDone"; m.From = "phone"; m.To = CsNet.Uid(); m.Group = "self";
             m.FileName = finalName; m.FileSize = size; m.Name = "手机"; m.Time = DateTime.Now;
+            m.ImgGroup = imgGroup ?? ""; m.ImgTotal = imgTotal; m.ImgIndex = imgIndex;
             m.Extra = "arc:手机传书";
             m.Id = Guid.NewGuid().ToString("N");
             CsStore.Add(m);
@@ -13072,6 +13126,11 @@ static class CsUi
                     if (!File.Exists(part)) continue;
                     UploadTask t = new UploadTask();
                     t.Id = id; t.Fingerprint = fp; t.Size = size; t.Name = CleanName(lines[2]);
+                    if (lines.Length > 3) t.GroupId = lines[3] ?? "";
+                    int gt = 0, gi = -1;
+                    if (lines.Length > 4) int.TryParse(lines[4], out gt);
+                    if (lines.Length > 5) int.TryParse(lines[5], out gi);
+                    t.GroupTotal = gt; t.GroupIndex = gi;
                     t.PartPath = part; t.MetaPath = mp;
                     t.Offset = Math.Min(size, new FileInfo(part).Length);
                     uploads[id] = t;
@@ -13082,10 +13141,25 @@ static class CsUi
             return null;
         }
 
-        static string UploadInit(string rawName, long size, string fp)
+        static void SaveUploadMeta(UploadTask t)
+        {
+            try
+            {
+                File.WriteAllText(t.MetaPath, t.Fingerprint + "\n" + t.Size + "\n" + t.Name
+                    + "\n" + (t.GroupId ?? "") + "\n" + t.GroupTotal + "\n" + t.GroupIndex, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        static string UploadInit(string rawName, long size, string fp, string groupId, int groupTotal, int groupIndex)
         {
             if (size < 0) size = 0;
             if (fp.Length > 200) fp = fp.Substring(0, 200);
+            groupId = (groupId ?? "").Trim();
+            if (groupId.Length > 64) groupId = groupId.Substring(0, 64);
+            if (groupTotal > 100) groupTotal = 100;
+            if (groupTotal < 2 || groupId.Length == 0) { groupId = ""; groupTotal = 0; groupIndex = -1; }
+            else if (groupIndex < 0) groupIndex = 0;
             string name = CleanName(rawName);
             UploadTask t;
             lock (gate)
@@ -13097,13 +13171,14 @@ static class CsUi
                     string dir = UploadDir();
                     t = new UploadTask();
                     t.Id = id; t.Name = name; t.Fingerprint = fp; t.Size = size;
+                    t.GroupId = groupId; t.GroupTotal = groupTotal; t.GroupIndex = groupIndex;
                     t.PartPath = Path.Combine(dir, id + ".part");
                     t.MetaPath = Path.Combine(dir, id + ".meta");
                     t.Offset = 0;
                     try
                     {
                         if (!File.Exists(t.PartPath)) using (File.Create(t.PartPath)) { }
-                        File.WriteAllText(t.MetaPath, fp + "\n" + size + "\n" + name, new UTF8Encoding(false));
+                        SaveUploadMeta(t);
                     }
                     catch { }
                     uploads[id] = t;
@@ -13111,6 +13186,8 @@ static class CsUi
                 else
                 {
                     t.Name = name;
+                    t.GroupId = groupId; t.GroupTotal = groupTotal; t.GroupIndex = groupIndex;
+                    SaveUploadMeta(t);
                     t.Offset = Math.Min(t.Size, File.Exists(t.PartPath) ? new FileInfo(t.PartPath).Length : t.Offset);
                     t.State = "uploading";
                 }
@@ -13204,7 +13281,7 @@ static class CsUi
                     t.Offset = t.Size;
                     uploads.Remove(id);
                 }
-                CsMessage m = AddPhoneFile(Path.GetFileName(final), t.Size, final);
+                CsMessage m = AddPhoneFile(Path.GetFileName(final), t.Size, final, t.GroupId, t.GroupTotal, t.GroupIndex);
                 return "{\"ok\":true,\"name\":\"" + JsonEsc(Path.GetFileName(final)) + "\",\"msgId\":\"" + JsonEsc(m.Id) + "\"}";
             }
             catch (Exception ex)
@@ -13443,6 +13520,7 @@ header{flex:0 0 auto;background:#fffdf7;border-bottom:1px solid #e6dcc6;padding:
 .vname{position:absolute;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));text-align:center;color:#fff;opacity:.85;font-size:12.5px;word-break:break-all}
 .gfold{max-width:82%;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:10px 12px;box-shadow:0 2px 8px rgba(120,95,40,.06)}
 .ghead{font-weight:600;font-size:13.5px;color:#8a5a12;cursor:pointer;user-select:none}
+.gprog{font-size:11px;font-weight:400;color:#a08e72;margin-top:3px;line-height:1.35}
 .gbody{display:none;flex-direction:column;gap:8px;margin-top:8px}
 .gfold.open .gbody{display:flex}
 .gfoot{display:none;text-align:center;font-size:12.5px;font-weight:600;color:#a07c30;margin-top:9px;padding-top:7px;border-top:1px dashed #eadfca;cursor:pointer;user-select:none}
@@ -13482,7 +13560,7 @@ textarea#txt:focus{border-color:#c79a45}
 <div id='banner' class='banner'></div>
 <div id='chat'><div class='empty' id='empty'>发条消息，或点左下角 ＋ 发送照片和文件</div></div>
 <div class='inputbar'><button id='plus' class='iconbtn'>＋</button><textarea id='txt' rows='1' placeholder='输入消息…'></textarea><button id='send' class='sendbtn'>发送</button></div>
-<div id='sheet' class='sheet'><h4>发送到电脑</h4><div class='row'><button id='pickPhoto'>照片 / 图片</button><button id='pickFile'>任意文件</button></div></div>
+<div id='sheet' class='sheet'><h4>发送到电脑 · 多张照片默认折叠，一次最多 100 张</h4><div class='row'><button id='pickPhoto'>照片 / 图片</button><button id='pickFile'>任意文件</button></div></div>
 <input type='file' id='fileIn' style='display:none' multiple>
 <div id='viewer' class='viewer' onclick='closeViewer()'><div class='vclose'>×</div><img id='vimg' alt='图片预览'><div class='vname' id='vname'></div></div>
 <div id='mask' class='mask'><div class='box'><h3>连接已断开</h3><p id='maskMsg'>手机与电脑的连接已失效，请重新扫描电脑上的二维码。</p><button class='abtn' onclick='location.reload()'>重新加载</button></div></div>
@@ -13545,7 +13623,8 @@ function buildImageCard(m){
 function imageCard(dir,m,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;w.appendChild(buildImageCard(m));var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(tm);chat.appendChild(w);scrollEnd();}
 function bindPcCard(m,card){var btn=document.createElement('button');btn.className='abtn';btn.textContent='保存到手机';card.querySelector('.actions').appendChild(btn);btn.onclick=function(){savePcFile(m.id,m.name,m.size,card);};bindOpenGesture(card,function(){openPcFile(m);});}
 var photoGroups={};
-function groupCard(m){var g=photoGroups[m.gid];if(!g){hideEmpty();var w=document.createElement('div');w.className='msg pc';var box=document.createElement('div');box.className='gfold';var hd=document.createElement('div');hd.className='ghead';var body=document.createElement('div');body.className='gbody';var ft=document.createElement('div');ft.className='gfoot';ft.textContent='再次合并';hd.onclick=function(){box.classList.toggle('open');hd.textContent=(box.classList.contains('open')?'点击收起显示 · 共 ':'点击展开显示 · 共 ')+g.n+' 张图片';scrollEnd();};ft.onclick=function(){box.classList.remove('open');hd.textContent='点击展开显示 · 共 '+g.n+' 张图片';};box.appendChild(hd);box.appendChild(body);box.appendChild(ft);w.appendChild(box);var tm=document.createElement('span');tm.className='time';tm.textContent=m.t||'';w.appendChild(tm);chat.appendChild(w);g={box:box,hd:hd,body:body,n:0};photoGroups[m.gid]=g;}g.n++;g.hd.textContent=(g.box.classList.contains('open')?'点击收起显示 · 共 ':'点击展开显示 · 共 ')+g.n+' 张图片';if(m.img){g.body.appendChild(buildImageCard(m));}else{var c=buildFileCard(m);g.body.appendChild(c);bindPcCard(m,c);}scrollEnd();}
+function updatePhotoGroup(g){var tot=g.total||g.n;g.hd.textContent=(g.box.classList.contains('open')?'点击收起显示 · 共 ':'点击展开显示 · 共 ')+tot+' 张图片';if(g.prog)g.prog.textContent=(g.dir==='me'?'已发送 ':'已接收 ')+g.done+'/'+tot;}
+function groupCard(m){var g=photoGroups[m.gid];if(!g){hideEmpty();var w=document.createElement('div');w.className='msg '+(m.dir==='me'?'me':'pc');var box=document.createElement('div');box.className='gfold';var hd=document.createElement('div');hd.className='ghead';var prog=document.createElement('div');prog.className='gprog';var body=document.createElement('div');body.className='gbody';var ft=document.createElement('div');ft.className='gfoot';ft.textContent='再次合并';hd.onclick=function(){box.classList.toggle('open');updatePhotoGroup(g);scrollEnd();};ft.onclick=function(){box.classList.remove('open');updatePhotoGroup(g);};box.appendChild(hd);box.appendChild(prog);box.appendChild(body);box.appendChild(ft);w.appendChild(box);var tm=document.createElement('span');tm.className='time';tm.textContent=m.t||'';w.appendChild(tm);chat.appendChild(w);g={box:box,hd:hd,prog:prog,body:body,n:0,done:0,total:0,dir:m.dir==='me'?'me':'pc'};photoGroups[m.gid]=g;}if(m.gtotal&&m.gtotal>g.total)g.total=m.gtotal;g.n++;g.done=g.n;updatePhotoGroup(g);if(m.img){g.body.appendChild(buildImageCard(m));}else{var c=buildFileCard(m);g.body.appendChild(c);bindPcCard(m,c);}scrollEnd();}
 function setCard(c,done,pct,status,hasBar){var bar=c.querySelector('.bar'),pc=c.querySelector('.pc'),st=c.querySelector('.st');if(bar)bar.style.display=hasBar?'block':'none';if(pc)pc.textContent=done?pct+'%':'';if(st)st.textContent=status;scrollEnd();}
 function postText(){var box=document.getElementById('txt'),v=box.value.trim();if(!v)return;box.value='';box.style.height='38px';api('/api/text',{method:'POST',body:v}).then(function(r){if(r.status==403){disconnected();return;}if(!r.ok){bubble('me','发送失败，请重试','');}}).catch(function(){bubble('me','连接失败，请确认电脑窗口仍打开','');});}
 document.getElementById('send').onclick=postText;
@@ -13560,35 +13639,43 @@ document.getElementById('disc').onclick=function(){api('/api/disconnect',{method
 /* ===== 手机 → 电脑：分块上传 + 断点续传 ===== */
 function pendingGet(){try{return JSON.parse(localStorage.getItem('lan_pending')||'null');}catch(e){return null;}}
 function pendingSet(o){try{if(o)localStorage.setItem('lan_pending',JSON.stringify(o));else localStorage.removeItem('lan_pending');}catch(e){}}
-function uploadCard(f){hideEmpty();var w=document.createElement('div');w.className='msg me';var c=document.createElement('div');c.className='fcard';
+function isImgFile(f){return isImgName(f&&f.name)||/^image\/(jpeg|jpg|png|gif|bmp|webp)$/i.test(String((f&&f.type)||''));}
+function groupQuery(meta){if(!meta||!meta.gid)return '';return '&gid='+encodeURIComponent(meta.gid)+'&gtotal='+(meta.total||0)+'&gidx='+(meta.idx||0);}
+function pendingStore(fp,f,task,meta){var p={fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset};if(meta&&meta.gid){p.gid=meta.gid;p.gtotal=meta.total||0;p.gidx=meta.idx||0;}pendingSet(p);}
+var uploadGroups={};
+function updateUploadGroup(g){var tot=g.total||1;g.hd.textContent=(g.box.classList.contains('open')?'点击收起显示 · 共 ':'点击展开显示 · 共 ')+tot+' 张图片';g.prog.textContent='已发送 '+g.done+'/'+tot;}
+function createUploadGroup(total){hideEmpty();var gid='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);var w=document.createElement('div');w.className='msg me';var box=document.createElement('div');box.className='gfold';var hd=document.createElement('div');hd.className='ghead';var prog=document.createElement('div');prog.className='gprog';var body=document.createElement('div');body.className='gbody';var ft=document.createElement('div');ft.className='gfoot';ft.textContent='再次合并';var g={gid:gid,total:total,done:0,box:box,hd:hd,prog:prog,body:body};hd.onclick=function(){box.classList.toggle('open');updateUploadGroup(g);scrollEnd();};ft.onclick=function(){box.classList.remove('open');updateUploadGroup(g);};box.appendChild(hd);box.appendChild(prog);box.appendChild(body);box.appendChild(ft);w.appendChild(box);var tm=document.createElement('span');tm.className='time';tm.textContent=new Date().toTimeString().slice(0,5);w.appendChild(tm);chat.appendChild(w);updateUploadGroup(g);uploadGroups[gid]=g;return g;}
+function uploadCard(f,group){hideEmpty();var c=document.createElement('div');c.className='fcard';
  var lg=isLarge(f.size);c.innerHTML='<div class=fname>'+esc(f.name)+(lg?'<span class=tag>大文件</span>':'')+'</div><div class=fmeta>'+fmt(f.size)+' · 双击打开</div>'+(lg?'<div class=fwarn>文件较大（'+fmt(f.size)+('' + '），请耐心等待并保持页面在前台')+'</div>':'')+'<div class=bar><i></i></div><div class=fstatus><span class=st>准备上传…</span><span class=pc>0%</span></div><div class=actions><button class=\'abtn ghost\' data-act=pause>暂停</button><button class=\'abtn ghost\' data-act=cancel>取消</button></div>';
- var tm=document.createElement('span');tm.className='time';tm.textContent=new Date().toTimeString().slice(0,5);w.appendChild(c);w.appendChild(tm);chat.appendChild(w);scrollEnd();
+ if(group){group.body.appendChild(c);}else{var w=document.createElement('div');w.className='msg me';var tm=document.createElement('span');tm.className='time';tm.textContent=new Date().toTimeString().slice(0,5);w.appendChild(c);w.appendChild(tm);chat.appendChild(w);}scrollEnd();
  bindOpenGesture(c,function(){if(c._sentImg)return;var u=URL.createObjectURL(f);if(isImgName(f.name)){openViewer(u,f.name);}else{var win=window.open(u,'_blank');if(!win)showBanner('浏览器拦截了打开窗口，请允许弹窗后重试',6000);}setTimeout(function(){try{URL.revokeObjectURL(u);}catch(e){}},60000);});
  return c;}
 function upgradeUploadCardToImage(card,f){
- if(!isImgName(f.name))return;
+ if(!isImgFile(f))return;
  var url=URL.createObjectURL(f),im=document.createElement('img');im.src=url;im.alt=f.name;im.title='点击预览';
  im.onclick=function(e){if(e&&e.stopPropagation)e.stopPropagation();openViewer(url,f.name);};
  var meta=document.createElement('div');meta.className='imgmeta';var nm=document.createElement('span');nm.className='imgn';nm.textContent='已发送到电脑 · '+(f.name||'');meta.appendChild(nm);
  card.className='imgcard';card.innerHTML='';card.appendChild(im);card.appendChild(meta);card._sentImg=true;
 }
+function finishUpload(task,card,f,st,bar,pc){bar.style.width='100%';pc.textContent='100%';st.textContent='已发送到电脑'+(isLarge(f.size)?' · 大文件传输完成':'');card.querySelectorAll('.abtn').forEach(function(b){b.disabled=true;});if(task.meta&&task.meta.g&&!task.counted){task.counted=true;task.meta.g.done++;updateUploadGroup(task.meta.g);}upgradeUploadCardToImage(card,f);}
 function bindPause(btn,task,st){btn.onclick=function(){task.paused=!task.paused;btn.textContent=task.paused?'继续':'暂停';st.textContent=task.paused?'已暂停':'继续上传…';};}
-async function uploadOne(f){
- var card=uploadCard(f),task={paused:false,cancel:false,id:'',offset:0};
+async function uploadOne(f,meta){
+ meta=meta||{};
+ var card=uploadCard(f,meta.g),task={paused:false,cancel:false,id:'',offset:0,meta:meta};
  var bar=card.querySelector('.bar i'),pc=card.querySelector('.pc'),st=card.querySelector('.st');
  var pauseBtn=card.querySelector('[data-act=pause]');bindPause(pauseBtn,task,st);
  card.querySelector('[data-act=cancel]').onclick=function(){task.cancel=true;task.paused=false;if(task.id)api('/api/upload/cancel?id='+encodeURIComponent(task.id),{method:'POST'}).catch(function(){});pendingSet(null);st.textContent='已取消';bar.style.width='0%';pc.textContent='0%';this.disabled=true;};
  function paint(){var p=task.offset>=f.size?100:Math.floor(task.offset*100/f.size);bar.style.width=p+'%';pc.textContent=p+'%';if(isLarge(f.size)){}}
  function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
- var fp=f.name+'|'+f.size+'|'+f.lastModified;
+ var fp=f.name+'|'+f.size+'|'+f.lastModified,gq=groupQuery(meta);
  if(isLarge(f.size))largeTip(f.size);
  try{
-  var r=await api('/api/upload/init?name='+encodeURIComponent(f.name)+'&size='+f.size+'&fp='+encodeURIComponent(fp),{method:'POST'});
+  var r=await api('/api/upload/init?name='+encodeURIComponent(f.name)+'&size='+f.size+'&fp='+encodeURIComponent(fp)+gq,{method:'POST'});
   if(r.status==403){disconnected();return;}
   var j=await r.json();if(!j.ok)throw new Error('init');
   task.id=j.id;task.offset=j.offset||0;paint();
   if(task.offset>0)st.textContent='从 '+Math.floor(task.offset*100/f.size)+'% 继续上传…';else st.textContent='上传中…';
-  pendingSet({fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset});
+  pendingStore(fp,f,task,meta);
   var lastT=Date.now(),lastB=task.offset;
   while(task.offset<f.size){
    if(task.cancel)return;
@@ -13599,7 +13686,7 @@ async function uploadOne(f){
    if(rr.status==403){disconnected();return;}
    var jj=await rr.json();
    if(!jj.ok){if(jj.error==='disk_full'){st.textContent='电脑磁盘空间不足，已暂停';task.paused=true;card.querySelector('[data-act=pause]').textContent='继续';continue;}throw new Error(jj.error||'chunk');}
-   task.offset=jj.nextOffset;task.retry=0;paint();pendingSet({fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset});
+   task.offset=jj.nextOffset;task.retry=0;paint();pendingStore(fp,f,task,meta);
    var now=Date.now();if(now-lastT>=500){var sp=(task.offset-lastB)/(now-lastT)*1000;var left=Math.max(0,Math.ceil((f.size-task.offset)/Math.max(1,sp)));st.textContent='上传中 · '+fmt(sp)+'/s'+(left>0?' · 剩余 '+left+' 秒':'');lastT=now;lastB=task.offset;}
   }
   st.textContent='正在确认…';
@@ -13607,29 +13694,28 @@ async function uploadOne(f){
   if(rc.status==403){disconnected();return;}
   var jc=await rc.json();if(!jc.ok)throw new Error('complete');
   if(jc.msgId)seenId[jc.msgId]=1;
-  pendingSet(null);bar.style.width='100%';pc.textContent='100%';st.textContent='已发送到电脑'+(isLarge(f.size)?' · 大文件传输完成':'');
-  card.querySelectorAll('.abtn').forEach(function(b){b.disabled=true;});
-  upgradeUploadCardToImage(card,f);
+  pendingSet(null);finishUpload(task,card,f,st,bar,pc);
  }catch(e){
   if(task.cancel)return;
-  await uploadResume(task,f,card,paint,st,bar,pc);
+  await uploadResume(task,f,card,paint,st,bar,pc,meta);
  }
 }
-async function uploadResume(task,f,card,paint,st,bar,pc){
- var fp=f.name+'|'+f.size+'|'+f.lastModified,pb=card.querySelector('[data-act=pause]');
+async function uploadResume(task,f,card,paint,st,bar,pc,meta){
+ meta=meta||task.meta||{};
+ var fp=f.name+'|'+f.size+'|'+f.lastModified,gq=groupQuery(meta),pb=card.querySelector('[data-act=pause]');
  function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
  for(var attempt=0;attempt<3;attempt++){
   if(task.cancel)return;
   try{
    st.textContent='网络中断，正在从断点重试 ('+(attempt+1)+'/3)…';await sleep(1200);
    if(task.cancel)return;
-   var r=await api('/api/upload/init?name='+encodeURIComponent(f.name)+'&size='+f.size+'&fp='+encodeURIComponent(fp),{method:'POST'});
+   var r=await api('/api/upload/init?name='+encodeURIComponent(f.name)+'&size='+f.size+'&fp='+encodeURIComponent(fp)+gq,{method:'POST'});
    if(r.status==403){disconnected();return;}
    if(!r.ok)throw 0;
    var j=await r.json();if(!j.ok)throw 0;
    task.id=j.id;task.offset=j.offset||0;paint();
    st.textContent=task.offset>0?'从 '+Math.floor(task.offset*100/f.size)+'% 继续上传…':'继续上传…';
-   pendingSet({fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset});
+   pendingStore(fp,f,task,meta);
    while(task.offset<f.size){
     if(task.cancel)return;
     if(task.paused){await sleep(250);continue;}
@@ -13642,15 +13728,13 @@ async function uploadResume(task,f,card,paint,st,bar,pc){
      if(jj.error==='disk_full'){st.textContent='电脑磁盘空间不足，已暂停';task.paused=true;pb.textContent='继续';continue;}
      throw 1;
     }
-    task.offset=jj.nextOffset;paint();pendingSet({fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset});
+    task.offset=jj.nextOffset;paint();pendingStore(fp,f,task,meta);
    }
    st.textContent='正在确认…';
    var rc=await api('/api/upload/complete?id='+encodeURIComponent(task.id),{method:'POST'});
    if(rc.status==403){disconnected();return;}
    var jc=await rc.json();if(!jc.ok)throw 2;
-   if(jc.msgId)seenId[jc.msgId]=1;pendingSet(null);bar.style.width='100%';pc.textContent='100%';st.textContent='已发送到电脑'+(isLarge(f.size)?' · 大文件传输完成':'');
-   card.querySelectorAll('.abtn').forEach(function(b){b.disabled=true;});
-   upgradeUploadCardToImage(card,f);
+   if(jc.msgId)seenId[jc.msgId]=1;pendingSet(null);finishUpload(task,card,f,st,bar,pc);
    return;
   }catch(e){
    if(task.cancel)return;
@@ -13659,13 +13743,19 @@ async function uploadResume(task,f,card,paint,st,bar,pc){
  }
  st.textContent='传输中断，已保存进度 '+(Math.floor(task.offset*100/Math.max(1,f.size))||0)+'%，点「继续」重试';
  pb.disabled=false;pb.textContent='继续';
- pb.onclick=function(){bindPause(pb,task,st);task.paused=false;st.textContent='重新连接断点…';uploadResume(task,f,card,paint,st,bar,pc);};
+ pb.onclick=function(){bindPause(pb,task,st);task.paused=false;st.textContent='重新连接断点…';uploadResume(task,f,card,paint,st,bar,pc,meta);};
 }
 var pending=null;
+function splitPhotoBatch(files){var imgs=[],others=[];for(var i=0;i<files.length;i++){var f=files[i];if(isImgFile(f))imgs.push(f);else others.push(f);}if(imgs.length>100){showBanner('一次最多传 100 张照片，已保留前 100 张',6000);imgs=imgs.slice(0,100);}return {imgs:imgs,others:others};}
+async function uploadBatch(files){
+ var sp=splitPhotoBatch(files);
+ if(sp.imgs.length>1){var g=createUploadGroup(sp.imgs.length);for(var i=0;i<sp.imgs.length;i++){await uploadOne(sp.imgs[i],{gid:g.gid,total:g.total,idx:i,g:g});}}
+ else if(sp.imgs.length===1){await uploadOne(sp.imgs[0],null);}
+ for(var j=0;j<sp.others.length;j++){await uploadOne(sp.others[j],null);}
+}
 function queueFiles(files){if(!files||!files.length)return;
- if(pending){var pf=null;for(var i=0;i<files.length;i++){var f=files[i],fp=f.name+'|'+f.size+'|'+f.lastModified;if(fp===pending.fp){pf=f;break;}}pendingSet(null);pending=null;if(pf)uploadOne(pf);else{showBanner('重新选择的文件与上次不一致，已按新文件重新传输',4000);uploadSeries(files);}return;}
- uploadSeries(files);}
-async function uploadSeries(files){for(var i=0;i<files.length;i++){await uploadOne(files[i]);}}
+ if(pending){var pf=null;for(var i=0;i<files.length;i++){var f=files[i],fp=f.name+'|'+f.size+'|'+f.lastModified;if(fp===pending.fp){pf=f;break;}}var pm=pending.gid?{gid:pending.gid,total:pending.gtotal||0,idx:pending.gidx||0,g:null}:null;pendingSet(null);pending=null;if(pf)uploadOne(pf,pm);else{showBanner('重新选择的文件与上次不一致，已按新文件重新传输',4000);uploadBatch(files);}return;}
+ uploadBatch(files);}
 document.getElementById('fileIn').addEventListener('change',function(){var fs=Array.prototype.slice.call(this.files||[]);this.value='';queueFiles(fs);});
 
 /* ===== 电脑 → 手机：Range 分块下载 + 断点续传 + 百分比 ===== */
@@ -13731,11 +13821,11 @@ function handleMsg(m){
  if(seenId[m.id])return;seenId[m.id]=1;
  if(m.kind==='text'){bubble(m.dir==='me'?'me':'pc',m.text,m.t);return;}
  if(m.kind==='file'){
+  if(m.gid){if(uploadGroups[m.gid])return;groupCard(m);return;}
   if(m.dir==='me'){ // 自己刚上传完的文件（刷新/重连后回显）
    if(m.img){imageCard('me',m,m.t);return;}
    var c=fileCard('me',m,m.t);c.querySelector('.bar').style.display='none';c.querySelector('.pc').textContent='';c.querySelector('.st').textContent='已发送到电脑';c.querySelector('.actions').innerHTML='<span class=\'tag\'>已发送</span>';return;
   }
-  if(m.gid){groupCard(m);return;}
   if(m.img){imageCard('pc',m,m.t);return;}
   var card=fileCard('pc',m,m.t);
   bindPcCard(m,card);
@@ -14065,22 +14155,132 @@ else{
         Panel chatHost;
         CsChatForm chatView;
         string currentConv = "self";
+        Panel listSplit;                    // 左侧会话列表右侧的拖动分隔条
+        bool listSplitDrag, listSplitHot;
+        bool mainLayoutBusy;                  // 正在 LayoutMain 中改宽度，避免 content.Resize 重复触发 Relayout
+        int listDragTargetW;                  // 拖动分隔条时的最新目标宽度（鼠标事件合并后取最终值）
+        int listDragLastTick;
+        Panel listDragCover;                  // 向左收窄时补在聊天区右侧的遮罩，避免露出主窗底色
+        Panel listDragPreview;                // 拖动期间覆盖整个左侧面板的轻量预览层（固定最大宽度，由聊天区遮挡露出）
+        Bitmap listDragBodyBmp;               // 预览层底图（搜索行以下：会话树快照 + 底色），列表未变化时跨多次拖动复用
+        int listDragBodyW, listDragBodyH;
+        bool listDragSnapshotDirty = true;    // 会话树内容/选中项变化后需要重建快照
+        bool listDragPreviewSettling;         // 已松手但预览层暂留，等待短延迟把真实会话树同步换回（反复拖动时直接复用预览）
+        System.Windows.Forms.Timer listDragSettleTick;
+        int listDragW;                        // 当前可见会话栏宽度（预览层裁切与搜索行自绘用）
+        Bitmap listDragPlusBmp;               // 拖动预览层使用的加号按钮快照（拖动开始时抓取一次）
+        bool compactSide;                   // 会话列表拖窄时的纯头像窄栏
+        int listSplitStartX, listSplitStartW;
+        ToolTip listSplitTip;
         System.Windows.Forms.Timer lanTick;
         string lanLastStatusKey = "";
         string lanLastNodeKey = "";
 
-        // ---------- 贴边自动隐藏 ----------
-        const int AutoPeek = 6;          // 收起后仍露在屏幕顶部的高度
-        const int AutoHideDelay = 650;   // 鼠标移开后多久收起
-        bool autoHide;
-        bool autoHidden;
-        int autoDockTop;
-        int autoDockLeft;
-        int autoAnimTo;
         bool menuOpen;
-        System.Windows.Forms.Timer autoAnim;
-        System.Windows.Forms.Timer autoWatch;
-        DateTime autoLeftAt = DateTime.MinValue;
+        System.Windows.Forms.Timer compSettleTick;   // 显示后延迟切回普通样式，等 Shown/首帧绘制完成
+
+        // ---------- 显示/隐藏首帧处理：合成样式防白块马赛克 ----------
+        // 创建时加 WS_EX_COMPOSITED，显示时先原生预显示再做正常 Show，首帧完整呈现；
+        // 显示稳定后同步切回普通样式（避免合成样式拖慢拖动/悬停），隐藏到托盘前再加回，
+        // 这样每次从托盘唤起都由系统合成完整一帧，不出现白块马赛克。
+        const int WS_EX_COMPOSITED = 0x02000000;
+        const int WM_SETREDRAW = 0x000B;
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+        static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+        static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                System.Windows.Forms.CreateParams cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_COMPOSITED;
+                return cp;
+            }
+        }
+
+        // 启动空闲预热：提前创建窗口句柄与子控件，首次打开省去建窗耗时
+        public void PrewarmHandle()
+        {
+            try { if (!IsDisposed) { IntPtr h = Handle; } } catch { }
+        }
+
+        public void ShowSmooth()
+        {
+            bool wasHidden = !Visible;
+            if (wasHidden)
+            {
+                if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+                try
+                {
+                    IntPtr h = Handle;
+                    // 先原生显示（保持尺寸/位置/层级，不抢焦点），让系统在合成缓冲里完成整窗绘制
+                    SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0040);
+                }
+                catch { }
+            }
+            Show();
+            if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+            BringToFront();
+            Activate();
+            if (wasHidden)
+            {
+                // 延后一小段等消息循环跑完 Shown/首屏刷新，再切回普通样式；期间合成样式保证不出现白块马赛克
+                if (compSettleTick == null)
+                {
+                    compSettleTick = new System.Windows.Forms.Timer();
+                    compSettleTick.Interval = 70;
+                    compSettleTick.Tick += delegate
+                    {
+                        try { compSettleTick.Stop(); } catch { }
+                        try { SettleCompositedForOpen(); } catch { }
+                    };
+                }
+                compSettleTick.Stop();
+                compSettleTick.Start();
+            }
+        }
+
+        // 显示完成后同步关闭合成样式，并整窗同步重绘一次（避免切回普通样式时聊天区短暂空白）
+        void SettleCompositedForOpen()
+        {
+            if (IsDisposed || !IsHandleCreated || !Visible) return;
+            int ex = GetWindowLong(Handle, -20);
+            if ((ex & WS_EX_COMPOSITED) == 0) return;
+            SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            SetWindowLong(Handle, -20, ex & ~WS_EX_COMPOSITED);
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0027);   // NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+            SendMessage(Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+            RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0020); // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW|FRAME
+            // 内嵌聊天区是独立子窗体（含自绘扫码卡片等），再单独整窗同步重绘一次，避免切回普通样式后局部空白
+            try { if (chatView != null && !chatView.IsDisposed && chatView.IsHandleCreated) RedrawWindow(chatView.Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0020); } catch { }
+        }
+
+        // 隐藏前在可见状态下加回合成样式并同步重绘，让下一次显示已具备完整合成缓冲
+        void PrepareCompositedForHide()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            int ex = GetWindowLong(Handle, -20);
+            if ((ex & WS_EX_COMPOSITED) != 0) return;
+            SetWindowLong(Handle, -20, ex | WS_EX_COMPOSITED);
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0027);
+            RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0020);
+        }
+
+        public void HideForTray()
+        {
+            try { if (compSettleTick != null) compSettleTick.Stop(); } catch { }
+            try { if (Visible) PrepareCompositedForHide(); } catch { }
+            Hide();
+        }
+
         public CsMainForm()
         {
             Text = I18n.T("pageChuanshu");
@@ -14106,6 +14306,10 @@ else{
             FormClosed += delegate
             {
                 try { lanTick.Stop(); lanTick.Dispose(); } catch { }
+                try { if (compSettleTick != null) { compSettleTick.Stop(); compSettleTick.Dispose(); compSettleTick = null; } } catch { }
+                try { if (listDragSettleTick != null) { listDragSettleTick.Stop(); listDragSettleTick.Dispose(); listDragSettleTick = null; } } catch { }
+                try { if (listDragBodyBmp != null) { listDragBodyBmp.Dispose(); listDragBodyBmp = null; } } catch { }
+                try { if (listDragPlusBmp != null) { listDragPlusBmp.Dispose(); listDragPlusBmp = null; } } catch { }
                 try { CsWebInbox.Changed -= LanChanged; } catch { }
                 try { CsWebInbox.Stop(); } catch { }
             };
@@ -14130,7 +14334,6 @@ else{
                 }
                 CsService.OnPeersChanged -= SafeRefresh; CsShellMenu.Sync(false);
             };
-            Activated += delegate { if (autoHidden) AutoShow(); };
             Shown += delegate
             {
                 CsUi.HideTitleIcon(this);
@@ -14140,7 +14343,6 @@ else{
                 CsStore.LoadUi();
                 try { RefreshContacts(); SelectConvNode(currentConv); } catch { }
                 BeginInvoke((MethodInvoker)delegate { try { AttachSkinButtonToTitleBar(); } catch { } });
-                if (CsStore.PanAutoHide) SetAutoHide(true);
                 // 新手引导：仅首次打开传书弹一次
                 if (!AppData.CsOnboarded)
                     BeginInvoke(new MethodInvoker(delegate { using (CsOnboardForm ob = new CsOnboardForm()) ob.ShowDialog(this); }));
@@ -14235,11 +14437,10 @@ else{
             try { if (chatView != null && !chatView.IsDisposed) chatView.RefreshLanUi(); } catch { }
         }
 
-        // 关闭时留在托盘：隐藏窗口，托盘图标继续接收消息
+        // 关闭时留在托盘：隐藏窗口，托盘图标继续接收消息（不再弹托盘气泡提醒）
         void HideToTray()
         {
-            Hide();
-            try { if (TrayApp.Current != null) TrayApp.Current.ShowToast(I18n.T("pageChuanshu"), I18n.T("csCloseTrayTip")); } catch { }
+            HideForTray();
         }
 
         // 关闭时退出整个应用（托盘、方格一起退出）
@@ -14251,125 +14452,6 @@ else{
                 else Application.Exit();
             }
             catch { try { Application.Exit(); } catch { } }
-        }
-
-        // ================= 贴边自动隐藏 =================
-        // 开：窗口贴到屏幕最上沿；鼠标移开一会儿就滑上去，只留 6px 在屏幕边；
-        //     鼠标移到屏幕顶部这一条上，再滑下来。
-        public void SetAutoHide(bool on)
-        {
-            autoHide = on;
-            CsStore.PanAutoHide = on;
-            CsStore.SaveUi();
-            if (on)
-            {
-                autoHidden = false;
-                StartPosition = FormStartPosition.Manual;
-                Rectangle scr = Screen.FromControl(this).Bounds;
-                autoDockTop = scr.Top;
-                autoDockLeft = Math.Max(scr.Left + 8, Math.Min(Left, scr.Right - Width - 8));
-                Left = autoDockLeft;
-                Top = autoDockTop;
-                if (autoWatch == null)
-                {
-                    autoWatch = new System.Windows.Forms.Timer();
-                    autoWatch.Interval = 120;
-                    autoWatch.Tick += AutoWatchTick;
-                }
-                autoWatch.Start();
-            }
-            else
-            {
-                if (autoWatch != null) autoWatch.Stop();
-                if (autoAnim != null) autoAnim.Stop();
-                Rectangle scr = Screen.FromControl(this).Bounds;
-                if (autoHidden || Top < scr.Top)
-                {
-                    autoHidden = false;
-                    autoLeftAt = DateTime.MinValue;
-                    autoDockTop = scr.Top;
-                    autoDockLeft = Math.Max(scr.Left, Math.Min(Left, scr.Right - Width));
-                    Left = autoDockLeft;
-                    Top = scr.Top;
-                }
-            }
-        }
-
-        void AutoAnimTo(int top)
-        {
-            autoAnimTo = top;
-            if (autoAnim == null)
-            {
-                autoAnim = new System.Windows.Forms.Timer();
-                autoAnim.Interval = 15;
-                autoAnim.Tick += AutoAnimTick;
-            }
-            autoAnim.Start();
-        }
-
-        void AutoAnimTick(object s, EventArgs e)
-        {
-            int d = autoAnimTo - Top;
-            if (Math.Abs(d) <= 5) { Top = autoAnimTo; autoAnim.Stop(); return; }
-            int step = Math.Max(6, Math.Abs(d) / 3);
-            Top += d > 0 ? step : -step;
-        }
-
-        bool InPeekZone(Point p)
-        {
-            Rectangle scr = Screen.FromControl(this).Bounds;
-            // 屏幕最上沿一条，横向放宽一点，鼠标扫过去就能带出来
-            return p.Y <= scr.Top + 4 && p.X >= Left - 80 && p.X <= Right + 80;
-        }
-
-        void AutoWatchTick(object s, EventArgs e)
-        {
-            if (!autoHide || !Visible || WindowState != FormWindowState.Normal) return;
-            if (menuOpen || Modal || Control.MouseButtons != MouseButtons.None) return;
-            Point p = Cursor.Position;
-            if (autoHidden)
-            {
-                if (InPeekZone(p)) AutoShow();
-                return;
-            }
-            bool inside = Bounds.Contains(p) || InPeekZone(p);
-            if (inside)
-            {
-                autoLeftAt = DateTime.MinValue;
-                if (autoAnim == null || !autoAnim.Enabled)
-                {
-                    Rectangle scr = Screen.FromControl(this).Bounds;
-                    autoDockLeft = Left;
-                    // 只记录完整可见的位置，绝不把滑出动画中途的负坐标记成停靠点
-                    autoDockTop = Math.Max(scr.Top, Top);
-                }
-                return;
-            }
-            if (autoLeftAt == DateTime.MinValue) autoLeftAt = DateTime.Now;
-            else if ((DateTime.Now - autoLeftAt).TotalMilliseconds >= AutoHideDelay) AutoHideNow();
-        }
-
-        void AutoHideNow()
-        {
-            if (!autoHide || autoHidden) return;
-            if (autoAnim != null && autoAnim.Enabled) autoAnim.Stop();
-            autoHidden = true;
-            Rectangle scr = Screen.FromControl(this).Bounds;
-            if (autoDockTop < scr.Top || autoDockTop > scr.Bottom - Dpi.S(60)) autoDockTop = scr.Top;
-            autoDockLeft = Math.Max(scr.Left, Math.Min(autoDockLeft, scr.Right - Width));
-            AutoAnimTo(scr.Top - Height + AutoPeek);
-        }
-
-        void AutoShow()
-        {
-            if (!autoHidden) return;
-            autoHidden = false;
-            autoLeftAt = DateTime.MinValue;
-            Rectangle scr = Screen.FromControl(this).Bounds;
-            if (autoDockTop < scr.Top || autoDockTop > scr.Bottom - Dpi.S(60)) autoDockTop = scr.Top;
-            autoDockLeft = Math.Max(scr.Left, Math.Min(autoDockLeft, scr.Right - Width));
-            Left = autoDockLeft;
-            AutoAnimTo(autoDockTop);
         }
 
         public static void ApplyWeather()
@@ -14597,19 +14679,378 @@ else{
             ChuanShu.RefreshWidgets();
         }
 
+        // 调整主窗左侧会话列表宽度：最小可收成只显示头像的窄栏，最大保证聊天区至少 420px
+        void SetMainListWidth(int px, bool save)
+        {
+            if (rail == null) return;
+            int minW = Dpi.S(64);
+            int maxW = Math.Max(minW, ClientSize.Width - rail.Width - Dpi.S(420));
+            int v = Math.Max(minW, Math.Min(maxW, px));
+            AppData.CsMainListW = v;
+            if (listSplitDrag) { ApplyListDragWidth(v); return; }   // 拖动中走轻量路径，松手后再完整重排
+            if (content != null) content.SuspendLayout();
+            bool suspendChat = chatHost != null && !listSplitDrag;
+            if (suspendChat) chatHost.SuspendLayout();
+            try
+            {
+                LayoutMain();
+                Relayout();
+            }
+            finally
+            {
+                if (suspendChat) chatHost.ResumeLayout(true);
+                if (content != null) content.ResumeLayout(false);
+            }
+            if (tree != null) tree.Invalidate();
+            if (listSplit != null) listSplit.Invalidate();
+            if (save) AppData.SaveSettings();
+        }
+
+        // 拖动预览层：用一个自绘面板按当前宽度显示左侧面板（会话树用拖动开始时抓取的最大宽度快照 + 顶部搜索行动态绘制），
+        // 拖动中不重排/重绘真实搜索控件与会话树，既避免卡顿也避免旧聊天画面残留成马赛克
+        void PaintListDragPreview(object sender, PaintEventArgs e)
+        {
+            if (listDragPreview == null) return;
+            Graphics g = e.Graphics;
+            Rectangle clip = e.ClipRectangle;
+            int topH = searchPanel != null ? searchPanel.Height : 0;
+            if (listDragBodyBmp != null && clip.Bottom > topH)
+            {
+                int y0 = Math.Max(clip.Top, topH);
+                Rectangle src = new Rectangle(clip.X, y0, clip.Width, clip.Bottom - y0);
+                src = Rectangle.Intersect(new Rectangle(0, 0, listDragBodyBmp.Width, listDragBodyBmp.Height), src);
+                if (src.Width > 0 && src.Height > 0)
+                    g.DrawImage(listDragBodyBmp, src, src, GraphicsUnit.Pixel);
+            }
+            if (topH <= 0 || clip.Top >= topH) return;
+            int w = listDragW > 0 ? listDragW : listDragPreview.Width;
+            using (SolidBrush wb = new SolidBrush(FQ.White))
+                g.FillRectangle(wb, 0, 0, Math.Max(0, w), topH);
+            int fx = Dpi.S(10), fy = Dpi.S(9);
+            int fw = Math.Max(0, w - Dpi.S(10) - Dpi.S(48)), fh = Dpi.S(28);
+            if (fw >= 8 && fh >= 8)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(fx, fy, fw - 1, fh - 1);
+                using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(13)))
+                {
+                    using (SolidBrush b = new SolidBrush(FQ.FieldBg)) g.FillPath(b, p);
+                    using (Pen pen = new Pen(FQ.FieldLine, 1f)) g.DrawPath(pen, p);
+                }
+                g.SmoothingMode = SmoothingMode.Default;
+                string txt = searchBox != null ? (searchBox.Text ?? "") : "";
+                bool empty = txt.Length == 0;
+                Font tf = empty && searchHint != null ? searchHint.Font
+                    : (searchBox != null ? searchBox.Font : Font);
+                if (empty) txt = searchHint != null && !string.IsNullOrEmpty(searchHint.Text)
+                    ? searchHint.Text : I18n.T("csSearchAll");
+                Color tc = empty ? FQ.Hint : FQ.Text;
+                int tx = fx + Dpi.S(empty ? 12 : 11);
+                Rectangle tr = new Rectangle(tx, fy, Math.Max(8, fw - (tx - fx) - Dpi.S(10)), fh);
+                TextRenderer.DrawText(g, txt, tf, tr, tc,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            }
+            if (listDragPlusBmp != null)
+            {
+                int px = w - Dpi.S(42), py = Dpi.S(9);
+                g.DrawImage(listDragPlusBmp, px, py, listDragPlusBmp.Width, listDragPlusBmp.Height);
+            }
+        }
+
+        void ShowListDragPreview(int startW)
+        {
+            if (compactSide || searchPanel == null || content == null || tree == null) return;
+            int oy = Chrome.TitleH(this);
+            int h = Math.Max(1, ClientSize.Height - oy);
+            int maxList = Math.Max(Dpi.S(64), ClientSize.Width - rail.Width - Dpi.S(420));
+            int bw = Math.Max(1, Math.Max(maxList, startW));
+            int topH = searchPanel.Height;
+            // 快照只在不显示/会话变化、选中项变化或窗口尺寸变化时重建；反复拖动直接复用同一张底图
+            bool needBuild = listDragBodyBmp == null || listDragSnapshotDirty
+                || listDragBodyW != bw || listDragBodyH != h;
+            if (needBuild)
+            {
+                listDragPreviewSettling = false;
+                if (listDragBodyBmp != null) { try { listDragBodyBmp.Dispose(); } catch { } listDragBodyBmp = null; }
+                try
+                {
+                    Bitmap body = new Bitmap(bw, h);
+                    using (Graphics g = Graphics.FromImage(body))
+                    {
+                        g.Clear(FQ.Body);
+                        using (SolidBrush wb = new SolidBrush(FQ.White)) g.FillRectangle(wb, 0, 0, bw, topH);
+                        int bpx = Dpi.S(8);
+                        if (bpx > 0)
+                            using (SolidBrush pb = new SolidBrush(FQ.Panel))
+                                g.FillRectangle(pb, 0, Math.Max(0, h - bpx), bw, bpx);
+                        int tw = tree.Width, th = tree.Height;
+                        if (tw > 0 && th > 0)
+                        {
+                            using (Bitmap tb = new Bitmap(tw, th))
+                            {
+                                tree.DrawToBitmap(tb, new Rectangle(0, 0, tw, th));
+                                g.DrawImage(tb, tree.Left, tree.Top);
+                            }
+                        }
+                    }
+                    listDragBodyBmp = body;
+                    listDragBodyW = bw; listDragBodyH = h;
+                    listDragSnapshotDirty = false;
+                }
+                catch { listDragBodyBmp = null; }
+            }
+            if (listDragPreview == null)
+            {
+                listDragPreview = new BufferedPanel();
+                listDragPreview.BackColor = FQ.Body;
+                listDragPreview.Paint += PaintListDragPreview;
+                // 松手后预览层短暂停留等待收尾：鼠标一移到列表/搜索区域就先完成切换，避免挡住接下来的点击
+                listDragPreview.MouseMove += delegate
+                {
+                    if (listDragPreviewSettling && !listSplitDrag) SettleListDragNow();
+                };
+                listDragPreview.MouseDown += delegate
+                {
+                    if (listDragPreviewSettling && !listSplitDrag) SettleListDragNow();
+                };
+                Controls.Add(listDragPreview);
+            }
+            if (plusBtn != null)
+            {
+                if (listDragPlusBmp == null || listDragPlusBmp.Width != plusBtn.Width || listDragPlusBmp.Height != plusBtn.Height)
+                {
+                    if (listDragPlusBmp != null) { try { listDragPlusBmp.Dispose(); } catch { } }
+                    listDragPlusBmp = new Bitmap(Math.Max(1, plusBtn.Width), Math.Max(1, plusBtn.Height));
+                    try { plusBtn.DrawToBitmap(listDragPlusBmp, new Rectangle(0, 0, listDragPlusBmp.Width, listDragPlusBmp.Height)); } catch { }
+                }
+            }
+            bool wasVisible = listDragPreview.Visible;
+            int oldDragW = listDragW;
+            Rectangle wantBounds = new Rectangle(rail.Width, oy, bw, h);
+            int newDragW = Math.Max(1, startW);
+            bool sameVisual = wasVisible && oldDragW == newDragW && listDragPreview.Bounds == wantBounds;
+            listDragW = newDragW;
+            if (listDragPreview.Bounds != wantBounds) listDragPreview.SetBounds(wantBounds.X, wantBounds.Y, wantBounds.Width, wantBounds.Height);
+            if (!wasVisible)
+            {
+                listDragPreview.Visible = true;
+                listDragPreview.BringToFront();
+            }
+            if (!sameVisual) PaintDragRectNow(listDragPreview, new Rectangle(0, 0, listDragW, h));
+            // 真实搜索行/会话树保留在预览层下方（不隐藏，避免触发布局区重绘）；聊天区仍压在预览层之上
+            if (chatHost != null) chatHost.BringToFront();
+        }
+
+        void HideListDragPreview()
+        {
+            if (listDragPreview != null && listDragPreview.Visible) listDragPreview.Visible = false;
+            // 保留 listDragBodyBmp 供下一次拖动直接复用；重建或窗口关闭时再释放
+            listDragW = 0;
+        }
+
+        // 松手/丢失捕获后：撤掉预览层，把真实搜索行与会话树同步重绘到最终宽度，避免闪回旧画面
+        void FinishListDragVisual()
+        {
+            listDragPreviewSettling = false;
+            HideListDragPreview();
+            if (content != null && content.IsHandleCreated) { content.Invalidate(); content.Update(); }
+            if (!compactSide && searchPanel != null && searchPanel.Visible)
+                PaintDragRectNow(searchPanel, new Rectangle(0, 0, searchPanel.Width, searchPanel.Height));
+            if (tree != null && tree.IsHandleCreated) { tree.Invalidate(); tree.Update(); }
+        }
+
+        // 松手后不立刻同步重绘真实会话树，而是让预览层停留一小段时间；期间再次拖动直接复用预览，反复拖动不再反复卡顿
+        void ScheduleListDragSettle()
+        {
+            if (listDragSettleTick == null)
+            {
+                listDragSettleTick = new System.Windows.Forms.Timer();
+                listDragSettleTick.Interval = 160;
+                listDragSettleTick.Tick += delegate
+                {
+                    try { listDragSettleTick.Stop(); } catch { }
+                    SettleListDragNow();
+                };
+            }
+            listDragSettleTick.Stop();
+            listDragSettleTick.Start();
+        }
+
+        void SettleListDragNow()
+        {
+            if (listDragSettleTick != null) { try { listDragSettleTick.Stop(); } catch { } }
+            if (!listDragPreviewSettling) return;
+            FinishListDragVisual();
+        }
+
+        // 结束一次拖动：先用预览层保持最终画面并立即完成聊天区/容器布局，真实会话树的同步重绘延后到停手短暂空闲后，
+        // 这样连续快速拖动不会在每次松手时卡在整棵会话树与头像的重绘上。
+        void EndListDrag(bool saveSettings)
+        {
+            if (rail == null || content == null) return;
+            if (listDragCover != null) listDragCover.Visible = false;
+            int target = listDragTargetW;
+            if (!compactSide && listDragPreview != null && listDragPreview.Visible)
+            {
+                int appliedW = chatHost != null ? chatHost.Left - rail.Width : target;
+                if (appliedW != target) ApplyListDragWidth(target);   // 补齐最后一帧被节流掉的宽度
+            }
+            bool canDefer = !compactSide && listDragPreview != null && listDragPreview.Visible;
+            int minW = Dpi.S(64);
+            int maxW = Math.Max(minW, ClientSize.Width - rail.Width - Dpi.S(420));
+            int clamped = Math.Max(minW, Math.Min(maxW, target));
+            SetMainListWidth(clamped, false);
+            if (canDefer && !compactSide)
+            {
+                listDragTargetW = clamped;
+                listDragPreviewSettling = true;
+                ScheduleListDragSettle();
+            }
+            else
+            {
+                FinishListDragVisual();
+            }
+            if (chatHost != null) { chatHost.BringToFront(); chatHost.Invalidate(true); }
+            listSplit.BringToFront();
+            listSplit.Invalidate();
+            if (tree != null) tree.Invalidate();
+            if (saveSettings) AppData.SaveSettings();
+        }
+
+        // 同步重绘拖动中让出的矩形区域：连续拖动时 WM_PAINT 容易被鼠标消息饿死，只 Invalidate 会让旧聊天画面残留在左栏顶部形成马赛克，
+        // 这里只对刚露出的条带/顶部搜索行做局部同步刷新，代价很小。
+        static void PaintDragRectNow(Control c, Rectangle r)
+        {
+            if (c == null || c.IsDisposed || !c.Visible || !c.IsHandleCreated) return;
+            Rectangle cr = new Rectangle(0, 0, c.Width, c.Height);
+            r = Rectangle.Intersect(cr, r);
+            if (r.Width <= 0 || r.Height <= 0) return;
+            c.Invalidate(r, false);
+            c.Update();
+            for (int i = 0; i < c.Controls.Count; i++)
+            {
+                Control ch = c.Controls[i];
+                if (ch == null || !ch.Visible) continue;
+                Rectangle inter = Rectangle.Intersect(ch.Bounds, r);
+                if (inter.Width <= 0 || inter.Height <= 0) continue;
+                PaintDragRectNow(ch, new Rectangle(inter.X - ch.Left, inter.Y - ch.Top, inter.Width, inter.Height));
+            }
+        }
+
+        // 拖动分隔条期间的轻量布局：只改左侧会话栏宽度、平移分隔条和聊天区、维护右侧补边遮罩；
+// 不重排会话树节点结构、不改聊天区宽度（避免触发聊天界面整块重排），松手后再完整定宽。
+        void ApplyListDragWidth(int listW)
+        {
+            if (rail == null || content == null) return;
+            listDragTargetW = listW;
+            int oy = Chrome.TitleH(this);
+            int h = Math.Max(0, ClientSize.Height - oy);
+            int oldChatLeft = chatHost != null ? chatHost.Left : rail.Width + listW;
+            int oldListW = oldChatLeft - rail.Width;
+            if (!compactSide && listDragPreview != null && listDragPreview.Visible)
+                listDragW = listW;
+            // 内容容器和会话树在拖动开始前已按最大可拖宽度预铺，拖动中完全不动它们；
+            // 让前置的聊天区窗口随分隔条水平平移，用遮挡/露出左栏预览层来实现会话栏实时伸缩，避免每帧重排整块左栏。
+            if (listSplit != null) listSplit.Left = rail.Width + listW - Dpi.S(3);
+            if (chatHost != null)
+            {
+                int chatLeft = rail.Width + listW;
+                if (chatHost.Left != chatLeft) chatHost.Left = chatLeft;
+            }
+            if (listDragCover != null && chatHost != null)
+            {
+                int rightGap = ClientSize.Width - (chatHost.Left + chatHost.Width);
+                if (rightGap > 0)
+                {
+                    listDragCover.SetBounds(chatHost.Right, oy, rightGap, h);
+                    if (!listDragCover.Visible) listDragCover.Visible = true;
+                    PaintDragRectNow(listDragCover, new Rectangle(0, 0, listDragCover.Width, listDragCover.Height));
+                }
+                else if (listDragCover.Visible) listDragCover.Visible = false;
+            }
+            if (!compactSide && listDragPreview != null && listDragPreview.Visible)
+            {
+                // 预览层固定最大宽度不移动：只同步重绘右端变化的一小条（旧/新加号+搜索框右圆角）与左栏新露出的条带
+                int topH = searchPanel != null ? searchPanel.Height : 0;
+                int minW = Math.Min(oldListW, listW);
+                int tx0 = Math.Max(0, minW - Dpi.S(48));
+                int tw = listW - tx0;
+                if (topH > 0 && tw > 0)
+                    listDragPreview.Invalidate(new Rectangle(tx0, 0, tw, topH), false);
+                if (listW > oldListW)
+                {
+                    int bx = Math.Max(0, oldListW);
+                    int bwp = Math.Min(listDragPreview.Width, listW) - bx;
+                    int bh = listDragPreview.Height - topH;
+                    if (bwp > 0 && bh > 0)
+                        listDragPreview.Invalidate(new Rectangle(bx, topH, bwp, bh), false);
+                }
+                listDragPreview.Update();
+            }
+            if (compactSide && listW > oldListW)
+            {
+                // 窄栏模式没有搜索行与快照预览，仍走真实会话树的局部条带刷新
+                int sx = Math.Max(0, oldListW);
+                int sw = Math.Min(content.Width, listW) - sx;
+                if (sw > 0) PaintDragRectNow(content, new Rectangle(sx, 0, sw, content.Height));
+            }
+            if (listSplit != null) { listSplit.Invalidate(); listSplit.Update(); }
+        }
+
         void LayoutMain()
         {
             if (rail == null || content == null) return;
             // Chrome 自绘标题条占顶部 34px；绝对定位重排时必须留出，否则资料头部被标题条盖住
             int oy = Chrome.TitleH(this);
             int h = Math.Max(0, ClientSize.Height - oy);
-            rail.SetBounds(0, oy, rail.Width, h);
-            int listW = Dpi.S(296);
-            int maxList = Math.Max(Dpi.S(200), ClientSize.Width - rail.Width - Dpi.S(420));
+            Rectangle railR = new Rectangle(0, oy, rail.Width, h);
+            if (rail.Bounds != railR) rail.SetBounds(0, oy, rail.Width, h);
+            int defList = Dpi.S(296);
+            int minList = Dpi.S(64);
+            int maxList = Math.Max(minList, ClientSize.Width - rail.Width - Dpi.S(420));
+            int listW = AppData.CsMainListW > 0 ? AppData.CsMainListW : defList;
+            if (listW < minList) listW = minList;
             if (listW > maxList) listW = maxList;
-            content.Bounds = new Rectangle(rail.Width, oy, listW, h);
-            if (chatHost != null)
-                chatHost.SetBounds(rail.Width + listW, oy, Math.Max(0, ClientSize.Width - rail.Width - listW), h);
+            mainLayoutBusy = true;
+            try { content.Bounds = new Rectangle(rail.Width, oy, listW, h); }
+            finally { mainLayoutBusy = false; }
+            if (chatHost != null && !listSplitDrag)
+            {
+                int chatW = Math.Max(0, ClientSize.Width - rail.Width - listW);
+                chatHost.SetBounds(rail.Width + listW, oy, chatW, h);
+            }
+            else if (listSplitDrag && listDragCover != null && chatHost != null)
+            {
+                // 拖动期间聊天区保持原宽度、只随分隔条水平平移；向左收窄时右侧露出的缝隙用聊天背景遮罩补齐，
+                // 松手后再对聊天区做一次完整重排和重绘
+                int rightGap = Math.Max(0, ClientSize.Width - (rail.Width + listW + chatHost.Width));
+                if (rightGap > 0)
+                {
+                    listDragCover.SetBounds(rail.Width + listW + chatHost.Width, oy, rightGap, h);
+                    if (!listDragCover.Visible) listDragCover.Visible = true;
+                }
+                else if (listDragCover.Visible) listDragCover.Visible = false;
+            }
+            if (listSplit != null)
+            {
+                int sw = Dpi.S(8);
+                listSplit.SetBounds(rail.Width + listW - Dpi.S(3), oy, sw, h);
+                if (listSplit.Parent != null && listSplit.Parent.Controls.GetChildIndex(listSplit) != 0) listSplit.BringToFront();
+            }
+            bool compactNow = listW <= Dpi.S(170);
+            // 拖动过程中不切换窄栏：窄栏要从分组树重建列表，留到松手后一次性切换，避免拖到阈值处卡一下
+            if (!listSplitDrag && compactNow != compactSide)
+            {
+                compactSide = compactNow;
+                if (tree != null)
+                {
+                    // 窄栏里去掉分组连接线和加减号，避免头像左侧出现残留树线
+                    tree.ShowLines = !compactNow;
+                    tree.ShowRootLines = !compactNow;
+                    tree.ShowPlusMinus = !compactNow;
+                    if (tree.Nodes.Count > 0) RefreshContacts();
+                }
+            }
             if (skinBtn != null && skinBtn.Parent == null) { try { AttachSkinButtonToTitleBar(); } catch { } }
         }
 
@@ -14653,9 +15094,21 @@ else{
             header.Width = w;
             search.Top = 0;
             search.Width = w;
-            int top = search.Height;
-            bottom.SetBounds(0, h - Dpi.S(8), w, Dpi.S(8));
-            tree.SetBounds(Dpi.S(6), top + Dpi.S(6), w - Dpi.S(12), h - top - Dpi.S(8) - Dpi.S(12));
+            if (compactSide)
+            {
+                // 窄栏模式只保留会话头像，隐藏搜索条和底部留白
+                if (search.Visible) search.Visible = false;
+                if (bottom.Visible) bottom.Visible = false;
+                tree.SetBounds(Dpi.S(4), Dpi.S(4), Math.Max(Dpi.S(20), w - Dpi.S(8)), Math.Max(Dpi.S(20), h - Dpi.S(8)));
+            }
+            else
+            {
+                if (!search.Visible) search.Visible = true;
+                if (!bottom.Visible) bottom.Visible = true;
+                int top = search.Height;
+                bottom.SetBounds(0, h - Dpi.S(8), w, Dpi.S(8));
+                tree.SetBounds(Dpi.S(6), top + Dpi.S(6), w - Dpi.S(12), h - top - Dpi.S(8) - Dpi.S(12));
+            }
 
             if (headAvatar != null) headAvatar.Visible = false;
             if (nameLab != null) nameLab.Visible = false;
@@ -14831,7 +15284,7 @@ else{
             title.AutoSize = false; title.BackColor = FQ.Card; title.ForeColor = FQ.Text;
             title.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
             title.Text = "个人信息"; title.TextAlign = ContentAlignment.MiddleLeft;
-            title.SetBounds(Dpi.S(14), Dpi.S(8), w - Dpi.S(52), Dpi.S(24));
+            title.SetBounds(Dpi.S(14), Dpi.S(8), w - Dpi.S(134), Dpi.S(24));
             f.Controls.Add(title);
 
             Label close = new Label();
@@ -14847,6 +15300,50 @@ else{
             av.Location = new Point(Dpi.S(14), Dpi.S(40));
             av.SetAvatar(self.Name, self.Avatar, self.AvatarData, self.AvatarKey, false, "");
             f.Controls.Add(av);
+
+            // 头像支持点击更换：打开统一头像选择器（内置头像 / 上传自定义 / 恢复默认）
+            bool pickingAvatar = false;
+            EventHandler openAvatarPicker = null;
+            openAvatarPicker = delegate
+            {
+                if (pickingAvatar) return;
+                pickingAvatar = true;
+                try
+                {
+                    using (AvatarPickerForm picker = new AvatarPickerForm())
+                    {
+                        if (picker.ShowDialog(f) != DialogResult.OK) return;
+                    }
+                    CsPeer me2 = CsStore.SelfPeer();
+                    av.SetAvatar(me2.Name, me2.Avatar, me2.AvatarData, me2.AvatarKey, false, "");
+                    av.Invalidate();
+                    try { ChuanShu.RefreshProfile(); } catch { }
+                }
+                finally
+                {
+                    pickingAvatar = false;
+                    if (!f.IsDisposed && f.Visible)
+                    {
+                        try { f.Activate(); } catch { }
+                    }
+                }
+            };
+            av.Cursor = Cursors.Hand;
+            av.Click += openAvatarPicker;
+            ToolTip avTip = new ToolTip();
+            avTip.SetToolTip(av, I18n.T("csChangeAvatar"));
+            av.Tag = avTip;
+
+            Label changeAv = new Label();
+            changeAv.AutoSize = false; changeAv.BackColor = FQ.Card; changeAv.ForeColor = FQ.Accent;
+            changeAv.Font = new Font("Microsoft YaHei", 8.5f);
+            changeAv.Text = I18n.T("csChangeAvatar"); changeAv.TextAlign = ContentAlignment.MiddleCenter;
+            changeAv.Cursor = Cursors.Hand;
+            changeAv.SetBounds(w - Dpi.S(116), Dpi.S(8), Dpi.S(78), Dpi.S(24));
+            changeAv.Click += openAvatarPicker;
+            changeAv.MouseEnter += delegate { changeAv.ForeColor = FQ.Text; };
+            changeAv.MouseLeave += delegate { changeAv.ForeColor = FQ.Accent; };
+            f.Controls.Add(changeAv);
 
             Label nm = new Label();
             nm.AutoSize = false; nm.AutoEllipsis = true; nm.BackColor = FQ.Card;
@@ -14935,7 +15432,8 @@ else{
             if (fx + w > scr.Right - 8) fx = scr.Right - w - 8;
             if (fy + h > scr.Bottom - 8) fy = Math.Max(scr.Top + 8, scr.Bottom - h - 8);
             f.Location = new Point(fx, fy);
-            f.Deactivate += delegate { f.Close(); };
+            // 头像选择器打开期间暂停“失焦即关闭”，选完头像后回到个人信息弹窗
+            f.Deactivate += delegate { if (!pickingAvatar) f.Close(); };
             f.FormClosed += delegate
             {
                 if (profilePopup == f) profilePopup = null;
@@ -14968,12 +15466,8 @@ else{
                 AddItem(m, I18n.T("csWeatherCity") + wc, delegate { SetWeatherCity(); });
             AddItem(m, I18n.T("csProfile"), delegate { ChuanShu.OpenProfile(); });
             AddItem(m, I18n.T("csFriendMgr"), delegate { ChuanShu.OpenFriendManager(); });
-            AddItem(m, I18n.T("csBroadcast"), delegate { PromptBroadcast(); });
             AddItem(m, I18n.T("csNewGroup"), delegate { NewGroup(); });
-            ToolStripMenuItem ah = new ToolStripMenuItem(I18n.T("csDockHide"));
-            ah.Checked = autoHide;
-            ah.Click += delegate { SetAutoHide(!autoHide); };
-            m.Items.Add(ah);
+            AddItem(m, I18n.T("csBroadcast"), delegate { PromptBroadcast(); });
             AddItem(m, I18n.T("csExit"), delegate { ChuanShu.ExitCs(); });
             Ui.StyleMenuLight(m);   // 左下角菜单固定白底深字，不与深色偏好面板一起变黑
             m.Closed += delegate { menuOpen = false; };
@@ -15228,7 +15722,7 @@ else{
             header.Controls.Add(headToggleBtn);
 
             // 搜索行：QQ 式浅灰圆角输入条 + 右侧加号
-            searchPanel = new Panel();
+            searchPanel = new BufferedPanel();
             searchPanel.Location = new Point(0, 0); searchPanel.Height = Dpi.S(46); searchPanel.BackColor = FQ.White;
             content.Controls.Add(searchPanel);
 
@@ -15277,7 +15771,7 @@ else{
             tabs.Visible = false;
 
             // 列表
-            tree = new TreeView();
+            tree = new BufferedTreeView();
             tree.DrawMode = TreeViewDrawMode.OwnerDrawText;   // S2：QQ 式自绘行（头像+状态点+昵称+签名）
             tree.ItemHeight = Dpi.S(48);
             tree.Indent = Dpi.S(14);
@@ -15293,6 +15787,7 @@ else{
             {
                 if ((e.Node.Tag as string) == "root:groups") groupsTreeCollapsed = false;
             };
+            tree.AfterSelect += delegate { listDragSnapshotDirty = true; };
             tree.MouseDown += delegate(object s, MouseEventArgs e)
             {
                 TreeNode hit = HitNodeAt(e.X, e.Y);
@@ -15313,18 +15808,154 @@ else{
             tree.ContextMenuStrip = menu;
             content.Controls.Add(tree);
 
-            bottomPanel = new Panel();
+            bottomPanel = new BufferedPanel();
             bottomPanel.BackColor = FQ.Panel;
             content.Controls.Add(bottomPanel);
 
             // 右侧聊天区容器（嵌入式聊天窗由 InitHubChat 装入）
-            chatHost = new Panel();
+            chatHost = new BufferedPanel();
             chatHost.BackColor = FQ.White;
             Controls.Add(chatHost);
 
-            Resize += delegate { LayoutMain(); Relayout(); };
+            // 会话列表右侧拖动分隔条：左右拖调整列表宽度，双击恢复默认宽度
+            listSplit = new BufferedPanel();
+            listSplit.BackColor = FQ.Body;
+            listSplit.Cursor = Cursors.SizeWE;
+            listSplit.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                Graphics g = pe.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                int sw = listSplit.Width, sh = listSplit.Height;
+                int lineX = Dpi.S(3);
+                bool active = listSplitHot || listSplitDrag;
+                using (Pen p = new Pen(active ? FQ.Accent : FQ.Border, Math.Max(1, Dpi.S(active ? 2 : 1))))
+                    g.DrawLine(p, lineX, 0, lineX, sh);
+                int cw = Dpi.S(4), chh = Dpi.S(38);
+                Rectangle r = new Rectangle((sw - cw) / 2, (sh - chh) / 2, cw, chh);
+                using (GraphicsPath gp = BubblePanel.RoundRect(r, Dpi.S(2)))
+                using (SolidBrush b = new SolidBrush(active ? FQ.Accent : Color.FromArgb(190, 196, 206)))
+                    g.FillPath(b, gp);
+            };
+            listSplit.MouseEnter += delegate { listSplitHot = true; listSplit.Invalidate(); };
+            listSplit.MouseLeave += delegate { listSplitHot = false; listSplit.Invalidate(); };
+            listSplit.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                // 上一次松手后的短暂停留期间再次按下：直接复用仍在显示的预览层与快照，不重建、不先做整树重绘
+                if (listDragPreviewSettling)
+                {
+                    if (listDragSettleTick != null) { try { listDragSettleTick.Stop(); } catch { } }
+                    listDragPreviewSettling = false;
+                }
+                listSplitDrag = true;
+                listSplitHot = true;
+                listSplitStartX = Cursor.Position.X;
+                listSplitStartW = content.Width;
+                listDragTargetW = content.Width;
+                listDragLastTick = 0;
+                // 左侧内容容器、会话树、搜索栏全部按最大可拖宽度预铺，拖动过程中不再改动它们，
+                // 由前置的聊天区窗口随分隔条平移来遮挡/露出，避免每帧重绘整块左栏
+                int maxList = Math.Max(Dpi.S(64), ClientSize.Width - rail.Width - Dpi.S(420));
+                if (content != null)
+                {
+                    int oy0 = Chrome.TitleH(this);
+                    int h0 = Math.Max(0, ClientSize.Height - oy0);
+                    mainLayoutBusy = true;
+                    try { content.SetBounds(rail.Width, oy0, maxList, h0); }
+                    finally { mainLayoutBusy = false; }
+                }
+                if (tree != null)
+                {
+                    int wideTree = Math.Max(Dpi.S(20), maxList - Dpi.S(compactSide ? 8 : 12));
+                    if (tree.Width < wideTree) tree.SetBounds(tree.Left, tree.Top, wideTree, tree.Height);
+                    if (!compactSide && bottomPanel != null && bottomPanel.Width < maxList) bottomPanel.Width = maxList;
+                }
+                ShowListDragPreview(listSplitStartW);
+                if (listDragCover == null)
+                {
+                    listDragCover = new BufferedPanel();
+                    listDragCover.Visible = false;
+                    listDragCover.Paint += delegate(object cs, PaintEventArgs cpe)
+                    {
+                        // 聊天区顶部标题条是白底，其余是聊天皮肤底色；遮罩按同样配色，收缩时右侧补边不突兀
+                        int hh = Dpi.S(76);
+                        if (hh > 0)
+                        {
+                            using (SolidBrush wb = new SolidBrush(FQ.White))
+                                cpe.Graphics.FillRectangle(wb, 0, 0, listDragCover.Width, Math.Min(hh, listDragCover.Height));
+                        }
+                    };
+                    Controls.Add(listDragCover);
+                }
+                listDragCover.BackColor = ChatSkin.Current.Body;
+                listDragCover.Visible = false;
+                // 层次：聊天区压住预铺的左侧内容（决定会话栏可见宽度），遮罩补右侧缝隙，分隔条始终最上
+                if (chatHost != null) chatHost.BringToFront();
+                listDragCover.BringToFront();
+                listSplit.BringToFront();
+                listSplit.Capture = true;
+                listSplit.Invalidate();
+                if (tree != null) tree.Invalidate();
+            };
+            listSplit.MouseMove += delegate
+            {
+                if (!listSplitDrag) return;
+                int dx = Cursor.Position.X - listSplitStartX;
+                listDragTargetW = listSplitStartW + dx;
+                // 合并高频鼠标事件：约 60fps 刷新左侧列表与聊天区位置（聊天区只平移不改宽），松手后一次性定宽
+                int now = Environment.TickCount;
+                if (listDragLastTick != 0 && unchecked(now - listDragLastTick) < 12) return;
+                listDragLastTick = now;
+                SetMainListWidth(listDragTargetW, false);
+            };
+            listSplit.MouseUp += delegate
+            {
+                if (!listSplitDrag) return;
+                listSplitDrag = false;
+                if (listSplit.Capture) listSplit.Capture = false;
+                EndListDrag(true);
+            };
+            listSplit.MouseCaptureChanged += delegate
+            {
+                if (!listSplit.Capture)
+                {
+                    bool wasDrag = listSplitDrag;
+                    listSplitDrag = false;
+                    if (listDragCover != null) listDragCover.Visible = false;
+                    if (wasDrag) EndListDrag(true);
+                    listSplit.Invalidate();
+                }
+            };
+            listSplit.DoubleClick += delegate
+            {
+                if (listDragSettleTick != null) { try { listDragSettleTick.Stop(); } catch { } }
+                if (listDragPreviewSettling) { listDragPreviewSettling = false; HideListDragPreview(); }
+                listDragSnapshotDirty = true;
+                AppData.CsMainListW = 0;
+                LayoutMain();
+                Relayout();
+                if (tree != null) tree.Invalidate();
+                AppData.SaveSettings();
+            };
+            Controls.Add(listSplit);
+            listSplit.BringToFront();
+            listSplitTip = new ToolTip();
+            listSplitTip.SetToolTip(listSplit, I18n.T("csListGripTip"));
+
+            Resize += delegate
+            {
+                if (listDragSettleTick != null) { try { listDragSettleTick.Stop(); } catch { } }
+                if (listDragPreviewSettling && !listSplitDrag)
+                {
+                    listDragPreviewSettling = false;
+                    HideListDragPreview();
+                }
+                listDragSnapshotDirty = true;
+                LayoutMain();
+                Relayout();
+            };
             LayoutMain();
-            content.Resize += delegate { Relayout(); };
+            content.Resize += delegate { if (!mainLayoutBusy) Relayout(); };
             Relayout();
             PaintRail();
             RefreshHeader();
@@ -15335,8 +15966,8 @@ else{
         {
             if (headPanel == null || searchPanel == null || bottomPanel == null) return;
             LayoutContent(headPanel, searchPanel, bottomPanel);
-            if (tabs != null) tabs.BringToFront();
-            if (tree != null) tree.BringToFront();
+            if (tabs != null && tabs.Parent != null && tabs.Parent.Controls.GetChildIndex(tabs) != 0) tabs.BringToFront();
+            if (tree != null && tree.Parent != null && tree.Parent.Controls.GetChildIndex(tree) != 0) tree.BringToFront();
         }
 
         public void RefreshHeader()
@@ -15424,6 +16055,7 @@ else{
         {
             BackColor = FQ.Body;
             if (content != null) content.BackColor = FQ.Body;
+            if (listSplit != null) { listSplit.BackColor = FQ.Body; listSplit.Invalidate(); }
             if (rail != null) rail.BackColor = FQ.Panel;
             if (headPanel != null) { headPanel.BackColor = FQ.Head; headPanel.Invalidate(); }
             if (searchPanel != null) searchPanel.BackColor = FQ.White;
@@ -15609,6 +16241,8 @@ else{
                 using (SolidBrush sb = new SolidBrush(FQ.Highlight))
                     g.FillRectangle(sb, new Rectangle(b.X, b.Y, tree.Width, b.Height));
 
+            if (compactSide && !leaf) return;
+
             if (!leaf)
             {
                 Color c = e.Node.ForeColor.IsEmpty ? FQ.Hint : e.Node.ForeColor;
@@ -15617,8 +16251,19 @@ else{
                 return;
             }
 
-            int av = Dpi.S(34);
-            Rectangle avR = new Rectangle(b.X + Dpi.S(2), b.Y + (b.Height - av) / 2, av, av);
+            int av = compactSide ? Dpi.S(36) : Dpi.S(34);
+            Rectangle avR;
+            if (compactSide)
+            {
+                // 拖动时树和内容容器都可能临时按最大宽度预铺，以当前可见栏宽居中头像，避免头像被裁到看不见
+                int visListW = listSplitDrag ? listDragTargetW : (content != null ? content.ClientSize.Width : tree.ClientSize.Width);
+                int visW = Math.Min(tree.ClientSize.Width, Math.Max(av, visListW - Dpi.S(8)));
+                avR = new Rectangle(Math.Max(0, (visW - av) / 2), b.Y + (b.Height - av) / 2, av, av);
+            }
+            else
+            {
+                avR = new Rectangle(b.X + Dpi.S(2), b.Y + (b.Height - av) / 2, av, av);
+            }
             Bitmap bmp = null; string name = ""; string sub = ""; bool online = false;
             if (tag == "self")
             {
@@ -15670,6 +16315,23 @@ else{
             using (SolidBrush wb = new SolidBrush(FQ.White)) g.FillEllipse(wb, dotR.X - 1, dotR.Y - 1, dotR.Width + 2, dotR.Height + 2);
             using (SolidBrush db = new SolidBrush(dotc)) g.FillEllipse(db, dotR);
 
+            if (compactSide)
+            {
+                int compactUn = ChuanShu.UnreadOf(ConvOf(tag));
+                if (compactUn > 0)
+                {
+                    string t = compactUn > 99 ? "99+" : compactUn.ToString();
+                    Size sz = TextRenderer.MeasureText(t, fSub);
+                    int bh2 = Dpi.S(16), bw2 = Math.Max(bh2, sz.Width + Dpi.S(5));
+                    Rectangle br2 = new Rectangle(avR.Right - bw2 / 2 - Dpi.S(2), avR.Top - Dpi.S(2), bw2, bh2);
+                    using (GraphicsPath bp = RoundRect(br2, bh2 / 2))
+                    using (SolidBrush bb = new SolidBrush(FQ.Accent)) g.FillPath(bb, bp);
+                    TextRenderer.DrawText(g, t, fSub, br2, Color.White,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+                return;
+            }
+
             int tx = avR.Right + Dpi.S(10);
             Color nameCol = CsStore.IsBlocked(ConvOf(tag)) ? FQ.Hint : FQ.Text;
             TextRenderer.DrawText(g, name, fName, new Point(tx, b.Y + Dpi.S(6)), nameCol, TextFormatFlags.Left | TextFormatFlags.NoPadding);
@@ -15681,14 +16343,13 @@ else{
             else if (tag.StartsWith("p:")) pinnedRow = CsStore.IsPeerPinned(tag.Substring(2));
             else if (tag.StartsWith("g:")) pinnedRow = CsStore.IsGroupPinned(tag.Substring(2));
             int right = tree.ClientSize.Width - Dpi.S(10);
-            if (pinnedRow)
+            if (pinnedRow && !listSplitDrag)
             {
-                string pt = "置顶";
-                Size psz = TextRenderer.MeasureText(pt, fSub);
-                int px = right - psz.Width;
-                TextRenderer.DrawText(g, pt, fSub, new Point(px, b.Y + (b.Height - psz.Height) / 2), FQ.Accent,
-                    TextFormatFlags.Left | TextFormatFlags.NoPadding);
-                right = px - Dpi.S(6);
+                // 置顶标识改为图钉图标；左右拖动调宽期间自动隐藏，松手后恢复
+                int pinS = Dpi.S(18);
+                Rectangle pinR = new Rectangle(right - pinS, b.Y + (b.Height - pinS) / 2, pinS, pinS);
+                DrawPinIcon(g, pinR, FQ.Accent);
+                right = pinR.Left - Dpi.S(6);
             }
 
             int un = ChuanShu.UnreadOf(ConvOf(tag));
@@ -15705,9 +16366,34 @@ else{
             }
         }
 
+        // 置顶图钉图标：斜向 38° 的小图钉，替代原来的「置顶」文字
+        void DrawPinIcon(Graphics g, Rectangle r, Color col)
+        {
+            GraphicsState st = g.Save();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TranslateTransform(r.X + r.Width / 2f, r.Y + r.Height / 2f);
+            g.RotateTransform(38f);
+            float sc = Math.Min(r.Width, r.Height) / 18f;
+            g.ScaleTransform(sc, sc);
+            using (SolidBrush b = new SolidBrush(col))
+            {
+                using (GraphicsPath cap = RoundRect(new Rectangle(-5, -8, 10, 4), 2)) g.FillPath(b, cap);
+                g.FillRectangle(b, -2, -4, 4, 4);
+                using (GraphicsPath collar = RoundRect(new Rectangle(-5, 0, 10, 3), 1)) g.FillPath(b, collar);
+                using (GraphicsPath needle = new GraphicsPath())
+                {
+                    needle.AddPolygon(new PointF[] { new PointF(-1.3f, 3f), new PointF(1.3f, 3f), new PointF(0f, 8f) });
+                    g.FillPath(b, needle);
+                }
+            }
+            g.Restore(st);
+        }
+
         public void RefreshContacts()
         {
             if (tree == null) return;
+            if (listDragPreviewSettling && !listSplitDrag) SettleListDragNow();
+            listDragSnapshotDirty = true;
             RefreshHeader();
             string selKey = TreeNodeKey(tree.SelectedNode);
             string topKey = null;
@@ -15761,13 +16447,21 @@ else{
                 }
                 gr.Expand();
 
-                tree.Nodes.Add(fr);
-                tree.Nodes.Add(gr);
-                if (hits.Count == 0 && ghits.Count == 0)
+                if (compactSide)
                 {
-                    TreeNode none = new TreeNode(I18n.T("csSearchNone"));
-                    none.ForeColor = FQ.Hint;
-                    tree.Nodes.Add(none);
+                    MoveLeafNodes(fr, tree.Nodes);
+                    MoveLeafNodes(gr, tree.Nodes);
+                }
+                else
+                {
+                    tree.Nodes.Add(fr);
+                    tree.Nodes.Add(gr);
+                    if (hits.Count == 0 && ghits.Count == 0)
+                    {
+                        TreeNode none = new TreeNode(I18n.T("csSearchNone"));
+                        none.ForeColor = FQ.Hint;
+                        tree.Nodes.Add(none);
+                    }
                 }
                 tree.EndUpdate();
                 RestoreTreeState(selKey, topKey);
@@ -15874,17 +16568,39 @@ else{
                 }
             }
 
-            tree.Nodes.Add(root);
-            root.ExpandAll();
-            if (mode == 1 && groupsRoot != null)
+            if (compactSide)
             {
-                tree.Nodes.Add(groupsRoot);
-                if (!groupsTreeCollapsed) groupsRoot.Expand();
+                // 窄栏只显示头像：把分组里的叶子会话直接平铺到顶层，去掉分组标题行
+                MoveLeafNodes(root, tree.Nodes);
+                if (mode == 1 && groupsRoot != null) MoveLeafNodes(groupsRoot, tree.Nodes);
+            }
+            else
+            {
+                tree.Nodes.Add(root);
+                root.ExpandAll();
+                if (mode == 1 && groupsRoot != null)
+                {
+                    tree.Nodes.Add(groupsRoot);
+                    if (!groupsTreeCollapsed) groupsRoot.Expand();
+                }
             }
             tree.EndUpdate();
             // 消息列表始终把当前会话保持选中；联系人/搜索模式沿用旧状态
             if (mode == 0 && q.Length == 0) selKey = "t:" + (currentConv == "self" ? "self" : (currentConv.StartsWith("g_") ? "g:" + currentConv : "p:" + currentConv));
             RestoreTreeState(selKey, topKey);
+        }
+
+        // 窄栏模式把分组内的会话节点搬到树顶层，保持原有排序并跳过标题/空占位
+        void MoveLeafNodes(TreeNode source, TreeNodeCollection target)
+        {
+            while (source.Nodes.Count > 0)
+            {
+                TreeNode n = source.Nodes[0];
+                source.Nodes.RemoveAt(0);
+                string tg = n.Tag as string;
+                bool leaf = tg != null && (tg == "self" || tg.StartsWith("p:") || tg.StartsWith("g:"));
+                if (leaf) target.Add(n);
+            }
         }
 
         // S1：QQ 式分组段（可折叠、加粗、带计数）
@@ -17018,6 +17734,7 @@ class CsGroupFilesForm : Form
         bool embedded;                     // 合并主窗右侧嵌入模式：隐藏自带会话栏/关闭键，保留全部聊天与皮肤/形象能力
         // ---------- 传书助手界面（仅 self 会话显示） ----------
         Panel lanCard;
+        bool lanCardWanted;   // 卡片应显示（不用 lanCard.Visible 判断：父窗隐藏时 Visible getter 恒为 false，会把布局算成无卡片）
         PictureBox lanQr;
         Label lanTitle, lanHint, lanAddr, lanState, lanNotice;
         Button lanCopy, lanRefresh, closeBtn;
@@ -17415,6 +18132,7 @@ class CsGroupFilesForm : Form
         static string ImgGroupId(CsMessage m)
         {
             if (m == null || m.Type != "FileDone" || !IsImageFile(m.FileName)) return null;
+            if (!string.IsNullOrEmpty(m.ImgGroup)) return m.ImgGroup;
             string n = m.FileName ?? "";
             if (!n.StartsWith("ig", StringComparison.Ordinal)) return null;
             string[] a = n.Split(new char[] { '_' }, 3);
@@ -17424,10 +18142,18 @@ class CsGroupFilesForm : Form
             return a[0];
         }
 
+        static int ImgGroupTotal(List<CsMessage> grp)
+        {
+            int total = grp == null ? 0 : grp.Count;
+            if (grp != null)
+                foreach (CsMessage m in grp) if (m != null && m.ImgTotal > total) total = m.ImgTotal;
+            return total;
+        }
+
         static string ImageDisplayName(CsMessage m)
         {
             string n = m == null ? "" : (m.FileName ?? "");
-            if (ImgGroupId(m) != null)
+            if (ImgGroupId(m) != null && n.StartsWith("ig", StringComparison.Ordinal))
             {
                 string[] a = n.Split(new char[] { '_' }, 3);
                 if (a.Length == 3) return a[2];
@@ -17457,10 +18183,22 @@ class CsGroupFilesForm : Form
                         while (j < baseRows.Count)
                         {
                             CsMessage mm = baseRows[j].Tag as CsMessage;
+                            if (mm == null && (baseRows[j].Tag as string) == "time")
+                            {
+                                // 同一组照片陆续到达时可能跨过时间分隔胶囊，分组不应被时间行打断
+                                int k = j + 1;
+                                while (k < baseRows.Count && (baseRows[k].Tag as string) == "time") k++;
+                                if (k < baseRows.Count)
+                                {
+                                    CsMessage nm = baseRows[k].Tag as CsMessage;
+                                    if (nm != null && ImgGroupId(nm) == gid && (nm.From == CsNet.Uid()) == mine) { j = k; continue; }
+                                }
+                                break;
+                            }
                             if (ImgGroupId(mm) != gid || (mm != null && (mm.From == CsNet.Uid()) != mine)) break;
                             grp.Add(mm); j++;
                         }
-                        if (grp.Count >= 2) { disp.Add(BuildGroupRow(gid, grp, mine)); i = j; continue; }
+                        if (grp.Count >= 2 || ImgGroupTotal(grp) > 1) { disp.Add(BuildGroupRow(gid, grp, mine)); i = j; continue; }
                     }
                     disp.Add(baseRows[i]); i++;
                 }
@@ -17490,23 +18228,43 @@ class CsGroupFilesForm : Form
             int cell = Dpi.S(74), pad = Dpi.S(6);
             int cardW = Math.Min(Dpi.S(292), Math.Max(Dpi.S(168), maxW - mark - crest));
             int cols = Math.Max(1, Math.Min(4, (cardW - Dpi.S(20)) / (cell + pad)));
-            int rowsN = (msgs.Count + cols - 1) / cols;
-            int headH = Dpi.S(32);
+            // 折叠组可能只收到了一部分照片：标题显示总张数，小字实时显示已发送 / 已接收数量/总数量；
+            // 展开时只渲染已经收到的照片，收到几张就能查看几张，新照片到达后自动刷新。
+            int received = msgs.Count;
+            int total = ImgGroupTotal(msgs);
+            List<CsMessage> shown = new List<CsMessage>(msgs);
+            bool allIdx = received > 0;
+            foreach (CsMessage mm in shown) if (mm == null || mm.ImgIndex < 0) { allIdx = false; break; }
+            if (allIdx)
+                shown.Sort(delegate(CsMessage a, CsMessage b) { return a.ImgIndex.CompareTo(b.ImgIndex); });
+            int rowsN = (received + cols - 1) / cols;
+            int headH = Dpi.S(48);
             int gridH = open ? rowsN * (cell + pad) + pad : 0;
             int footH = open ? Dpi.S(30) : 0;
 
             BubblePanel bubble = new BubblePanel(mine);
             bubble.Size = new Size(cardW + mark + crest, headH + gridH + footH + Dpi.S(10));
             Label head = new Label();
-            head.Text = (open ? I18n.T("csCollapse") : I18n.T("csExpand")) + "   " + I18n.F("csImagesCount", msgs.Count);
+            head.Text = (open ? I18n.T("csCollapse") : I18n.T("csExpand")) + "   " + I18n.F("csImagesCount", total);
             head.ForeColor = mine ? Color.White : FQ.Accent;
             head.BackColor = Color.Transparent;
             head.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
             head.TextAlign = ContentAlignment.MiddleLeft;
             head.Cursor = Cursors.Hand;
-            head.SetBounds(Dpi.S(10) + mark + xoff, Dpi.S(6), bubble.Width - Dpi.S(20) - mark - crest, headH);
+            head.SetBounds(Dpi.S(10) + mark + xoff, Dpi.S(4), bubble.Width - Dpi.S(20) - mark - crest, Dpi.S(22));
             head.Click += delegate { ToggleGroup(gid); };
             bubble.Controls.Add(head);
+            Label prog = new Label();
+            string progLabel = AppData.Lang == "en" ? (mine ? "Sent " : "Received ") : (mine ? "已发送 " : "已接收 ");
+            prog.Text = progLabel + received + "/" + total;
+            prog.ForeColor = mine ? Color.FromArgb(235, 255, 255, 255) : FQ.Hint;
+            prog.BackColor = Color.Transparent;
+            prog.Font = new Font("Microsoft YaHei", 8f);
+            prog.TextAlign = ContentAlignment.MiddleLeft;
+            prog.Cursor = Cursors.Hand;
+            prog.SetBounds(Dpi.S(10) + mark + xoff, Dpi.S(27), bubble.Width - Dpi.S(20) - mark - crest, Dpi.S(16));
+            prog.Click += delegate { ToggleGroup(gid); };
+            bubble.Controls.Add(prog);
             // 折叠状态：整张卡片任意位置点击都能展开
             if (!open)
             {
@@ -17516,9 +18274,9 @@ class CsGroupFilesForm : Form
 
             if (open)
             {
-                for (int k = 0; k < msgs.Count; k++)
+                for (int k = 0; k < shown.Count; k++)
                 {
-                    CsMessage mm = msgs[k];
+                    CsMessage mm = shown[k];
                     string ip = ReceivedImagePath(mm);
                     Bitmap th = ip != null ? LoadThumb(ip, cell) : null;
                     Control cellCtl;
@@ -17539,6 +18297,12 @@ class CsGroupFilesForm : Form
                         lb.Text = I18n.T("csImageTag"); lb.ForeColor = mine ? Color.White : FQ.Text;
                         lb.BackColor = Color.Transparent; lb.TextAlign = ContentAlignment.MiddleCenter;
                         lb.Size = new Size(cell, cell);
+                        if (!string.IsNullOrEmpty(ip))
+                        {
+                            lb.Cursor = Cursors.Hand;
+                            string op2 = ip;
+                            lb.Click += delegate { try { System.Diagnostics.Process.Start(op2); } catch { } };
+                        }
                         cellCtl = lb;
                     }
                     cellCtl.Location = new Point(Dpi.S(10) + xoff + (k % cols) * (cell + pad),
@@ -17559,6 +18323,7 @@ class CsGroupFilesForm : Form
                 bubble.Controls.Add(foot);
             }
             AttachMenu(head, msgs[0]);
+            AttachMenu(prog, msgs[0]);
             AttachMenu(bubble, msgs[0]);
 
             PictureBox av = new PictureBox();
@@ -18131,7 +18896,7 @@ class CsGroupFilesForm : Form
             lanCard.Controls.Add(lanState);
 
             lanHint = new Label();
-            lanHint.Text = "用手机扫码，和电脑互发消息与文件\r\n同一 Wi-Fi 下可用 · 不经过互联网\r\n支持大文件与断点续传";
+            lanHint.Text = "用手机扫码，和电脑互发消息与文件\r\n同一 Wi-Fi 下可用 · 不经过互联网\r\n支持大文件与断点续传 · 单次最大允许传输 100 张照片";
             lanHint.Font = new Font("Microsoft YaHei", 8.5f);
             lanHint.ForeColor = FQ.Hint;
             lanHint.BackColor = Color.Transparent;
@@ -18236,6 +19001,7 @@ class CsGroupFilesForm : Form
             if (lanCard == null || IsDisposed) return;
             if (conv != "self")
             {
+                lanCardWanted = false;
                 if (lanCard.Visible) lanCard.Visible = false;
                 if (lanTasks != null && lanTasks.Visible) lanTasks.SetTasks(null);
                 return;
@@ -18244,6 +19010,7 @@ class CsGroupFilesForm : Form
             bool conn = CsWebInbox.Connected;
             string url = CsWebInbox.Url ?? "";
             bool showCard = !conn;
+            lanCardWanted = showCard;
             lanCard.Visible = showCard;
             // 注意：窗体尚未显示时 lanCard.Visible 的 getter 会返回 false（父链不可见），
             // 不能直接用它判断，否则首次启动跳过二维码与地址渲染，之后也不会再补。
@@ -18283,7 +19050,7 @@ class CsGroupFilesForm : Form
 
         void LayoutLanCard()
         {
-            if (lanCard == null || !lanCard.Visible) return;
+            if (lanCard == null || !lanCardWanted) return;
             int w = lanCard.Width, h = lanCard.Height;
             if (w <= 0 || h <= 0) return;
             int pad = Dpi.S(26);
@@ -18323,7 +19090,7 @@ class CsGroupFilesForm : Form
             if (lanCopy != null) lanCopy.Visible = true;
             if (lanRefresh != null) lanRefresh.Visible = true;
 
-            bool full = h >= Dpi.S(230);   // 极矮卡片收起三行说明，避免与底部折叠按钮重叠
+            bool full = h >= Dpi.S(224);   // 极矮卡片收起说明，避免与底部折叠按钮重叠
             if (lanHint != null) lanHint.Visible = full;
 
             int noticeH = Dpi.S(22);
@@ -18342,10 +19109,13 @@ class CsGroupFilesForm : Form
             int by = Math.Max(Dpi.S(72), foldY - Dpi.S(34));
             if (full)
             {
-                lanTitle.SetBounds(x, Dpi.S(16), rw, Dpi.S(24));
-                lanState.SetBounds(x, Dpi.S(42), rw, Dpi.S(20));
-                lanHint.SetBounds(x, Dpi.S(66), rw, Dpi.S(56));
-                lanAddr.SetBounds(x, Dpi.S(124), rw, Dpi.S(18));
+                lanTitle.SetBounds(x, Dpi.S(12), rw, Dpi.S(24));
+                lanState.SetBounds(x, Dpi.S(38), rw, Dpi.S(20));
+                Size hintSz = TextRenderer.MeasureText(lanHint.Text, lanHint.Font, new Size(rw, Dpi.S(200)), TextFormatFlags.WordBreak);
+                int hintH = Math.Max(Dpi.S(52), hintSz.Height + Dpi.S(2));
+                lanHint.SetBounds(x, Dpi.S(60), rw, hintH);
+                int addrY = Dpi.S(60) + hintH + Dpi.S(4);
+                lanAddr.SetBounds(x, addrY, rw, Dpi.S(18));
             }
             else
             {
@@ -18580,8 +19350,8 @@ class CsGroupFilesForm : Form
             if (centerPanel != null) centerPanel.SetBounds(0, oy + th, w, ch);
             bool lanSelf = (conv == "self");
             int lanCardH = 0, lanTaskH = 0;
-            if (lanSelf && lanCard != null && lanCard.Visible)
-                lanCardH = lanCardCollapsed ? Dpi.S(50) : Math.Min(Dpi.S(278), Math.Max(Dpi.S(150), ch - Dpi.S(64)));
+            if (lanSelf && lanCard != null && lanCardWanted)
+                lanCardH = lanCardCollapsed ? Dpi.S(50) : Math.Min(Dpi.S(224), Math.Max(Dpi.S(150), ch - Dpi.S(64)));
             if (lanSelf && lanTasks != null && lanTasks.Visible) lanTaskH = lanTasks.PreferredHeight();
             if (scroll != null)
             {
@@ -18593,7 +19363,7 @@ class CsGroupFilesForm : Form
                 }
                 int midW = Math.Max(0, w - lw);
                 int topExtra = lanSelf ? (lanCardH + lanTaskH) : 0;
-                if (lanCard != null && lanSelf && lanCard.Visible) lanCard.SetBounds(lw, 0, midW, lanCardH);
+                if (lanCard != null && lanSelf && lanCardWanted) lanCard.SetBounds(lw, 0, midW, lanCardH);
                 if (lanTasks != null && lanSelf) lanTasks.SetBounds(lw, lanCardH, midW, lanTaskH);
                 scroll.SetBounds(lw, topExtra, Math.Max(0, midW), Math.Max(0, ch - topExtra));
                 LayoutLanCard();
@@ -20109,6 +20879,7 @@ class CsGroupFilesForm : Form
                     CsMessage m = new CsMessage();
                     m.Type = "FileDone"; m.From = CsNet.Uid(); m.To = conv;
                     m.FileName = rel; m.Id = Guid.NewGuid().ToString("N"); m.Time = DateTime.Now;
+                    if (fold) { m.ImgGroup = gid; m.ImgTotal = imgs.Count; m.ImgIndex = i; }
                     CsStore.Add(m);
                     if (conv == "self") CsWebInbox.PublishPcFile(m, sendPath, rel);
                 }
