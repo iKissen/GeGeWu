@@ -12478,6 +12478,56 @@ static class CsUi
             return sb.ToString();
         }
 
+        static readonly Dictionary<int, byte[]> emojiCache = new Dictionary<int, byte[]>();
+        static readonly object emojiGate = new object();
+
+        // 手机端网页不能直接绘制私有区矢量表情：按需渲染成 PNG 缓存，再由页面用 <img> 显示
+        static byte[] EmojiPng(int cp)
+        {
+            lock (emojiGate)
+            {
+                byte[] cached;
+                if (emojiCache.TryGetValue(cp, out cached)) return cached;
+                try
+                {
+                    using (Bitmap bmp = new Bitmap(128, 128, PixelFormat.Format32bppArgb))
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        g.Clear(Color.Transparent);
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        EmojiArt.DrawTokenStatic(g, ((char)cp).ToString(), new Rectangle(0, 0, 128, 128));
+                        using (MemoryStream ms = new MemoryStream())
+                        {
+                            bmp.Save(ms, ImageFormat.Png);
+                            byte[] data = ms.ToArray();
+                            if (emojiCache.Count < 1024) emojiCache[cp] = data;
+                            return data;
+                        }
+                    }
+                }
+                catch { return null; }
+            }
+        }
+
+        static void ReplyBytes(NetworkStream ns, int code, string ctype, byte[] data)
+        {
+            try
+            {
+                string reason = code == 200 ? "OK" : code == 404 ? "Not Found" : "Error";
+                string head = "HTTP/1.1 " + code + " " + reason + "\r\n"
+                    + "Content-Type: " + ctype + "\r\n"
+                    + "Content-Length: " + data.Length + "\r\n"
+                    + "Cache-Control: public, max-age=86400\r\n"
+                    + "Connection: close\r\n\r\n";
+                byte[] hb = Encoding.ASCII.GetBytes(head);
+                ns.Write(hb, 0, hb.Length);
+                if (data.Length > 0) ns.Write(data, 0, data.Length);
+                ns.Flush();
+            }
+            catch { }
+        }
+
         static void Reply(NetworkStream ns, int code, string ctype, string body)
         {
             try
@@ -12537,6 +12587,29 @@ static class CsUi
             if (!string.Equals(tok, Token, StringComparison.Ordinal))
             {
                 Reply(ns, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_token\"}");
+                return;
+            }
+
+            if (method == "GET" && path == "/api/emoji")
+            {
+                string hex = Q(qs, "c");
+                int cp = -1;
+                if (hex.Length > 0 && hex.Length <= 4)
+                {
+                    try { cp = Convert.ToInt32(hex, 16); } catch { cp = -1; }
+                }
+                if (cp < 0 || cp > 0xFFFF || !EmojiArt.IsToken((char)cp))
+                {
+                    Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"emoji_not_found\"}");
+                    return;
+                }
+                byte[] png = EmojiPng(cp);
+                if (png == null)
+                {
+                    Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"emoji_not_found\"}");
+                    return;
+                }
+                ReplyBytes(ns, 200, "image/png", png);
                 return;
             }
 
@@ -13227,6 +13300,10 @@ header{flex:0 0 auto;background:#fffdf7;border-bottom:1px solid #e6dcc6;padding:
 .bubble{max-width:82%;padding:9px 12px;border-radius:14px;font-size:14.5px;word-break:break-word;white-space:pre-wrap;box-shadow:0 2px 8px rgba(120,95,40,.06)}
 .msg.pc .bubble{background:#fffdf7;border:1px solid #ece2cf;border-bottom-left-radius:4px}
 .msg.me .bubble{background:linear-gradient(135deg,#c79a45,#a07c30);color:#fff;border-bottom-right-radius:4px}
+.bubble .emoji{width:24px;height:24px;vertical-align:-5px;margin:0 1px;display:inline-block}
+.bubble .emoji.big{width:86px;height:86px;vertical-align:middle}
+.bubble.sticker{background:transparent!important;border:0!important;box-shadow:none;padding:2px 4px}
+.bubble.sticker .emoji.big{width:96px;height:96px}
 .time{font-size:11px;color:#a39a8a;margin:0 4px;align-self:flex-end;flex:0 0 auto}
 .fcard{min-width:220px;max-width:82%;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:10px 12px;box-shadow:0 2px 8px rgba(120,95,40,.06)}
 .msg.me .fcard{background:#fffaf0;border-color:#ead8b5}
@@ -13279,7 +13356,10 @@ function largeTip(bytes){showBanner('文件较大（'+fmt(bytes)+'），请耐�
 function scrollEnd(){chat.scrollTop=chat.scrollHeight;}
 function hideEmpty(){if(empty)empty.style.display='none';}
 function disconnected(msg){dot.className='dot off';sub.textContent='连接已断开';document.getElementById('maskMsg').textContent=msg||'手机与电脑的连接已失效，请重新扫描电脑上的二维码。';document.getElementById('mask').className='mask show';}
-function bubble(dir,text,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var b=document.createElement('div');b.className='bubble';b.textContent=text;var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(b);w.appendChild(tm);chat.appendChild(w);scrollEnd();}
+function isEmojiCode(cp){return (cp>=0xE100&&cp<0xE100+0x40*10)||(cp>=0xE800&&cp<0xE800+0x40*32);}
+function isBigEmoji(cp){return cp>=0xE100+8*64&&cp<0xE100+10*64;}
+function fillBubble(b,text){var s=String(text==null?'':text),buf='',onlyEmoji=true,emojiCount=0,bigCount=0;function flush(){if(buf){b.appendChild(document.createTextNode(buf));buf='';}}for(var i=0;i<s.length;i++){var ch=s.charAt(i),cp=s.charCodeAt(i);if(isEmojiCode(cp)){flush();var im=document.createElement('img');im.className='emoji'+(isBigEmoji(cp)?' big':'');im.alt='[表情]';im.title='表情';im.draggable=false;im.src='/api/emoji?c='+cp.toString(16)+'&t='+encodeURIComponent(T);(function(img){img.onerror=function(){var sp=document.createElement('span');sp.textContent='[表情]';if(img.parentNode)img.parentNode.replaceChild(sp,img);};})(im);b.appendChild(im);emojiCount++;if(isBigEmoji(cp))bigCount++;}else{if(ch!=='\n'&&ch!=='\r'&&ch!==' '&&ch!=='\t')onlyEmoji=false;buf+=ch;}}flush();if(emojiCount>0&&onlyEmoji&&bigCount>0)b.className+=' sticker';}
+function bubble(dir,text,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var b=document.createElement('div');b.className='bubble';fillBubble(b,text);var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(b);w.appendChild(tm);chat.appendChild(w);scrollEnd();}
 function fileCard(dir,m,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var c=document.createElement('div');c.className='fcard';c.dataset.id=m.id;
  var lg=isLarge(m.size);c.innerHTML='<div class=fname>'+esc(m.name)+(lg?'<span class=tag>大文件</span>':'')+'</div><div class=fmeta>'+fmt(m.size)+'</div>'+(lg?'<div class=fwarn>文件较大（'+fmt(m.size)+'），请耐心等待，保持页面在前台</div>':'')+'<div class=bar><i></i></div><div class=fstatus><span class=st>等待保存</span><span class=pc>0%</span></div><div class=actions></div>';
  var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(c);w.appendChild(tm);chat.appendChild(w);scrollEnd();return c;}
@@ -13690,7 +13770,7 @@ else{
     {
         TreeView tree;
         TextBox searchBox;
-        Label searchHint, secNotice;
+        Label searchHint;
         Label nameLab, signLab, ipLab;
         TextBox signEdit;
         AvatarView headAvatar;
@@ -14257,9 +14337,8 @@ else{
                 tabs.SetBounds(0, header.Height + search.Height, w, Dpi.S(34));
             }
             int top = header.Height + search.Height + (showTabs ? tabs.Height : 0);
-            bottom.SetBounds(0, h - Dpi.S(38), w, Dpi.S(38));
-            if (secNotice != null) secNotice.SetBounds(Dpi.S(4), 0, Math.Max(Dpi.S(40), w - Dpi.S(8)), Dpi.S(38));
-            tree.SetBounds(Dpi.S(6), top + Dpi.S(6), w - Dpi.S(12), h - top - Dpi.S(38) - Dpi.S(12));
+            bottom.SetBounds(0, h - Dpi.S(8), w, Dpi.S(8));
+            tree.SetBounds(Dpi.S(6), top + Dpi.S(6), w - Dpi.S(12), h - top - Dpi.S(8) - Dpi.S(12));
 
             bool vis = !headCollapsed;
             if (headAvatar != null) headAvatar.Location = new Point(Dpi.S(14), Dpi.S(headCollapsed ? 8 : 16));
@@ -14792,17 +14871,6 @@ else{
             bottomPanel.BackColor = FQ.Panel;
             content.Controls.Add(bottomPanel);
 
-            // 窗口左下角常驻小字：每次打开传书助手都能看到安全保密提醒
-            secNotice = new Label();
-            secNotice.Text = AppData.Lang == "en" ? "Please comply with your organization's confidentiality policy" : "请遵守本单位安全保密协议";
-            secNotice.Font = new Font("Microsoft YaHei", 8f);
-            secNotice.ForeColor = FQ.Hint;
-            secNotice.BackColor = FQ.Panel;
-            secNotice.AutoSize = false;
-            secNotice.TextAlign = ContentAlignment.MiddleCenter;
-            secNotice.TabStop = false;
-            bottomPanel.Controls.Add(secNotice);
-
             // 右侧聊天区容器（嵌入式聊天窗由 InitHubChat 装入）
             chatHost = new Panel();
             chatHost.BackColor = FQ.White;
@@ -14909,7 +14977,6 @@ else{
             if (headPanel != null) { headPanel.BackColor = FQ.Head; headPanel.Invalidate(); }
             if (searchPanel != null) searchPanel.BackColor = FQ.White;
             if (bottomPanel != null) bottomPanel.BackColor = FQ.Panel;
-            if (secNotice != null) { secNotice.ForeColor = FQ.Hint; secNotice.BackColor = FQ.Panel; }
             if (tree != null) { tree.BackColor = FQ.White; tree.ForeColor = FQ.Text; }
             if (plusBtn != null)
             {
@@ -16549,7 +16616,7 @@ class CsGroupFilesForm : Form
         // ---------- 传书助手界面（仅 self 会话显示） ----------
         Panel lanCard;
         PictureBox lanQr;
-        Label lanTitle, lanHint, lanAddr, lanState;
+        Label lanTitle, lanHint, lanAddr, lanState, lanNotice;
         Button lanCopy, lanRefresh, closeBtn;
         LanTaskPanel lanTasks;
         System.Windows.Forms.Timer lanTimer;
@@ -17609,6 +17676,17 @@ class CsGroupFilesForm : Form
             lanQr.Click += delegate { CopyLanUrl(); };
             lanCard.Controls.Add(lanQr);
 
+            // 安全保密提醒：放在二维码正下方，加粗并用醒目颜色
+            lanNotice = new Label();
+            lanNotice.Text = AppData.Lang == "en" ? "Follow your organization's confidentiality policy" : "请遵守本单位安全保密协议";
+            lanNotice.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+            lanNotice.ForeColor = Color.FromArgb(198, 56, 44);
+            lanNotice.BackColor = Color.Transparent;
+            lanNotice.AutoSize = false;
+            lanNotice.TextAlign = ContentAlignment.MiddleCenter;
+            lanNotice.TabStop = false;
+            lanCard.Controls.Add(lanNotice);
+
             lanCopy = GhostBtn("复制地址", delegate { CopyLanUrl(); });
             lanCopy.Font = new Font("Microsoft YaHei", 8.5f);
             lanCard.Controls.Add(lanCopy);
@@ -17645,6 +17723,7 @@ class CsGroupFilesForm : Form
             if (lanState != null) { lanState.BackColor = Color.Transparent; lanState.ForeColor = FQ.Accent; }
             if (lanHint != null) { lanHint.BackColor = Color.Transparent; lanHint.ForeColor = FQ.Hint; }
             if (lanAddr != null) { lanAddr.BackColor = Color.Transparent; lanAddr.ForeColor = FQ.Hint; }
+            if (lanNotice != null) { lanNotice.BackColor = Color.Transparent; lanNotice.ForeColor = Color.FromArgb(198, 56, 44); }
             if (lanCopy != null) lanCopy.BackColor = CardBg();
             if (lanRefresh != null) lanRefresh.BackColor = CardBg();
         }
@@ -17705,19 +17784,24 @@ class CsGroupFilesForm : Form
             int w = lanCard.Width, h = lanCard.Height;
             if (w <= 0 || h <= 0) return;
             int pad = Dpi.S(26);
-            int qr = Math.Min(Dpi.S(146), Math.Max(Dpi.S(84), h - Dpi.S(44)));
+            int noticeH = Dpi.S(22);
+            Size ns = TextRenderer.MeasureText(lanNotice.Text, lanNotice.Font);
+            int noticeW = Math.Max(Dpi.S(80), ns.Width + Dpi.S(8));
+            int qr = Math.Min(Dpi.S(146), Math.Max(Dpi.S(80), h - noticeH - Dpi.S(42)));
             if (w < Dpi.S(520)) qr = Math.Min(qr, Dpi.S(96));
-            int qx = pad;
-            int qy = (h - qr) / 2;
+            int leftW = Math.Max(qr, noticeW);
+            int qx = pad + (leftW - qr) / 2;
+            int groupH = qr + Dpi.S(4) + noticeH;
+            int qy = Math.Max(Dpi.S(12), (h - groupH) / 2);
             lanQr.SetBounds(qx, qy, qr, qr);
-            int x = qx + qr + Dpi.S(18);
+            lanNotice.SetBounds(pad, qy + qr + Dpi.S(4), leftW, noticeH);
+            int x = pad + leftW + Dpi.S(18);
             int rw = Math.Max(Dpi.S(100), w - x - Dpi.S(24));
             lanTitle.SetBounds(x, Dpi.S(16), rw, Dpi.S(24));
             lanState.SetBounds(x, Dpi.S(42), rw, Dpi.S(20));
             lanHint.SetBounds(x, Dpi.S(66), rw, Dpi.S(56));
             lanAddr.SetBounds(x, Dpi.S(124), rw, Dpi.S(18));
-            int by = h - Dpi.S(48);
-            if (by < Dpi.S(144)) by = Dpi.S(144);
+            int by = Math.Max(Dpi.S(144), h - Dpi.S(48));
             lanCopy.SetBounds(x, by, Dpi.S(78), Dpi.S(28));
             lanRefresh.SetBounds(x + Dpi.S(84), by, Dpi.S(86), Dpi.S(28));
         }
@@ -18854,11 +18938,43 @@ class CsGroupFilesForm : Form
             if (m.Type == "FileDone" && IsImageFile(m.FileName)) return I18n.T("csMediaImage") + ImageDisplayName(m);
             if (m.Type == "FileDone")
             {
-                if (m.Extra == "lan_out") return I18n.F("csFileSentFmt", m.FileName);
-                return I18n.F("csFileSavedFmt", m.FileName, CsNet.SaveDirOf(m));
+                long fileSize = 0;
+                try
+                {
+                    string fp = ResolveFileMessagePath(m);
+                    if (!string.IsNullOrEmpty(fp) && File.Exists(fp)) fileSize = new FileInfo(fp).Length;
+                }
+                catch { }
+                if (fileSize <= 0) fileSize = m.FileSize;
+                return fileSize > 0
+                    ? I18n.F("csFileDoneFmt", m.FileName, CsUi.FormatSize(fileSize))
+                    : I18n.F("csFileDonePlainFmt", m.FileName);
             }
             if (m.Type == "Shake") return I18n.T("csShakeTag");
             return m.Text;
+        }
+
+        // 解析某条文件消息在本机的位置：收到的在接收目录（含归档子目录），传书助手发出的对应原文件
+        static string ResolveFileMessagePath(CsMessage m)
+        {
+            if (m == null || m.Type != "FileDone" || string.IsNullOrEmpty(m.FileName)) return "";
+            try
+            {
+                if ((m.Extra ?? "").StartsWith("lan_out", StringComparison.Ordinal))
+                {
+                    string op = CsWebInbox.ResolveOutgoingPath(m.FileName);
+                    if (!string.IsNullOrEmpty(op) && File.Exists(op)) return op;
+                    string pOut = Path.Combine(CsNet.SaveDirOf(m), m.FileName);
+                    if (File.Exists(pOut)) return pOut;
+                    return op ?? "";
+                }
+                string p = Path.Combine(CsNet.SaveDirOf(m), m.FileName);
+                if (File.Exists(p)) return p;
+                string alt = CsNet.FindSavedPath(m.FileName);
+                if (!string.IsNullOrEmpty(alt) && File.Exists(alt)) return alt;
+                return p;
+            }
+            catch { return ""; }
         }
 
         // 收到的图片已经落盘到接收目录，这里拼出完整路径供缩略图与看大图使用
@@ -19009,6 +19125,25 @@ class CsGroupFilesForm : Form
             bubble.Size = new Size(bw, bh);
             content.Location = new Point(Dpi.S(10) + mark + (mine ? 0 : crest), Dpi.S(8));
             bubble.Controls.Add(content);
+
+            // 文件消息：气泡只显示文件名和大小；双击打开文件，右键可打开所在目录
+            if (m.Type == "FileDone" && imgPath == null)
+            {
+                EventHandler openFile = delegate
+                {
+                    string p = ResolveFileMessagePath(m);
+                    if (string.IsNullOrEmpty(p) || !File.Exists(p)) { AppendSystem(I18n.T("csFileMissing")); return; }
+                    try { System.Diagnostics.Process.Start(p); } catch { AppendSystem(I18n.T("csFileOpenFailed")); }
+                };
+                content.Cursor = Cursors.Hand;
+                bubble.Cursor = Cursors.Hand;
+                content.DoubleClick += openFile;
+                bubble.DoubleClick += openFile;
+                ToolTip fileTip = new ToolTip();
+                string tipText = I18n.T("csFileOpenTip");
+                fileTip.SetToolTip(content, tipText);
+                fileTip.SetToolTip(bubble, tipText);
+            }
             row.Controls.Add(bubble);
 
             int topPad = isGroup ? Dpi.S(22) : Dpi.S(12);
@@ -19091,6 +19226,40 @@ class CsGroupFilesForm : Form
                 Ui.StyleMenu(cm);
                 CsMessage mm = m;
                 string body = BodyText(mm);
+                if (mm.Type == "FileDone" && !IsImageFile(mm.FileName))
+                {
+                    string fp = ResolveFileMessagePath(mm);
+                    string folder = "";
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(fp)) folder = Path.GetDirectoryName(fp);
+                        if ((string.IsNullOrEmpty(folder) || !Directory.Exists(folder)))
+                        {
+                            string baseDir = CsNet.SaveDirOf(mm);
+                            if (Directory.Exists(baseDir)) folder = baseDir;
+                        }
+                    }
+                    catch { }
+                    if (!string.IsNullOrEmpty(folder))
+                    {
+                        string selFile = fp;
+                        string dir = folder;
+                        ToolStripMenuItem openDir = new ToolStripMenuItem(I18n.T("csOpenContainingFolder"));
+                        openDir.Click += delegate
+                        {
+                            try
+                            {
+                                if (!string.IsNullOrEmpty(selFile) && File.Exists(selFile))
+                                    System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + selFile + "\"");
+                                else
+                                    System.Diagnostics.Process.Start("explorer.exe", "\"" + dir + "\"");
+                            }
+                            catch { }
+                        };
+                        cm.Items.Add(openDir);
+                        cm.Items.Add(new ToolStripSeparator());
+                    }
+                }
                 ToolStripMenuItem copy = new ToolStripMenuItem(I18n.T("csCopy"));
                 copy.Click += delegate { try { Clipboard.SetText(body); } catch { } };
                 cm.Items.Add(copy);
