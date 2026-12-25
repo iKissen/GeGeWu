@@ -254,6 +254,13 @@ namespace DesktopGrids
                 if (hits.Length > 0) return hits[0];
             }
             catch { }
+            // 局域网传输助手：电脑发出的任意路径文件不复制到接收目录，按登记表取原路径
+            try
+            {
+                string op = CsWebInbox.ResolveOutgoingPath(Path.GetFileName(fileName));
+                if (!string.IsNullOrEmpty(op) && File.Exists(op)) return op;
+            }
+            catch { }
             return p;
         }
 
@@ -10242,44 +10249,37 @@ static class CsUi
         {
             EnsureStarted();
             if (conv == CsNet.Uid()) conv = "self";
-            ClearUnread(conv);
-            CsChatForm f;
-            if (chats.TryGetValue(conv, out f) && f != null && !f.IsDisposed)
+            Open();
+            if (main != null && !main.IsDisposed)
             {
-                f.Show(); f.BringToFront(); f.Activate();
-                return;
+                main.OpenConversation(conv);
+                main.WindowState = FormWindowState.Normal;
+                main.BringToFront();
+                main.Activate();
             }
-            f = new CsChatForm(conv);
-            chats[conv] = f;
-            f.FormClosed += delegate { chats.Remove(conv); };
-            f.Show();
         }
 
-        // 灵动岛「发送到…→格格传书」：优先激活已打开的聊天窗；没有则打开「我的设备」会话，等待 Ctrl+V 粘贴
+        // 合并主窗初始化：把唯一的嵌入式聊天区登记为当前会话
+        public static void BindHub(CsChatForm f, string conv)
+        {
+            if (f == null || string.IsNullOrEmpty(conv)) return;
+            chats[conv] = f;
+            f.FormClosed += delegate { CsChatForm cur; if (chats.TryGetValue(conv, out cur) && cur == f) chats.Remove(conv); };
+        }
+
+        // 灵动岛「发送到…→格格传书」：打开合并主窗，聚焦当前聊天输入框
         public static bool BringChatForShare()
         {
             try
             {
                 EnsureStarted();
-                List<CsChatForm> open = new List<CsChatForm>();
-                foreach (CsChatForm f in chats.Values)
-                    if (f != null && !f.IsDisposed) open.Add(f);
-                if (open.Count > 0)
+                Open();
+                if (main != null && !main.IsDisposed)
                 {
-                    CsChatForm f = open[open.Count - 1];
-                    if (f.WindowState == FormWindowState.Minimized) f.WindowState = FormWindowState.Normal;
-                    f.Show();
-                    f.BringToFront();
-                    f.Activate();
-                    f.FocusInputForShare();
-                    return true;
-                }
-                OpenChat(CsNet.Uid());
-                CsChatForm opened;
-                if (chats.TryGetValue("self", out opened) && opened != null && !opened.IsDisposed)
-                {
-                    opened.Activate();
-                    opened.FocusInputForShare();
+                    main.WindowState = FormWindowState.Normal;
+                    main.BringToFront();
+                    main.Activate();
+                    main.FocusActiveInput();
                 }
                 return true;
             }
@@ -10315,30 +10315,25 @@ static class CsUi
         static CsFriendManagerForm friendManagerForm;
         static CsWebInboxForm webInboxForm;
 
-        // 手机收件箱：局域网网页收文字/文件到「我的设备」会话
+        // 手机收件箱升级为「局域网传输助手」：打开合并主窗的置顶会话（内置扫码卡片）
         public static void OpenWebInbox()
         {
-            EnsureStarted();
-            if (webInboxForm == null || webInboxForm.IsDisposed) webInboxForm = new CsWebInboxForm();
-            webInboxForm.Show();
-            webInboxForm.Activate();
+            OpenChat(CsNet.Uid());
         }
 
         // 好友管理器：分组、备注和批量移动，QQ 式独立窗口
-        // 托盘扩展入口·截图：交给当前打开的聊天窗抓屏发图；没有会话就打开传书主窗
+        // 托盘扩展入口·截图：交给合并主窗当前聊天区抓屏发图
         public static void QuickCapture()
         {
             EnsureStarted();
-            foreach (CsChatForm f in chats.Values)
-            {
-                if (f != null && !f.IsDisposed)
-                {
-                    f.Show(); f.BringToFront(); f.Activate();
-                    f.CaptureScreen();
-                    return;
-                }
-            }
             Open();
+            if (main != null && !main.IsDisposed)
+            {
+                main.WindowState = FormWindowState.Normal;
+                main.BringToFront();
+                main.Activate();
+                main.CaptureActive();
+            }
         }
 
         // 托盘扩展入口·闪传：打开传书主窗，从联系人双击进入会话即可发文件
@@ -10510,6 +10505,10 @@ static class CsUi
                     CsChatForm c = f as CsChatForm;
                     if (c != null) c.RefreshSkin();
                 }
+                // 嵌入式聊天区不是顶层窗体，不在 Application.OpenForms 中，需要主窗显式刷新
+                if (main != null && !main.IsDisposed) main.RefreshSkin();
+                foreach (CsChatForm c in chats.Values)
+                    if (c != null && !c.IsDisposed) c.RefreshSkin();
             }
             catch { }
         }
@@ -10551,6 +10550,7 @@ static class CsUi
         // 仅关闭传书窗口并停止传书后台服务，不退出整个程序
         public static void ExitCs()
         {
+            try { CsWebInbox.Stop(); } catch { }
             try { if (main != null && !main.IsDisposed) main.Close(); } catch { }
             foreach (KeyValuePair<string, CsChatForm> kv in chats)
             {
@@ -12090,38 +12090,156 @@ static class CsUi
         }
     }
 
-    // ===================== 手机收件箱（局域网网页收件） =====================
-    // 手机扫码打开电脑上的局域网网页：发文字、传照片/文件，直接落到「我的设备（self）」会话。
-    // 只监听局域网、不需要外网/账号；关闭窗口即停止；一次性 token 防止同网段误访问。
+    // ===================== 局域网传输助手（手机扫码聊天 / 分块断点续传） =====================
+// 局域网传输助手：手机扫码后与电脑双向聊天、互发文件（分块 + 断点续传 + 百分比进度）
     static class CsWebInbox
     {
+        public const long LargeFileBytes = 1024L * 1024 * 1024;
+        public const int ChunkSize = 4 * 1024 * 1024;
+
         static TcpListener server;
         static volatile bool running;
+        static volatile bool connected;
+        static long lastSeenTicks;
+        static string deviceName = "";
+        static string lastError = "";
         public static int CurrentPort = 0;
         public static string Token = "";
         public static int Received = 0;
         public static event Action Changed;
 
+        static readonly object gate = new object();
+        static readonly List<WebLogItem> log = new List<WebLogItem>();
+        static readonly Dictionary<string, UploadTask> uploads = new Dictionary<string, UploadTask>(StringComparer.Ordinal);
+        static readonly Dictionary<string, OutTask> outTasks = new Dictionary<string, OutTask>(StringComparer.Ordinal);
+        static readonly Dictionary<string, string> outPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static long nextSeq = 0;
+
+        public class WebLogItem
+        {
+            public long Seq;
+            public string MsgId = "";
+            public string Kind = "text";
+            public bool FromPhone;
+            public string Text = "";
+            public string Name = "";
+            public long Size;
+            public long TimeTicks;
+            public string LocalPath = "";
+        }
+
+        public class UploadTask
+        {
+            public string Id = "", Name = "", Fingerprint = "", PartPath = "", MetaPath = "";
+            public long Size, Offset, LastTick, LastOffset;
+            public double Speed;
+            public string State = "uploading";
+            public void Touch()
+            {
+                Offset = Offset;
+                long now = Environment.TickCount;
+                if (LastTick != 0)
+                {
+                    int dt = unchecked((int)(now - LastTick));
+                    if (dt >= 200)
+                    {
+                        double sp = (Offset - LastOffset) * 1000.0 / dt;
+                        if (sp >= 0) Speed = sp;
+                        LastTick = now; LastOffset = Offset;
+                    }
+                }
+                else { LastTick = now; LastOffset = Offset; }
+            }
+        }
+
+        public class OutTask
+        {
+            public string MsgId = "", Name = "", Path = "";
+            public long Size, SentOffset, LastTick, LastOffset;
+            public double Speed;
+            public string State = "ready";
+            public void Touch()
+            {
+                long now = Environment.TickCount;
+                if (LastTick != 0)
+                {
+                    int dt = unchecked((int)(now - LastTick));
+                    if (dt >= 200)
+                    {
+                        double sp = (SentOffset - LastOffset) * 1000.0 / dt;
+                        if (sp >= 0) Speed = sp;
+                        LastTick = now; LastOffset = SentOffset;
+                    }
+                }
+                else { LastTick = now; LastOffset = SentOffset; }
+            }
+        }
+
+        public class LanTaskInfo
+        {
+            public string Id = "", Name = "", State = "", Dir = "";
+            public long Size, Done;
+            public double Speed;
+            public bool Large;
+        }
+
         public static bool Running { get { return running; } }
+        public static string LastError { get { return lastError; } }
+        public static string DeviceName { get { lock (gate) return deviceName; } }
+
+        public static bool Connected
+        {
+            get
+            {
+                if (!running || !connected) return false;
+                long ls = lastSeenTicks;
+                if (ls <= 0) return false;
+                return DateTime.UtcNow.Ticks - ls <= TimeSpan.TicksPerSecond * 12;
+            }
+        }
+
         public static string Url
         {
             get { return running ? "http://" + CsNet.LocalIP() + ":" + CurrentPort + "/?t=" + Token : ""; }
         }
 
+        public static string StatusLine()
+        {
+            if (!running) return "未连接 · 点击重试";
+            if (lastError.Length > 0) return lastError;
+            if (Connected)
+            {
+                string dn = DeviceName;
+                return dn.Length > 0 ? "已连接 · " + dn : "已连接";
+            }
+            return "等待手机扫码…";
+        }
+
+        public static string FmtSize(long n)
+        {
+            if (n >= 1024L * 1024 * 1024) return ((double)n / (1024.0 * 1024 * 1024)).ToString("0.##") + " GB";
+            if (n >= 1024L * 1024) return ((double)n / (1024.0 * 1024)).ToString("0.#") + " MB";
+            if (n >= 1024) return ((double)n / 1024.0).ToString("0.#") + " KB";
+            return n + " B";
+        }
+
         static string NewToken()
         {
-            const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-            Random rnd = new Random(Guid.NewGuid().GetHashCode());
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < 6; i++) sb.Append(chars[rnd.Next(chars.Length)]);
-            return sb.ToString();
+            return Guid.NewGuid().ToString("N");
         }
 
         public static bool Start()
         {
             if (running) return true;
-            Token = NewToken();
-            Received = 0;
+            lastError = "";
+            lock (gate)
+            {
+                Token = NewToken();
+                Received = 0;
+                connected = false; lastSeenTicks = 0; deviceName = "";
+                log.Clear(); nextSeq = 0;
+                uploads.Clear(); outTasks.Clear(); outPaths.Clear();
+            }
             server = null;
             for (int port = 48910; port <= 48919; port++)
             {
@@ -12134,11 +12252,17 @@ static class CsUi
                 }
                 catch { }
             }
-            if (server == null) return false;
+            if (server == null)
+            {
+                lastError = "端口被占用，无法启动";
+                Raise();
+                return false;
+            }
             running = true;
+            lock (gate) BuildLogLocked();
             Thread th = new Thread(AcceptLoop);
             th.IsBackground = true;
-            th.Name = "GeGeWu-WebInbox";
+            th.Name = "GeGeWu-LanAssistant";
             th.Start();
             Raise();
             return true;
@@ -12147,14 +12271,38 @@ static class CsUi
         public static void Stop()
         {
             running = false;
+            connected = false;
             try { if (server != null) server.Stop(); } catch { }
             server = null;
             Raise();
         }
 
+        // 断开手机并轮换 token；保留 .part 供下次按指纹续传
+        public static void DisconnectPhone()
+        {
+            connected = false; lastSeenTicks = 0; deviceName = "";
+            Token = NewToken();
+            lock (gate) { uploads.Clear(); outTasks.Clear(); }
+            Raise();
+        }
+
+        public static void RestartSession()
+        {
+            if (!running) { Start(); return; }
+            DisconnectPhone();
+        }
+
         static void Raise()
         {
             try { Action h = Changed; if (h != null) h(); } catch { }
+        }
+
+        static void Touch()
+        {
+            bool was = Connected;
+            connected = true;
+            lastSeenTicks = DateTime.UtcNow.Ticks;
+            if (!was) Raise();
         }
 
         static void AcceptLoop()
@@ -12164,7 +12312,7 @@ static class CsUi
                 TcpClient c;
                 try { c = server.AcceptTcpClient(); }
                 catch { break; }
-                try { ThreadPool.QueueUserWorkItem(delegate(object o) { try { Serve((TcpClient)o); } catch { } finally { try { ((TcpClient)o).Close(); } catch { } } }, c); }
+                try { ThreadPool.QueueUserWorkItem(delegate(object o) { TcpClient cc = (TcpClient)o; try { Serve(cc); } catch { } finally { try { cc.Close(); } catch { } } }, c); }
                 catch { try { c.Close(); } catch { } }
             }
         }
@@ -12178,7 +12326,7 @@ static class CsUi
                 if (b < 0) return sb.Length == 0 ? null : sb.ToString();
                 if (b == '\n') break;
                 if (b != '\r') sb.Append((char)b);
-                if (sb.Length > 8192) break;
+                if (sb.Length > 16384) break;
             }
             return sb.ToString();
         }
@@ -12198,10 +12346,102 @@ static class CsUi
             return d;
         }
 
+        static string Q(Dictionary<string, string> qs, string k)
+        {
+            string v;
+            return qs.TryGetValue(k, out v) ? (v ?? "") : "";
+        }
+
+        static long QLong(Dictionary<string, string> qs, string k)
+        {
+            long v;
+            if (long.TryParse(Q(qs, k), out v)) return v;
+            return 0;
+        }
+
+        static string CleanName(string raw)
+        {
+            string safe = Path.GetFileName(raw ?? "");
+            foreach (char c in Path.GetInvalidFileNameChars()) safe = safe.Replace(c, '_');
+            safe = safe.Trim();
+            if (safe.Length == 0) safe = "文件_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            if (safe.Length > 120)
+            {
+                string ext = Path.GetExtension(safe);
+                if (ext.Length > 16) ext = "";
+                safe = safe.Substring(0, 120 - ext.Length) + ext;
+            }
+            return safe;
+        }
+
+        static string UploadDir()
+        {
+            string d = Path.Combine(Path.Combine(CsNet.SaveDir(), "手机传书"), ".part");
+            try { Directory.CreateDirectory(d); } catch { }
+            return d;
+        }
+
+        static string ReceiveDir()
+        {
+            string d = Path.Combine(CsNet.SaveDir(), "手机传书");
+            try { Directory.CreateDirectory(d); } catch { }
+            return d;
+        }
+
+        static string UniquePath(string p)
+        {
+            if (!File.Exists(p)) return p;
+            string d = Path.GetDirectoryName(p), n = Path.GetFileNameWithoutExtension(p), e = Path.GetExtension(p);
+            for (int i = 2; i < 9999; i++)
+            {
+                string c = Path.Combine(d, n + " (" + i + ")" + e);
+                if (!File.Exists(c)) return c;
+            }
+            return p;
+        }
+
+        static string JsonEsc(string s)
+        {
+            if (s == null) return "";
+            StringBuilder sb = new StringBuilder();
+            foreach (char c in s)
+            {
+                if (c == '\\') sb.Append("\\\\");
+                else if (c == '"') sb.Append("\\\"");
+                else if (c == '\n') sb.Append("\\n");
+                else if (c == '\r') sb.Append("\\r");
+                else if (c == '\t') sb.Append("\\t");
+                else if (c < ' ') sb.Append(' ');
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        static void Reply(NetworkStream ns, int code, string ctype, string body)
+        {
+            try
+            {
+                byte[] data = Encoding.UTF8.GetBytes(body ?? "");
+                string reason = code == 200 ? "OK" : code == 204 ? "No Content" : code == 206 ? "Partial Content"
+                    : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 404 ? "Not Found"
+                    : code == 409 ? "Conflict" : code == 413 ? "Payload Too Large" : "Error";
+                string head = "HTTP/1.1 " + code + " " + reason + "\r\n"
+                    + "Content-Type: " + ctype + "\r\n"
+                    + "Content-Length: " + data.Length + "\r\n"
+                    + "Cache-Control: no-store\r\n"
+                    + "Connection: close\r\n\r\n";
+                byte[] hb = Encoding.ASCII.GetBytes(head);
+                ns.Write(hb, 0, hb.Length);
+                if (data.Length > 0) ns.Write(data, 0, data.Length);
+                ns.Flush();
+            }
+            catch { }
+        }
+
         static void Serve(TcpClient client)
         {
-            client.ReceiveTimeout = 15000;
-            client.SendTimeout = 10000;
+            client.ReceiveTimeout = 60000;
+            client.SendTimeout = 60000;
             NetworkStream ns = client.GetStream();
             string reqLine = ReadLine(ns);
             if (string.IsNullOrEmpty(reqLine)) return;
@@ -12232,14 +12472,24 @@ static class CsUi
             }
             if (method == "GET" && path == "/favicon.ico") { Reply(ns, 204, "image/x-icon", ""); return; }
 
-            string t = qs.ContainsKey("t") ? qs["t"] : "";
-            if (!string.Equals(t, Token, StringComparison.Ordinal))
+            string tok = Q(qs, "t");
+            if (!string.Equals(tok, Token, StringComparison.Ordinal))
             {
                 Reply(ns, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_token\"}");
                 return;
             }
 
-            if (method == "POST" && path == "/text")
+            if (method == "POST" && path == "/api/hello")
+            {
+                string dn = Q(qs, "name").Trim();
+                if (dn.Length > 40) dn = dn.Substring(0, 40);
+                lock (gate) { deviceName = dn; }
+                Touch();
+                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true,\"pc\":\"" + JsonEsc(CsNet.DisplayName()) + "\",\"chunk\":" + ChunkSize + "}");
+                return;
+            }
+
+            if (method == "POST" && path == "/api/text")
             {
                 if (clen <= 0 || clen > 200000) { Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"too_long\"}"); return; }
                 byte[] buf = new byte[(int)clen];
@@ -12247,271 +12497,944 @@ static class CsUi
                 while (got < buf.Length) { int n = ns.Read(buf, got, buf.Length - got); if (n <= 0) break; got += n; }
                 string text = Encoding.UTF8.GetString(buf, 0, got).Replace("\0", "").Trim();
                 if (text.Length == 0) { Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"empty\"}"); return; }
-                AddText(text);
+                Touch();
+                AddPhoneText(text);
                 Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}");
                 return;
             }
 
-            if (method == "POST" && path == "/upload")
+            if (method == "GET" && path == "/api/poll")
             {
-                if (clen <= 0) { Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"empty\"}"); return; }
-                if (clen > 2L * 1024 * 1024 * 1024) { Reply(ns, 413, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"too_big\"}"); return; }
-                string rawName = qs.ContainsKey("name") ? qs["name"] : "";
-                string safe = Path.GetFileName(rawName ?? "");
-                foreach (char c in Path.GetInvalidFileNameChars()) safe = safe.Replace(c, '_');
-                safe = safe.Trim();
-                if (safe.Length == 0) safe = "手机文件_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
-                if (safe.Length > 120)
-                {
-                    string ext = Path.GetExtension(safe);
-                    if (ext.Length > 16) ext = "";
-                    safe = safe.Substring(0, 120 - ext.Length) + ext;
-                }
-                string dir = Path.Combine(CsNet.SaveDir(), "手机传书");
-                string arc = "手机传书";
-                try { Directory.CreateDirectory(dir); }
-                catch { dir = CsNet.SaveDir(); arc = ""; }
-                string final = UniquePath(Path.Combine(dir, safe));
-                string tmp = final + ".part";
-                long remain = clen;
-                try
-                {
-                    using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-                    {
-                        byte[] buf = new byte[64 * 1024];
-                        while (remain > 0)
-                        {
-                            int want = (int)Math.Min(buf.Length, remain);
-                            int n = ns.Read(buf, 0, want);
-                            if (n <= 0) break;
-                            fs.Write(buf, 0, n);
-                            remain -= n;
-                        }
-                    }
-                    if (remain > 0) { try { File.Delete(tmp); } catch { } Reply(ns, 500, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"upload_incomplete\"}"); return; }
-                    File.Move(tmp, final);
-                }
-                catch
-                {
-                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                    Reply(ns, 500, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"write_failed\"}");
-                    return;
-                }
-                string rel = Path.GetFileName(final);
-                AddFile(rel, clen, arc);
-                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true,\"name\":\"" + rel.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}");
+                Touch();
+                long after = QLong(qs, "after");
+                Reply(ns, 200, "application/json; charset=utf-8", BuildPollJson(after));
                 return;
             }
 
-            if (method == "GET" && path == "/pull")
+            if (method == "POST" && path == "/api/upload/init")
             {
-                Reply(ns, 200, "application/json; charset=utf-8", PullJson());
+                Touch();
+                Reply(ns, 200, "application/json; charset=utf-8", UploadInit(Q(qs, "name"), QLong(qs, "size"), Q(qs, "fp")));
+                return;
+            }
+
+            if (method == "POST" && path == "/api/upload/chunk")
+            {
+                Touch();
+                string id = Q(qs, "id");
+                long offset = QLong(qs, "offset");
+                string body = UploadChunk(ns, id, offset, clen);
+                Reply(ns, 200, "application/json; charset=utf-8", body);
+                return;
+            }
+
+            if (method == "GET" && path == "/api/upload/status")
+            {
+                Touch();
+                Reply(ns, 200, "application/json; charset=utf-8", UploadStatus(Q(qs, "fp"), QLong(qs, "size"), Q(qs, "name")));
+                return;
+            }
+
+            if (method == "POST" && path == "/api/upload/complete")
+            {
+                Touch();
+                Reply(ns, 200, "application/json; charset=utf-8", UploadComplete(Q(qs, "id")));
+                return;
+            }
+
+            if (method == "POST" && path == "/api/upload/cancel")
+            {
+                Touch();
+                Reply(ns, 200, "application/json; charset=utf-8", UploadCancel(Q(qs, "id")));
+                return;
+            }
+
+            if (method == "POST" && path == "/api/progress")
+            {
+                string id = Q(qs, "id");
+                long off = QLong(qs, "offset");
+                UpdateOutProgress(id, off);
+                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+                return;
+            }
+
+            if (method == "GET" && path.StartsWith("/api/download/", StringComparison.Ordinal))
+            {
+                Touch();
+                string msgId = path.Substring("/api/download/".Length);
+                string range = "";
+                headers.TryGetValue("Range", out range);
+                DownloadFile(ns, msgId, range);
+                return;
+            }
+
+            if (method == "POST" && path == "/api/disconnect")
+            {
+                DisconnectPhone();
+                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}");
                 return;
             }
 
             Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"not_found\"}");
         }
 
-        // 电脑端在「我的设备」里发出的文字，回推给手机浏览（跨设备文本快传的另一半）
-        static string PullJson()
+        // ================= 消息日志与回推 =================
+
+        static WebLogItem MakeLogItem(CsMessage m, string explicitPath)
+        {
+            if (m == null) return null;
+            WebLogItem it = new WebLogItem();
+            it.MsgId = m.Id ?? "";
+            it.TimeTicks = m.Time.Ticks;
+            bool fromPhone = (m.From == "phone") || ((m.Extra ?? "").StartsWith("phone"));
+            it.FromPhone = fromPhone;
+            if (m.Type == "FileDone")
+            {
+                it.Kind = "file";
+                it.Name = m.FileName ?? "";
+                it.Size = m.FileSize;
+                string p = explicitPath;
+                if (string.IsNullOrEmpty(p))
+                {
+                    if (fromPhone || ((m.Extra ?? "").IndexOf("手机传书") >= 0))
+                        p = Path.Combine(CsNet.SaveDirOf(m), m.FileName ?? "");
+                    else if ((m.Extra ?? "").StartsWith("lan_out"))
+                        p = ResolveOutgoingPath(m.FileName);
+                    else
+                    {
+                        p = Path.Combine(CsNet.SaveDirOf(m), m.FileName ?? "");
+                        if (!File.Exists(p)) p = ResolveOutgoingPath(m.FileName);
+                    }
+                }
+                if (p.Length == 0 || !File.Exists(p)) return null;
+                it.LocalPath = p;
+                try { it.Size = new FileInfo(p).Length; } catch { }
+            }
+            else if (m.Type == "Chat")
+            {
+                it.Kind = "text";
+                it.Text = m.Text ?? "";
+                if (it.Text.Length == 0) return null;
+            }
+            else return null;
+            return it;
+        }
+
+        // 调用方持锁
+        static void AppendLogLocked(CsMessage m, string explicitPath)
+        {
+            WebLogItem it = MakeLogItem(m, explicitPath);
+            if (it == null) return;
+            foreach (WebLogItem old in log) if (old.MsgId.Length > 0 && old.MsgId == it.MsgId) return;
+            it.Seq = ++nextSeq;
+            log.Add(it);
+            while (log.Count > 400) log.RemoveAt(0);
+        }
+
+        static void BuildLogLocked()
+        {
+            log.Clear(); nextSeq = 0;
+            List<CsMessage> hist;
+            try { hist = new List<CsMessage>(CsStore.Hist("self")); } catch { hist = new List<CsMessage>(); }
+            int start = Math.Max(0, hist.Count - 80);
+            for (int i = start; i < hist.Count; i++)
+            {
+                WebLogItem it = MakeLogItem(hist[i], null);
+                if (it == null) continue;
+                it.Seq = ++nextSeq;
+                log.Add(it);
+            }
+        }
+
+        static void AppendLog(CsMessage m, string explicitPath)
+        {
+            bool added = false;
+            lock (gate)
+            {
+                int before = log.Count;
+                AppendLogLocked(m, explicitPath);
+                added = log.Count != before;
+            }
+            if (added) Raise();
+        }
+
+        static string BuildPollJson(long after)
         {
             StringBuilder sb = new StringBuilder();
-            sb.Append("{\"ok\":true,\"msgs\":[");
-            try
+            string pcName = CsNet.DisplayName();
+            long chunk = ChunkSize;
+            bool isConn = Connected;
+            lock (gate)
             {
-                List<CsMessage> list = new List<CsMessage>(CsStore.Hist("self"));
-                long minTicks = DateTime.Now.AddHours(-12).Ticks;
-                List<CsMessage> pick = new List<CsMessage>();
-                for (int i = list.Count - 1; i >= 0 && pick.Count < 20; i--)
-                {
-                    CsMessage m = list[i];
-                    if (m.Type != "Chat" || m.Extra == "phone") continue;
-                    if (m.From != CsNet.Uid() || m.To != CsNet.Uid()) continue;
-                    if (m.Time.Ticks < minTicks) continue;
-                    if (string.IsNullOrEmpty(m.Text)) continue;
-                    pick.Add(m);
-                }
-                pick.Reverse();
+                sb.Append("{\"ok\":true,\"connected\":").Append(isConn ? "true" : "false");
+                sb.Append(",\"pc\":\"").Append(JsonEsc(pcName)).Append("\",\"chunk\":").Append(chunk).Append(",\"msgs\":[");
                 bool first = true;
-                foreach (CsMessage m in pick)
+                foreach (WebLogItem it in log)
                 {
+                    if (it.Seq <= after) continue;
                     if (!first) sb.Append(',');
                     first = false;
-                    sb.Append("{\"id\":\"").Append(m.Id ?? "").Append("\",\"t\":\"").Append(m.Time.ToString("HH:mm")).Append("\",\"x\":\"");
-                    sb.Append(JsonEsc(m.Text)).Append("\"}");
+                    sb.Append("{\"seq\":").Append(it.Seq);
+                    sb.Append(",\"dir\":\"").Append(it.FromPhone ? "me" : "pc").Append("\"");
+                    sb.Append(",\"kind\":\"").Append(it.Kind).Append("\"");
+                    sb.Append(",\"id\":\"").Append(JsonEsc(it.MsgId)).Append("\"");
+                    sb.Append(",\"t\":\"").Append(new DateTime(it.TimeTicks).ToString("HH:mm")).Append("\"");
+                    if (it.Kind == "text") sb.Append(",\"text\":\"").Append(JsonEsc(it.Text)).Append("\"");
+                    else
+                    {
+                        sb.Append(",\"name\":\"").Append(JsonEsc(it.Name)).Append("\"");
+                        sb.Append(",\"size\":").Append(it.Size);
+                    }
+                    sb.Append('}');
+                }
+                sb.Append("]}");
+            }
+            return sb.ToString();
+        }
+
+        static CsMessage AddPhoneText(string text)
+        {
+            CsMessage m = new CsMessage();
+            m.Type = "Chat"; m.From = "phone"; m.To = CsNet.Uid(); m.Group = "self";
+            m.Text = text; m.Name = "手机"; m.Time = DateTime.Now;
+            m.Extra = "phone";
+            m.Id = Guid.NewGuid().ToString("N");
+            CsStore.Add(m);
+            AppendLog(m, null);
+            try { CsService.RaiseMessage(m); } catch { }
+            Received++;
+            try
+            {
+                string preview = text.Replace('\r', ' ').Replace('\n', ' ');
+                if (preview.Length > 40) preview = preview.Substring(0, 40) + "…";
+                CsService.CompatNotify("手机：" + preview);
+            }
+            catch { }
+            return m;
+        }
+
+        static CsMessage AddPhoneFile(string finalName, long size, string localPath)
+        {
+            CsMessage m = new CsMessage();
+            m.Type = "FileDone"; m.From = "phone"; m.To = CsNet.Uid(); m.Group = "self";
+            m.FileName = finalName; m.FileSize = size; m.Name = "手机"; m.Time = DateTime.Now;
+            m.Extra = "arc:手机传书";
+            m.Id = Guid.NewGuid().ToString("N");
+            CsStore.Add(m);
+            AppendLog(m, localPath);
+            try { CsService.RaiseMessage(m); } catch { }
+            Received++;
+            try { CsService.CompatNotify("手机传文件：" + finalName); } catch { }
+            return m;
+        }
+
+        // 电脑端在「局域网传输助手」里发出的文字
+        public static bool SendPcText(string text)
+        {
+            CsMessage m = new CsMessage();
+            m.Type = "Chat"; m.From = CsNet.Uid(); m.To = CsNet.Uid();
+            m.Text = text; m.Name = CsNet.DisplayName(); m.Time = DateTime.Now;
+            m.Extra = "lan_pc";
+            m.Id = Guid.NewGuid().ToString("N");
+            CsStore.Add(m);
+            AppendLog(m, null);
+            try { CsService.RaiseMessage(m); } catch { }
+            return true;
+        }
+
+        // 电脑端发出文件：登记可下载记录，手机端轮询后按 Range 分块下载
+        public static CsMessage SendPcFile(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            FileInfo fi = new FileInfo(path);
+            string name = CleanName(Path.GetFileName(path));
+            CsMessage m = new CsMessage();
+            m.Type = "FileDone"; m.From = CsNet.Uid(); m.To = CsNet.Uid();
+            m.FileName = name; m.FileSize = fi.Length; m.Name = CsNet.DisplayName(); m.Time = DateTime.Now;
+            m.Extra = "lan_out";
+            m.Id = Guid.NewGuid().ToString("N");
+            CsStore.Add(m);
+            PublishPcFile(m, path, name);
+            try { CsService.RaiseMessage(m); } catch { }
+            return m;
+        }
+
+        // 电脑端图片等已自行落库的文件：只登记给手机下载
+        public static void PublishPcFile(CsMessage m, string localPath, string displayName)
+        {
+            if (m == null || string.IsNullOrEmpty(localPath) || !File.Exists(localPath)) return;
+            if (string.IsNullOrEmpty(displayName)) displayName = m.FileName;
+            OutTask t = new OutTask();
+            t.MsgId = m.Id; t.Name = displayName; t.Path = localPath;
+            try { t.Size = new FileInfo(localPath).Length; } catch { t.Size = m.FileSize; }
+            t.SentOffset = 0; t.State = "ready";
+            lock (gate)
+            {
+                outPaths[displayName] = localPath;
+                outTasks[m.Id] = t;
+                AppendLogLocked(m, localPath);
+            }
+            Raise();
+        }
+
+        public static string ResolveOutgoingPath(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName)) return "";
+            lock (gate)
+            {
+                string p;
+                if (outPaths.TryGetValue(fileName, out p) && File.Exists(p)) return p;
+            }
+            return "";
+        }
+
+        public static List<LanTaskInfo> ActiveTasks()
+        {
+            List<LanTaskInfo> list = new List<LanTaskInfo>();
+            lock (gate)
+            {
+                foreach (UploadTask u in uploads.Values)
+                {
+                    if (u.Size <= 0) continue;
+                    if (u.State == "done" || u.State == "canceled") continue;
+                    LanTaskInfo ti = new LanTaskInfo();
+                    ti.Id = u.Id; ti.Name = u.Name; ti.Size = u.Size; ti.Done = Math.Max(0, Math.Min(u.Size, u.Offset));
+                    ti.Speed = u.Speed; ti.State = u.State; ti.Dir = "phone"; ti.Large = u.Size > LargeFileBytes;
+                    list.Add(ti);
+                }
+                foreach (OutTask o in outTasks.Values)
+                {
+                    if (o.Size <= 0) continue;
+                    if (o.State == "done" || o.State == "canceled") continue;
+                    LanTaskInfo ti = new LanTaskInfo();
+                    ti.Id = o.MsgId; ti.Name = o.Name; ti.Size = o.Size; ti.Done = Math.Max(0, Math.Min(o.Size, o.SentOffset));
+                    ti.Speed = o.Speed; ti.State = o.State; ti.Dir = "pc"; ti.Large = o.Size > LargeFileBytes;
+                    list.Add(ti);
+                }
+            }
+            list.Sort(delegate(LanTaskInfo a, LanTaskInfo b) { return b.Size.CompareTo(a.Size); });
+            return list;
+        }
+
+        // ================= 手机 → 电脑：分块上传 + 断点续传 =================
+
+        static UploadTask FindUploadByFpLocked(string fp, long size)
+        {
+            if (fp.Length == 0) return null;
+            foreach (UploadTask t in uploads.Values)
+                if (t.Fingerprint == fp && t.Size == size && File.Exists(t.PartPath)) return t;
+            // 重启后从 .meta 恢复
+            string dir = UploadDir();
+            string[] metas = new string[0];
+            try { metas = Directory.GetFiles(dir, "*.meta"); } catch { }
+            foreach (string mp in metas)
+            {
+                try
+                {
+                    string[] lines = File.ReadAllLines(mp, Encoding.UTF8);
+                    if (lines.Length < 3) continue;
+                    if (lines[0] != fp) continue;
+                    long ms; if (!long.TryParse(lines[1], out ms) || ms != size) continue;
+                    string id = Path.GetFileNameWithoutExtension(mp);
+                    string part = Path.Combine(dir, id + ".part");
+                    if (!File.Exists(part)) continue;
+                    UploadTask t = new UploadTask();
+                    t.Id = id; t.Fingerprint = fp; t.Size = size; t.Name = CleanName(lines[2]);
+                    t.PartPath = part; t.MetaPath = mp;
+                    t.Offset = Math.Min(size, new FileInfo(part).Length);
+                    uploads[id] = t;
+                    return t;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        static string UploadInit(string rawName, long size, string fp)
+        {
+            if (size < 0) size = 0;
+            if (fp.Length > 200) fp = fp.Substring(0, 200);
+            string name = CleanName(rawName);
+            UploadTask t;
+            lock (gate)
+            {
+                t = FindUploadByFpLocked(fp, size);
+                if (t == null)
+                {
+                    string id = Guid.NewGuid().ToString("N");
+                    string dir = UploadDir();
+                    t = new UploadTask();
+                    t.Id = id; t.Name = name; t.Fingerprint = fp; t.Size = size;
+                    t.PartPath = Path.Combine(dir, id + ".part");
+                    t.MetaPath = Path.Combine(dir, id + ".meta");
+                    t.Offset = 0;
+                    try
+                    {
+                        if (!File.Exists(t.PartPath)) using (File.Create(t.PartPath)) { }
+                        File.WriteAllText(t.MetaPath, fp + "\n" + size + "\n" + name, new UTF8Encoding(false));
+                    }
+                    catch { }
+                    uploads[id] = t;
+                }
+                else
+                {
+                    t.Name = name;
+                    t.Offset = Math.Min(t.Size, File.Exists(t.PartPath) ? new FileInfo(t.PartPath).Length : t.Offset);
+                    t.State = "uploading";
+                }
+            }
+            return "{\"ok\":true,\"id\":\"" + t.Id + "\",\"offset\":" + t.Offset + ",\"chunk\":" + ChunkSize + "}";
+        }
+
+        static string UploadStatus(string fp, long size, string rawName)
+        {
+            lock (gate)
+            {
+                UploadTask t = FindUploadByFpLocked(fp, size);
+                if (t == null) return "{\"ok\":false,\"offset\":0}";
+                long off = Math.Min(t.Size, File.Exists(t.PartPath) ? new FileInfo(t.PartPath).Length : t.Offset);
+                t.Offset = off;
+                return "{\"ok\":true,\"id\":\"" + t.Id + "\",\"offset\":" + off + ",\"size\":" + t.Size + "}";
+            }
+        }
+
+        static string UploadChunk(NetworkStream ns, string id, long offset, long clen)
+        {
+            UploadTask t;
+            lock (gate) uploads.TryGetValue(id, out t);
+            if (t == null) return "{\"ok\":false,\"error\":\"no_upload\"}";
+            if (offset < 0 || offset > t.Size || clen <= 0 || clen > ChunkSize + 65536 || offset + clen > t.Size)
+                return "{\"ok\":false,\"error\":\"bad_range\",\"nextOffset\":" + t.Offset + "}";
+            try
+            {
+                string root = Path.GetPathRoot(t.PartPath);
+                if (!string.IsNullOrEmpty(root))
+                {
+                    DriveInfo di = new DriveInfo(root);
+                    if (di.AvailableFreeSpace < clen + 1024 * 1024)
+                        return "{\"ok\":false,\"error\":\"disk_full\",\"nextOffset\":" + t.Offset + "}";
                 }
             }
             catch { }
-            sb.Append("]}");
-            return sb.ToString();
-        }
-
-        static string JsonEsc(string s)
-        {
-            if (s == null) return "";
-            StringBuilder sb = new StringBuilder();
-            foreach (char c in s)
-            {
-                if (c == '\\') sb.Append("\\\\");
-                else if (c == '"') sb.Append("\\\"");
-                else if (c == '\n') sb.Append("\\n");
-                else if (c == '\r') sb.Append("\\r");
-                else if (c == '\t') sb.Append("\\t");
-                else if (c < ' ') sb.Append(' ');
-                else sb.Append(c);
-            }
-            return sb.ToString();
-        }
-
-        static string UniquePath(string p)
-        {
-            if (!File.Exists(p)) return p;
-            string d = Path.GetDirectoryName(p), n = Path.GetFileNameWithoutExtension(p), e = Path.GetExtension(p);
-            for (int i = 2; i < 999; i++)
-            {
-                string c = Path.Combine(d, n + " (" + i + ")" + e);
-                if (!File.Exists(c)) return c;
-            }
-            return p;
-        }
-
-        static void AddText(string text)
-        {
             try
             {
-                CsMessage m = new CsMessage();
-                m.Type = "Chat"; m.From = CsNet.Uid(); m.To = CsNet.Uid();
-                m.Text = text; m.Name = CsNet.DisplayName(); m.Time = DateTime.Now;
-                m.Extra = "phone";     // 标记来源：手机发来的，不再回推给手机
-                m.Id = Guid.NewGuid().ToString("N");
-                CsStore.Add(m);
-                CsService.RaiseMessage(m);
-                Received++;
-                Raise();
-                string preview = text.Replace('\r', ' ').Replace('\n', ' ');
-                if (preview.Length > 40) preview = preview.Substring(0, 40) + "…";
-                CsService.CompatNotify((AppData.Lang == "en" ? "Phone inbox: " : "手机收件箱：") + preview);
+                using (FileStream fs = new FileStream(t.PartPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite))
+                {
+                    if (fs.Length < offset) fs.SetLength(offset);
+                    fs.Seek(offset, SeekOrigin.Begin);
+                    byte[] buf = new byte[64 * 1024];
+                    long remain = clen;
+                    while (remain > 0)
+                    {
+                        int want = (int)Math.Min(buf.Length, remain);
+                        int n = ns.Read(buf, 0, want);
+                        if (n <= 0) break;
+                        fs.Write(buf, 0, n);
+                        remain -= n;
+                    }
+                    fs.Flush();
+                    long newOff = offset + (clen - remain);
+                    if (newOff > fs.Length) newOff = fs.Length;
+                    lock (gate)
+                    {
+                        t.Offset = newOff;
+                        t.State = "uploading";
+                        t.Touch();
+                    }
+                    if (remain > 0) return "{\"ok\":false,\"error\":\"incomplete\",\"nextOffset\":" + newOff + "}";
+                }
             }
-            catch { }
+            catch
+            {
+                return "{\"ok\":false,\"error\":\"write_failed\",\"nextOffset\":" + t.Offset + "}";
+            }
+            Raise();
+            lock (gate) { return "{\"ok\":true,\"nextOffset\":" + t.Offset + "}"; }
         }
 
-        static void AddFile(string relName, long size, string arc)
+        static string UploadComplete(string id)
         {
+            UploadTask t;
+            lock (gate) uploads.TryGetValue(id, out t);
+            if (t == null) return "{\"ok\":false,\"error\":\"no_upload\"}";
             try
             {
-                CsMessage m = new CsMessage();
-                m.Type = "FileDone"; m.From = CsNet.Uid(); m.To = CsNet.Uid();
-                m.FileName = relName; m.FileSize = size; m.Name = CsNet.DisplayName(); m.Time = DateTime.Now;
-                if (!string.IsNullOrEmpty(arc)) m.Extra = "arc:" + arc;
-                m.Id = Guid.NewGuid().ToString("N");
-                CsStore.Add(m);
-                CsService.RaiseMessage(m);
-                Received++;
-                Raise();
-                CsService.CompatNotify((AppData.Lang == "en" ? "Phone inbox: file " : "手机收件箱：收到文件 ") + relName);
+                long len = File.Exists(t.PartPath) ? new FileInfo(t.PartPath).Length : 0;
+                if (len != t.Size)
+                    return "{\"ok\":false,\"error\":\"incomplete\",\"offset\":" + len + ",\"size\":" + t.Size + "}";
+                string final = UniquePath(Path.Combine(ReceiveDir(), t.Name));
+                if (File.Exists(final)) File.Delete(final);
+                File.Move(t.PartPath, final);
+                try { if (File.Exists(t.MetaPath)) File.Delete(t.MetaPath); } catch { }
+                lock (gate)
+                {
+                    t.State = "done";
+                    t.Offset = t.Size;
+                    uploads.Remove(id);
+                }
+                CsMessage m = AddPhoneFile(Path.GetFileName(final), t.Size, final);
+                return "{\"ok\":true,\"name\":\"" + JsonEsc(Path.GetFileName(final)) + "\",\"msgId\":\"" + JsonEsc(m.Id) + "\"}";
             }
-            catch { }
+            catch (Exception ex)
+            {
+                return "{\"ok\":false,\"error\":\"finalize_failed\",\"msg\":\"" + JsonEsc(ex.Message) + "\"}";
+            }
         }
 
-        static void Reply(NetworkStream ns, int code, string ctype, string body)
+        static string UploadCancel(string id)
         {
+            UploadTask t;
+            lock (gate)
+            {
+                uploads.TryGetValue(id, out t);
+                if (t != null) { t.State = "canceled"; uploads.Remove(id); }
+            }
+            if (t != null)
+            {
+                try { if (File.Exists(t.PartPath)) File.Delete(t.PartPath); } catch { }
+                try { if (File.Exists(t.MetaPath)) File.Delete(t.MetaPath); } catch { }
+            }
+            Raise();
+            return "{\"ok\":true}";
+        }
+
+        // ================= 电脑 → 手机：Range 下载 + 百分比进度 =================
+
+        static void UpdateOutProgress(string msgId, long offset)
+        {
+            lock (gate)
+            {
+                OutTask t;
+                if (outTasks.TryGetValue(msgId, out t))
+                {
+                    if (offset > t.SentOffset) { t.SentOffset = Math.Min(t.Size, offset); t.Touch(); }
+                    if (t.SentOffset >= t.Size) t.State = "done";
+                }
+            }
+            Raise();
+        }
+
+        static bool ResolveDownload(string msgId, out string path, out string name, out long size, out OutTask task)
+        {
+            path = ""; name = ""; size = 0; task = null;
+            lock (gate) outTasks.TryGetValue(msgId, out task);
+            if (task != null && File.Exists(task.Path))
+            {
+                path = task.Path; name = task.Name; size = new FileInfo(path).Length;
+                return true;
+            }
+            CsMessage found = null;
+            List<CsMessage> hist;
+            try { hist = new List<CsMessage>(CsStore.Hist("self")); } catch { hist = new List<CsMessage>(); }
+            foreach (CsMessage m in hist) if ((m.Id ?? "") == msgId) { found = m; break; }
+            if (found == null) return false;
+            name = found.FileName ?? "file";
+            string p = "";
+            if ((found.Extra ?? "").StartsWith("lan_out")) p = ResolveOutgoingPath(name);
+            if (p.Length == 0) p = Path.Combine(CsNet.SaveDirOf(found), name);
+            if (!File.Exists(p)) p = ResolveOutgoingPath(name);
+            if (!File.Exists(p)) return false;
+            path = p; size = new FileInfo(p).Length;
+            return true;
+        }
+
+        static bool ParseRange(string h, long total, out long start, out long end)
+        {
+            start = 0; end = total - 1;
+            if (total <= 0) return false;
+            if (string.IsNullOrEmpty(h)) return false;
+            string v = h.Trim();
+            if (!v.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase)) return false;
+            v = v.Substring(6).Trim();
+            int comma = v.IndexOf(',');
+            if (comma >= 0) v = v.Substring(0, comma);
+            int dash = v.IndexOf('-');
+            if (dash < 0) return false;
+            string a = v.Substring(0, dash).Trim(), b = v.Substring(dash + 1).Trim();
+            if (a.Length == 0)
+            {
+                long suffix;
+                if (!long.TryParse(b, out suffix) || suffix <= 0) return false;
+                start = Math.Max(0, total - suffix); end = total - 1;
+                return true;
+            }
+            if (!long.TryParse(a, out start)) return false;
+            if (start < 0 || start >= total) { start = 0; end = -1; return false; }
+            if (b.Length > 0)
+            {
+                if (!long.TryParse(b, out end)) return false;
+                if (end >= total) end = total - 1;
+            }
+            else end = total - 1;
+            return end >= start;
+        }
+
+        static void DownloadFile(NetworkStream ns, string msgId, string rangeHeader)
+        {
+            string path, name; long size; OutTask task;
+            if (!ResolveDownload(msgId, out path, out name, out size, out task))
+            {
+                Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"not_found\"}");
+                return;
+            }
+            long start = 0, end = size - 1;
+            bool hasRange = ParseRange(rangeHeader, size, out start, out end);
+            if (hasRange && end < start)
+            {
+                Reply(ns, 416, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_range\"}");
+                return;
+            }
+            if (!hasRange) { start = 0; end = size - 1; }
+            long len = end - start + 1;
+            if (task != null) { task.State = "downloading"; task.Touch(); }
             try
             {
-                byte[] data = Encoding.UTF8.GetBytes(body ?? "");
-                string reason = code == 200 ? "OK" : code == 204 ? "No Content" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : "Error";
-                string head = "HTTP/1.1 " + code + " " + reason + "\r\n"
-                    + "Content-Type: " + ctype + "\r\n"
-                    + "Content-Length: " + data.Length + "\r\n"
+                string asciiName = "download.bin";
+                try { asciiName = Path.GetFileName(name).Replace("\"", "_"); if (asciiName.Length == 0) asciiName = "download.bin"; } catch { }
+                string head = "HTTP/1.1 " + (hasRange ? "206 Partial Content" : "200 OK") + "\r\n"
+                    + "Content-Type: application/octet-stream\r\n"
+                    + "Content-Disposition: attachment; filename=\"" + asciiName + "\"; filename*=UTF-8''" + Uri.EscapeDataString(name) + "\r\n"
+                    + "Accept-Ranges: bytes\r\n"
+                    + (hasRange ? ("Content-Range: bytes " + start + "-" + end + "/" + size + "\r\n") : "")
+                    + "Content-Length: " + len + "\r\n"
                     + "Cache-Control: no-store\r\n"
                     + "Connection: close\r\n\r\n";
-                byte[] hb = Encoding.ASCII.GetBytes(head);
+                byte[] hb = Encoding.UTF8.GetBytes(head);
                 ns.Write(hb, 0, hb.Length);
-                if (data.Length > 0) ns.Write(data, 0, data.Length);
+                byte[] buf = new byte[64 * 1024];
+                long remain = len;
+                long pos = start;
+                long lastRaiseTick = Environment.TickCount;
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    fs.Seek(start, SeekOrigin.Begin);
+                    while (remain > 0 && running)
+                    {
+                        int want = (int)Math.Min(buf.Length, remain);
+                        int n = fs.Read(buf, 0, want);
+                        if (n <= 0) break;
+                        ns.Write(buf, 0, n);
+                        pos += n; remain -= n;
+                        if (task != null)
+                        {
+                            task.SentOffset = Math.Max(task.SentOffset, pos);
+                            task.Touch();
+                        }
+                        int now = Environment.TickCount;
+                        if (unchecked(now - lastRaiseTick) >= 150)
+                        {
+                            lastRaiseTick = now;
+                            Raise();
+                        }
+                    }
+                }
                 ns.Flush();
+                if (task != null)
+                {
+                    task.Touch();
+                    if (task.SentOffset >= task.Size) task.State = "done";
+                }
             }
             catch { }
+            finally { Raise(); }
         }
+
+        // ================= 手机端网页（全内嵌，暖白金风格） =================
 
         static string PageHtml()
         {
-            return @"<!doctype html><html lang=""zh-CN""><head><meta charset=""utf-8"">
-<meta name=""viewport"" content=""width=device-width,initial-scale=1,maximum-scale=1"">
-<title>格格传书 · 手机收件箱</title>
+            return @"<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>
+<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover'>
+<title>局域网传输助手</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#1f2733;font:15px/1.6 -apple-system,'PingFang SC','Microsoft YaHei',sans-serif}
-.wrap{max-width:520px;margin:0 auto;padding:18px 14px 36px}
-h1{font-size:19px;margin:6px 0 2px;text-align:center}
-.sub{text-align:center;color:#6b778c;font-size:13px;margin:0 0 14px}
-.card{background:#fff;border-radius:16px;padding:14px;margin:12px 0;box-shadow:0 4px 18px rgba(30,60,110,.08)}
-.label{font-weight:600;margin-bottom:8px}
-textarea{width:100%;height:92px;border:1px solid #d7deea;border-radius:10px;padding:10px;font:inherit;resize:vertical;outline:none}
-textarea:focus{border-color:#2f7de1}
-button{width:100%;height:44px;border:0;border-radius:12px;background:#2f7de1;color:#fff;font-size:16px;font-weight:600;margin-top:10px}
-button:active{opacity:.8}button:disabled{background:#a9b7cc}
-input[type=file]{width:100%;padding:10px;border:1px dashed #b9c5d8;border-radius:12px;background:#fafbfe}
-#prog{margin-top:8px;font-size:13px;color:#4a5770;min-height:20px}
-.tip{color:#7c879b;font-size:12px;text-align:center;margin-top:14px}
-.ok{color:#1a9b62;font-weight:600}.err{color:#d9534f;font-weight:600}
-</style></head><body><div class=""wrap"">
-<h1>格格传书 · 手机收件箱</h1>
-<p class=""sub"" id=""sub"">正在连接电脑…</p>
-<div class=""card""><div class=""label"">发文字到电脑</div>
-<textarea id=""msg"" placeholder=""输入要发到电脑的文字…""></textarea>
-<button id=""send"">发送文字</button></div>
-<div class=""card""><div class=""label"">电脑发来的文字（自动刷新）</div>
-<div id=""pull"" style=""font-size:14px;color:#7c879b"">暂无电脑发来的文字。在电脑上打开「格格传书 → 我的设备」发送文字，就会出现在这里。</div></div>
-<div class=""card""><div class=""label"">传照片 / 文件到电脑（可多选）</div>
-<input type=""file"" id=""file"" multiple>
-<div id=""prog""></div>
-<button id=""up"">上传到电脑</button></div>
-<p class=""tip"">只在局域网内传输，不经过互联网。收到后可在电脑「格格传书 → 我的设备」查看。</p>
-</div><script>
-var q=new URLSearchParams(location.search),t=q.get('t')||'';
-var sub=document.getElementById('sub'),prog=document.getElementById('prog');
-if(!t){sub.textContent='请用手机扫描电脑窗口里的二维码，或输入完整地址。';}
-else{sub.textContent='已连接电脑，可以发送了';}
-function setProg(txt,cls){prog.textContent=txt;prog.className=cls||'';}
-document.getElementById('send').onclick=async function(){
-  var box=document.getElementById('msg'),v=box.value.trim();if(!v){setProg('请先输入文字','err');return;}
-  try{var r=await fetch('/text?t='+encodeURIComponent(t),{method:'POST',body:v});
-    if(r.ok){box.value='';setProg('文字已发送到电脑','ok');}else{setProg('发送失败：'+r.status,'err');}
-  }catch(e){setProg('连接失败，请确认电脑窗口仍打开','err');}
-};
-document.getElementById('up').onclick=async function(){
-  var fs=document.getElementById('file').files;if(!fs.length){setProg('请先选择文件','err');return;}
-  var btn=this;btn.disabled=true;var n=0;
-  for(var i=0;i<fs.length;i++){
-    var f=fs[i];setProg('正在上传 '+(i+1)+'/'+fs.length+'：'+f.name,'');
-    try{var r=await fetch('/upload?t='+encodeURIComponent(t)+'&name='+encodeURIComponent(f.name),{method:'POST',body:f});
-      if(r.ok)n++;else setProg('第 '+(i+1)+' 个失败：HTTP '+r.status,'err');
-    }catch(e){setProg('连接失败，请确认电脑窗口仍打开','err');}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:#f6f3ea;color:#2f2a22;font:15px/1.55 -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{flex:0 0 auto;background:#fffdf7;border-bottom:1px solid #e6dcc6;padding:10px 14px;display:flex;align-items:center;gap:10px;padding-top:calc(10px + env(safe-area-inset-top))}
+.dot{width:9px;height:9px;border-radius:50%;background:#39b26a;box-shadow:0 0 0 3px rgba(57,178,106,.14);flex:0 0 auto}
+.dot.off{background:#b0b6c0;box-shadow:none}
+.htxt{flex:1;min-width:0}
+.htxt b{display:block;font-size:16px;letter-spacing:.3px}
+.htxt span{display:block;font-size:12px;color:#8a8173;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hbtn{border:0;background:#f1e8d6;color:#7a5b21;font:12px/1 inherit;padding:8px 10px;border-radius:10px}
+.banner{display:none;background:#fff3d9;border-bottom:1px solid #f0d9a8;color:#8a5a12;font-size:12.5px;padding:8px 14px;line-height:1.45}
+.banner.show{display:block}
+#chat{flex:1;overflow-y:auto;padding:14px 12px 8px;display:flex;flex-direction:column;gap:10px}
+.msg{display:flex;max-width:100%}
+.msg.pc{justify-content:flex-start}
+.msg.me{justify-content:flex-end}
+.bubble{max-width:82%;padding:9px 12px;border-radius:14px;font-size:14.5px;word-break:break-word;white-space:pre-wrap;box-shadow:0 2px 8px rgba(120,95,40,.06)}
+.msg.pc .bubble{background:#fffdf7;border:1px solid #ece2cf;border-bottom-left-radius:4px}
+.msg.me .bubble{background:linear-gradient(135deg,#c79a45,#a07c30);color:#fff;border-bottom-right-radius:4px}
+.time{font-size:11px;color:#a39a8a;margin:0 4px;align-self:flex-end;flex:0 0 auto}
+.fcard{min-width:220px;max-width:82%;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:10px 12px;box-shadow:0 2px 8px rgba(120,95,40,.06)}
+.msg.me .fcard{background:#fffaf0;border-color:#ead8b5}
+.fname{font-weight:600;font-size:13.5px;word-break:break-all;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.fmeta{font-size:11.5px;color:#8a8173;margin-top:2px}
+.tag{display:inline-block;font-size:10px;padding:1px 6px;border-radius:6px;background:#f6e2bd;color:#8a5a12;font-weight:600}
+.fwarn{font-size:11.5px;color:#a0630c;background:#fff5e2;border-radius:8px;padding:5px 7px;margin-top:6px;line-height:1.4}
+.bar{height:7px;border-radius:4px;background:#eee5d2;overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%;width:0;border-radius:4px;background:linear-gradient(90deg,#c79a45,#a07c30);transition:width .18s}
+.fstatus{font-size:11.5px;color:#7b6d58;margin-top:5px;display:flex;justify-content:space-between;gap:8px}
+.actions{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.abtn{border:0;border-radius:9px;padding:7px 10px;font:12.5px/1 inherit;font-weight:600;background:#a07c30;color:#fff}
+.abtn.ghost{background:#f1e8d6;color:#7a5b21}
+.abtn:disabled{opacity:.55}
+.inputbar{flex:0 0 auto;background:#fffdf7;border-top:1px solid #e6dcc6;padding:8px 10px calc(8px + env(safe-area-inset-bottom));display:flex;gap:7px;align-items:flex-end}
+.iconbtn{width:38px;height:38px;border-radius:12px;border:1px solid #e6dcc6;background:#faf5e9;color:#7a5b21;font-size:22px;line-height:1;flex:0 0 auto}
+textarea#txt{flex:1;min-height:38px;max-height:104px;resize:none;border:1px solid #e6dcc6;border-radius:12px;padding:8px 10px;font:15px/1.4 inherit;outline:none;background:#fff}
+textarea#txt:focus{border-color:#c79a45}
+.sendbtn{height:38px;padding:0 14px;border:0;border-radius:12px;background:#a07c30;color:#fff;font-weight:600;font-size:14px}
+.sheet{display:none;position:fixed;left:0;right:0;bottom:0;background:#fffdf7;border-top:1px solid #e6dcc6;padding:14px 14px calc(18px + env(safe-area-inset-bottom));z-index:20;box-shadow:0 -8px 24px rgba(80,60,20,.12)}
+.sheet.show{display:block}
+.sheet h4{margin:0 0 10px;font-size:13px;color:#7b6d58;font-weight:600}
+.sheet .row{display:flex;gap:10px}
+.sheet button{flex:1;height:52px;border-radius:14px;border:1px solid #e6dcc6;background:#faf5e9;color:#5a4520;font:14px/1.3 inherit;font-weight:600}
+.mask{display:none;position:fixed;inset:0;background:rgba(20,16,10,.55);z-index:30;align-items:center;justify-content:center;padding:24px}
+.mask.show{display:flex}
+.mask .box{background:#fffdf7;border-radius:16px;padding:20px;max-width:320px;text-align:center;border:1px solid #e6dcc6}
+.mask .box h3{margin:0 0 8px;font-size:16px}
+.mask .box p{margin:0 0 14px;font-size:13px;color:#7b6d58;line-height:1.6}
+.empty{text-align:center;color:#a39a8a;font-size:12.5px;padding:18px 6px}
+</style></head><body>
+<header><span id='dot' class='dot off'></span><div class='htxt'><b>局域网传输助手</b><span id='sub'>正在连接电脑…</span></div><button id='disc' class='hbtn'>断开</button></header>
+<div id='banner' class='banner'></div>
+<div id='chat'><div class='empty' id='empty'>发条消息，或点左下角 ＋ 发送照片和文件</div></div>
+<div class='inputbar'><button id='plus' class='iconbtn'>＋</button><textarea id='txt' rows='1' placeholder='输入消息…'></textarea><button id='send' class='sendbtn'>发送</button></div>
+<div id='sheet' class='sheet'><h4>发送到电脑</h4><div class='row'><button id='pickPhoto'>照片 / 图片</button><button id='pickFile'>任意文件</button></div></div>
+<input type='file' id='fileIn' style='display:none' multiple>
+<div id='mask' class='mask'><div class='box'><h3>连接已断开</h3><p id='maskMsg'>手机与电脑的连接已失效，请重新扫描电脑上的二维码。</p><button class='abtn' onclick='location.reload()'>重新加载</button></div></div>
+<script>
+var q=new URLSearchParams(location.search),T=q.get('t')||'';
+var CHUNK=4*1024*1024,after=0,pcName='',busy=false,seenId={},lastBannerAt=0;
+var chat=document.getElementById('chat'),empty=document.getElementById('empty');
+var sub=document.getElementById('sub'),dot=document.getElementById('dot'),banner=document.getElementById('banner');
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\u0022/g,'&quot;');}
+function fmt(n){if(n>=1073741824)return (n/1073741824).toFixed(2)+' GB';if(n>=1048576)return (n/1048576).toFixed(1)+' MB';if(n>=1024)return (n/1024).toFixed(1)+' KB';return n+' B';}
+function isLarge(n){return n>1073741824;}
+function api(p,opt){return fetch(p+(p.indexOf('?')>=0?'&':'?')+'t='+encodeURIComponent(T),opt||{});}
+function showBanner(txt,ms){banner.textContent=txt;banner.className='banner show';clearTimeout(showBanner._t);showBanner._t=setTimeout(function(){banner.className='banner';},ms||6000);}
+function largeTip(bytes){showBanner('文件较大（'+fmt(bytes)+'），请耐心等待并保持页面在前台，传输期间不要锁屏或关闭页面。',9000);}
+function scrollEnd(){chat.scrollTop=chat.scrollHeight;}
+function hideEmpty(){if(empty)empty.style.display='none';}
+function disconnected(msg){dot.className='dot off';sub.textContent='连接已断开';document.getElementById('maskMsg').textContent=msg||'手机与电脑的连接已失效，请重新扫描电脑上的二维码。';document.getElementById('mask').className='mask show';}
+function bubble(dir,text,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var b=document.createElement('div');b.className='bubble';b.textContent=text;var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(b);w.appendChild(tm);chat.appendChild(w);scrollEnd();}
+function fileCard(dir,m,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var c=document.createElement('div');c.className='fcard';c.dataset.id=m.id;
+ var lg=isLarge(m.size);c.innerHTML='<div class=fname>'+esc(m.name)+(lg?'<span class=tag>大文件</span>':'')+'</div><div class=fmeta>'+fmt(m.size)+'</div>'+(lg?'<div class=fwarn>文件较大（'+fmt(m.size)+'），请耐心等待，保持页面在前台</div>':'')+'<div class=bar><i></i></div><div class=fstatus><span class=st>等待保存</span><span class=pc>0%</span></div><div class=actions></div>';
+ var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(c);w.appendChild(tm);chat.appendChild(w);scrollEnd();return c;}
+function setCard(c,done,pct,status,hasBar){var bar=c.querySelector('.bar'),pc=c.querySelector('.pc'),st=c.querySelector('.st');if(bar)bar.style.display=hasBar?'block':'none';if(pc)pc.textContent=done?pct+'%':'';if(st)st.textContent=status;scrollEnd();}
+function postText(){var box=document.getElementById('txt'),v=box.value.trim();if(!v)return;box.value='';box.style.height='38px';api('/api/text',{method:'POST',body:v}).then(function(r){if(r.status==403){disconnected();return;}if(!r.ok){bubble('me','发送失败，请重试','');}}).catch(function(){bubble('me','连接失败，请确认电脑窗口仍打开','');});}
+document.getElementById('send').onclick=postText;
+document.getElementById('txt').addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();postText();}});
+document.getElementById('txt').addEventListener('input',function(){this.style.height='38px';this.style.height=Math.min(104,this.scrollHeight)+'px';});
+document.getElementById('plus').onclick=function(){document.getElementById('sheet').classList.toggle('show');};
+document.addEventListener('click',function(e){var s=document.getElementById('sheet');if(s.classList.contains('show')&&!s.contains(e.target)&&e.target.id!=='plus')s.classList.remove('show');});
+document.getElementById('pickPhoto').onclick=function(){document.getElementById('sheet').classList.remove('show');var fi=document.getElementById('fileIn');fi.accept='image/*';fi.click();};
+document.getElementById('pickFile').onclick=function(){document.getElementById('sheet').classList.remove('show');var fi=document.getElementById('fileIn');fi.accept='';fi.click();};
+document.getElementById('disc').onclick=function(){api('/api/disconnect',{method:'POST'}).then(function(){disconnected('已断开连接。如需继续使用，请重新扫描电脑上的二维码。');}).catch(function(){});};
+
+/* ===== 手机 → 电脑：分块上传 + 断点续传 ===== */
+function pendingGet(){try{return JSON.parse(localStorage.getItem('lan_pending')||'null');}catch(e){return null;}}
+function pendingSet(o){try{if(o)localStorage.setItem('lan_pending',JSON.stringify(o));else localStorage.removeItem('lan_pending');}catch(e){}}
+function uploadCard(f){hideEmpty();var w=document.createElement('div');w.className='msg me';var c=document.createElement('div');c.className='fcard';
+ var lg=isLarge(f.size);c.innerHTML='<div class=fname>'+esc(f.name)+(lg?'<span class=tag>大文件</span>':'')+'</div><div class=fmeta>'+fmt(f.size)+'</div>'+(lg?'<div class=fwarn>文件较大（'+fmt(f.size)+('' + '），请耐心等待并保持页面在前台')+'</div>':'')+'<div class=bar><i></i></div><div class=fstatus><span class=st>准备上传…</span><span class=pc>0%</span></div><div class=actions><button class=\'abtn ghost\' data-act=pause>暂停</button><button class=\'abtn ghost\' data-act=cancel>取消</button></div>';
+ var tm=document.createElement('span');tm.className='time';tm.textContent=new Date().toTimeString().slice(0,5);w.appendChild(c);w.appendChild(tm);chat.appendChild(w);scrollEnd();return c;}
+function bindPause(btn,task,st){btn.onclick=function(){task.paused=!task.paused;btn.textContent=task.paused?'继续':'暂停';st.textContent=task.paused?'已暂停':'继续上传…';};}
+async function uploadOne(f){
+ var card=uploadCard(f),task={paused:false,cancel:false,id:'',offset:0};
+ var bar=card.querySelector('.bar i'),pc=card.querySelector('.pc'),st=card.querySelector('.st');
+ var pauseBtn=card.querySelector('[data-act=pause]');bindPause(pauseBtn,task,st);
+ card.querySelector('[data-act=cancel]').onclick=function(){task.cancel=true;task.paused=false;if(task.id)api('/api/upload/cancel?id='+encodeURIComponent(task.id),{method:'POST'}).catch(function(){});pendingSet(null);st.textContent='已取消';bar.style.width='0%';pc.textContent='0%';this.disabled=true;};
+ function paint(){var p=task.offset>=f.size?100:Math.floor(task.offset*100/f.size);bar.style.width=p+'%';pc.textContent=p+'%';if(isLarge(f.size)){}}
+ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+ var fp=f.name+'|'+f.size+'|'+f.lastModified;
+ if(isLarge(f.size))largeTip(f.size);
+ try{
+  var r=await api('/api/upload/init?name='+encodeURIComponent(f.name)+'&size='+f.size+'&fp='+encodeURIComponent(fp),{method:'POST'});
+  if(r.status==403){disconnected();return;}
+  var j=await r.json();if(!j.ok)throw new Error('init');
+  task.id=j.id;task.offset=j.offset||0;paint();
+  if(task.offset>0)st.textContent='从 '+Math.floor(task.offset*100/f.size)+'% 继续上传…';else st.textContent='上传中…';
+  pendingSet({fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset});
+  var lastT=Date.now(),lastB=task.offset;
+  while(task.offset<f.size){
+   if(task.cancel)return;
+   if(task.paused){await sleep(250);continue;}
+   var end=Math.min(f.size,task.offset+CHUNK);
+   var blob=f.slice(task.offset,end);
+   var rr=await api('/api/upload/chunk?id='+encodeURIComponent(task.id)+'&offset='+task.offset,{method:'POST',body:blob});
+   if(rr.status==403){disconnected();return;}
+   var jj=await rr.json();
+   if(!jj.ok){if(jj.error==='disk_full'){st.textContent='电脑磁盘空间不足，已暂停';task.paused=true;card.querySelector('[data-act=pause]').textContent='继续';continue;}throw new Error(jj.error||'chunk');}
+   task.offset=jj.nextOffset;task.retry=0;paint();pendingSet({fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset});
+   var now=Date.now();if(now-lastT>=500){var sp=(task.offset-lastB)/(now-lastT)*1000;var left=Math.max(0,Math.ceil((f.size-task.offset)/Math.max(1,sp)));st.textContent='上传中 · '+fmt(sp)+'/s'+(left>0?' · 剩余 '+left+' 秒':'');lastT=now;lastB=task.offset;}
   }
-  btn.disabled=false;document.getElementById('file').value='';
-  if(n>0)setProg('已上传 '+n+' 个文件到电脑','ok');
-};
-var seen={};
-async function pullMsgs(){
-  if(!t)return;
-  try{
-    var r=await fetch('/pull?t='+encodeURIComponent(t));if(!r.ok)return;
-    var j=await r.json();if(!j||!j.ok||!j.msgs||!j.msgs.length)return;
-    var box=document.getElementById('pull');
-    if(box.dataset.init!=='1'){box.textContent='';box.dataset.init='1';box.style.color='#1f2733';}
-    for(var i=0;i<j.msgs.length;i++){
-      var m=j.msgs[i];if(seen[m.id])continue;seen[m.id]=1;
-      var row=document.createElement('div');
-      row.style.cssText='padding:8px 0;border-bottom:1px solid #eef1f6';
-      var tm=document.createElement('div');tm.textContent=m.t;tm.style.cssText='font-size:11px;color:#8a94a6';
-      var tx=document.createElement('div');tx.textContent=m.x;tx.style.cssText='white-space:pre-wrap;word-break:break-all;margin:2px 0 4px';
-      var cp=document.createElement('button');cp.textContent='复制';
-      cp.style.cssText='width:auto;height:28px;padding:0 12px;font-size:12px;margin:0;border-radius:8px;background:#eaf1fd;color:#2f6bff';
-      cp.onclick=function(txt){return function(){try{navigator.clipboard.writeText(txt);cp.textContent='已复制';}catch(e){}};}(m.x);
-      row.appendChild(tm);row.appendChild(tx);row.appendChild(cp);
-      box.insertBefore(row,box.firstChild);
-    }
-  }catch(e){}
+  st.textContent='正在确认…';
+  var rc=await api('/api/upload/complete?id='+encodeURIComponent(task.id),{method:'POST'});
+  if(rc.status==403){disconnected();return;}
+  var jc=await rc.json();if(!jc.ok)throw new Error('complete');
+  if(jc.msgId)seenId[jc.msgId]=1;
+  pendingSet(null);bar.style.width='100%';pc.textContent='100%';st.textContent='已发送到电脑'+(isLarge(f.size)?' · 大文件传输完成':'');
+  card.querySelectorAll('.abtn').forEach(function(b){b.disabled=true;});
+ }catch(e){
+  if(task.cancel)return;
+  await uploadResume(task,f,card,paint,st,bar,pc);
+ }
 }
-pullMsgs();setInterval(pullMsgs,2500);
+async function uploadResume(task,f,card,paint,st,bar,pc){
+ var fp=f.name+'|'+f.size+'|'+f.lastModified,pb=card.querySelector('[data-act=pause]');
+ function sleep(ms){return new Promise(function(r){setTimeout(r,ms);});}
+ for(var attempt=0;attempt<3;attempt++){
+  if(task.cancel)return;
+  try{
+   st.textContent='网络中断，正在从断点重试 ('+(attempt+1)+'/3)…';await sleep(1200);
+   if(task.cancel)return;
+   var r=await api('/api/upload/init?name='+encodeURIComponent(f.name)+'&size='+f.size+'&fp='+encodeURIComponent(fp),{method:'POST'});
+   if(r.status==403){disconnected();return;}
+   if(!r.ok)throw 0;
+   var j=await r.json();if(!j.ok)throw 0;
+   task.id=j.id;task.offset=j.offset||0;paint();
+   st.textContent=task.offset>0?'从 '+Math.floor(task.offset*100/f.size)+'% 继续上传…':'继续上传…';
+   pendingSet({fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset});
+   while(task.offset<f.size){
+    if(task.cancel)return;
+    if(task.paused){await sleep(250);continue;}
+    var blob=f.slice(task.offset,Math.min(f.size,task.offset+CHUNK));
+    var rr=await api('/api/upload/chunk?id='+encodeURIComponent(task.id)+'&offset='+task.offset,{method:'POST',body:blob});
+    if(rr.status==403){disconnected();return;}
+    if(!rr.ok)throw 1;
+    var jj=await rr.json();
+    if(!jj.ok){
+     if(jj.error==='disk_full'){st.textContent='电脑磁盘空间不足，已暂停';task.paused=true;pb.textContent='继续';continue;}
+     throw 1;
+    }
+    task.offset=jj.nextOffset;paint();pendingSet({fp:fp,name:f.name,size:f.size,id:task.id,offset:task.offset});
+   }
+   st.textContent='正在确认…';
+   var rc=await api('/api/upload/complete?id='+encodeURIComponent(task.id),{method:'POST'});
+   if(rc.status==403){disconnected();return;}
+   var jc=await rc.json();if(!jc.ok)throw 2;
+   if(jc.msgId)seenId[jc.msgId]=1;pendingSet(null);bar.style.width='100%';pc.textContent='100%';st.textContent='已发送到电脑'+(isLarge(f.size)?' · 大文件传输完成':'');
+   card.querySelectorAll('.abtn').forEach(function(b){b.disabled=true;});
+   return;
+  }catch(e){
+   if(task.cancel)return;
+   if(e&&e.name==='AbortError'){st.textContent='已取消';return;}
+  }
+ }
+ st.textContent='传输中断，已保存进度 '+(Math.floor(task.offset*100/Math.max(1,f.size))||0)+'%，点「继续」重试';
+ pb.disabled=false;pb.textContent='继续';
+ pb.onclick=function(){bindPause(pb,task,st);task.paused=false;st.textContent='重新连接断点…';uploadResume(task,f,card,paint,st,bar,pc);};
+}
+var pending=null;
+function queueFiles(files){if(!files||!files.length)return;
+ if(pending){var pf=null;for(var i=0;i<files.length;i++){var f=files[i],fp=f.name+'|'+f.size+'|'+f.lastModified;if(fp===pending.fp){pf=f;break;}}pendingSet(null);pending=null;if(pf)uploadOne(pf);else{showBanner('重新选择的文件与上次不一致，已按新文件重新传输',4000);uploadSeries(files);}return;}
+ uploadSeries(files);}
+async function uploadSeries(files){for(var i=0;i<files.length;i++){await uploadOne(files[i]);}}
+document.getElementById('fileIn').addEventListener('change',function(){var fs=Array.prototype.slice.call(this.files||[]);this.value='';queueFiles(fs);});
+
+/* ===== 电脑 → 手机：Range 分块下载 + 断点续传 + 百分比 ===== */
+async function savePcFile(msgId,name,size,card){
+ var bar=card.querySelector('.bar i'),pc=card.querySelector('.pc'),st=card.querySelector('.st'),act=card.querySelector('.actions');
+ if(isLarge(size))largeTip(size);
+ act.innerHTML='<button class=\'abtn ghost\' disabled>保存中…</button>';
+ var off=0,parts=[],lastT=Date.now(),lastB=0,wr=null,useStream=(window.showSaveFilePicker&&size>64*1024*1024),retry=0;
+ function paint(){var p=off>=size?100:Math.floor(off*100/Math.max(1,size));bar.style.width=p+'%';pc.textContent=p+'%';
+  var now=Date.now();if(now-lastT>=500){var sp=(off-lastB)/(now-lastT)*1000;var left=Math.max(0,Math.ceil((size-off)/Math.max(1,sp)));st.textContent='下载中 · '+fmt(sp)+'/s'+(left>0?' · 剩余 '+left+' 秒':'');lastT=now;lastB=off;}}
+ async function runOnce(){
+  if(useStream){
+   if(!wr){var h=await window.showSaveFilePicker({suggestedName:name});wr=await h.createWritable();}
+   st.textContent='下载中…';
+   while(off<size){
+    var end=Math.min(size-1,off+CHUNK-1);
+    var r=await api('/api/download/'+encodeURIComponent(msgId),{headers:{Range:'bytes='+off+'-'+end}});
+    if(r.status==403){disconnected();return false;}
+    if(!r.ok&&r.status!=206)throw 0;
+    var rd=r.body.getReader(),got=0;
+    while(true){var x=await rd.read();if(x.done)break;await wr.write(x.value);got+=x.value.length;off+=x.value.length;paint();}
+    if(got===0)throw 0;
+    await api('/api/progress?id='+encodeURIComponent(msgId)+'&offset='+off,{method:'POST'}).catch(function(){});
+   }
+   await wr.close();wr=null;return true;
+  }
+  if(size<=64*1024*1024){
+   while(off<size){
+    var end2=Math.min(size-1,off+CHUNK-1);
+    var r2=await api('/api/download/'+encodeURIComponent(msgId),{headers:{Range:'bytes='+off+'-'+end2}});
+    if(r2.status==403){disconnected();return false;}
+    if(!r2.ok&&r2.status!=206)throw 0;
+    var rd2=r2.body.getReader(),got2=0;
+    while(true){var x2=await rd2.read();if(x2.done)break;parts.push(x2.value);got2+=x2.value.length;off+=x2.value.length;paint();}
+    if(got2===0)throw 0;
+    await api('/api/progress?id='+encodeURIComponent(msgId)+'&offset='+off,{method:'POST'}).catch(function(){});
+   }
+   var blob=new Blob(parts,{type:'application/octet-stream'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(url);a.remove();},3000);
+   return true;
+  }
+  var a2=document.createElement('a');a2.href='/api/download/'+encodeURIComponent(msgId)+'?t='+encodeURIComponent(T);a2.download=name;document.body.appendChild(a2);a2.click();setTimeout(function(){a2.remove();},1500);
+  st.textContent='已交给浏览器下载，请在通知栏查看进度'+(isLarge(size)?'；文件较大请耐心等待':'');
+  act.innerHTML='<span class=\'tag\'>浏览器下载中</span>';return true;
+ }
+ while(true){
+  try{
+   var done=await runOnce();if(!done)return;
+   bar.style.width='100%';pc.textContent='100%';st.textContent='已保存到手机';act.innerHTML='<span class=\'tag\'>已保存</span>';return;
+  }catch(e){
+   if(e&&e.name==='AbortError'){st.textContent='已取消保存';act.innerHTML='<button class=\'abtn\' id=\'chooseAgain\'>保存到手机</button>';var ca=card.querySelector('#chooseAgain');if(ca)ca.onclick=function(){savePcFile(msgId,name,size,card);};return;}
+   retry++;
+   if(retry<=3){st.textContent='下载中断，正在从断点重试 ('+retry+'/3)…';await new Promise(function(r){setTimeout(r,1200);});continue;}
+   st.textContent='下载中断（已接收 '+Math.floor(off*100/Math.max(1,size))+'%），点重试从断点继续';
+   act.innerHTML='<button class=\'abtn\' id=\'retryDl\'>继续下载</button>';
+   await new Promise(function(resolve){var rb=card.querySelector('#retryDl');if(rb)rb.onclick=function(){act.innerHTML='<button class=\'abtn ghost\' disabled>保存中…</button>';resolve();};});
+   retry=0;
+  }
+ }
+}
+
+/* ===== 轮询消息 ===== */
+function handleMsg(m){
+ if(seenId[m.id])return;seenId[m.id]=1;
+ if(m.kind==='text'){bubble(m.dir==='me'?'me':'pc',m.text,m.t);return;}
+ if(m.kind==='file'){
+  if(m.dir==='me'){ // 自己刚上传完的文件（刷新/重连后回显）
+   var c=fileCard('me',m,m.t);c.querySelector('.bar').style.display='none';c.querySelector('.pc').textContent='';c.querySelector('.st').textContent='已发送到电脑';c.querySelector('.actions').innerHTML='<span class=\'tag\'>已发送</span>';return;
+  }
+  var card=fileCard('pc',m,m.t);
+  var btn=document.createElement('button');btn.className='abtn';btn.textContent='保存到手机';
+  card.querySelector('.actions').appendChild(btn);
+  btn.onclick=function(){savePcFile(m.id,m.name,m.size,card);};
+ }
+}
+var polling=false;
+async function poll(){
+ if(polling||!T)return;polling=true;
+ try{
+  var r=await api('/api/poll?after='+after);
+  if(r.status==403){disconnected();return;}
+  var j=await r.json();if(!j||!j.ok)return;
+  if(j.pc&&!pcName){pcName=j.pc;sub.textContent='已连接 · '+pcName;}
+  if(j.connected){dot.className='dot';if(pcName)sub.textContent='已连接 · '+pcName;}
+  if(j.chunk&&j.chunk!==CHUNK)CHUNK=j.chunk;
+  if(j.msgs)for(var i=0;i<j.msgs.length;i++){var m=j.msgs[i];if(m.seq>after)after=m.seq;handleMsg(m);}
+ }catch(e){}
+ finally{polling=false;}
+}
+async function hello(){
+ if(!T){disconnected('请用手机扫描电脑上的二维码，或输入完整地址。');return;}
+ var dn='';try{dn=(navigator.userAgent.match(/; wv/)||/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent))?('手机'):('浏览器');}catch(e){}
+ try{var r=await api('/api/hello?name='+encodeURIComponent(dn),{method:'POST'});if(r.status==403){disconnected();return;}var j=await r.json();if(j.pc){pcName=j.pc;sub.textContent='已连接 · '+pcName;dot.className='dot';}}
+ catch(e){sub.textContent='正在重连电脑…';}
+}
+if(!T){disconnected('请用手机扫描电脑上的二维码，或输入完整地址。');}
+else{
+ pending=pendingGet();
+ if(pending&&pending.name){
+  showBanner('上次传输未完成：'+pending.name+'（'+Math.floor(pending.offset*100/Math.max(1,pending.size))+'%）。点左下角 ＋ 重新选择同一个文件可继续。',12000);
+ }
+ hello().then(function(){poll();setInterval(poll,1500);});
+ document.addEventListener('visibilitychange',function(){if(!document.hidden){hello();poll();}});
+ window.addEventListener('online',function(){hello();poll();});
+}
 </script></body></html>";
         }
     }
@@ -12720,11 +13643,18 @@ pullMsgs();setInterval(pullMsgs,2500);
         DateTime skinClosedAt = DateTime.MinValue;
         PictureBox levelPic;
         SwitchTabs tabs;
-        int mode = 1;                 // 0 消息 1 联系人
+        int mode = 0;                 // 0 消息（默认，置顶传输助手+会话） 1 联系人
         int contactTab = 0;           // 0 好友 1 群聊
         Button[] railBtns;
         Button railTodo, railMusic, railMore, railNotes, railSearch, railBox;   // 组件抽屉：待办 / 音乐 / 更多 / 便签 / 搜索 / 宝盒
         bool railManageMode;                                            // 更多面板：管理态
+        // ---------- 合并后的三栏主窗：中间会话列表 + 右侧嵌入式聊天区 ----------
+        Panel chatHost;
+        CsChatForm chatView;
+        string currentConv = "self";
+        System.Windows.Forms.Timer lanTick;
+        string lanLastStatusKey = "";
+        string lanLastNodeKey = "";
 
         // ---------- 贴边自动隐藏 ----------
         const int AutoPeek = 6;          // 收起后仍露在屏幕顶部的高度
@@ -12744,17 +13674,28 @@ pullMsgs();setInterval(pullMsgs,2500);
             Icon = Ui.AppIcon();   // 任务栏使用白鸽 logo，避免 WinForms 默认图标
             StartPosition = FormStartPosition.CenterScreen;
             WindowState = FormWindowState.Normal;
-            MaximizeBox = false;
-            // 默认尺寸按验收截图比例：96 DPI 下 326×716，175% 缩放约 571×1253
-            Size = new Size(Dpi.S(326), Dpi.S(716));
+            // 合并后的三栏主窗：左导航 60 + 会话列表 296 + 聊天区（默认 1180×752）
+            Size = new Size(Dpi.S(1180), Dpi.S(752));
+            MinimumSize = new Size(Dpi.S(920), Dpi.S(620));
             BackColor = FQ.Body; ForeColor = FQ.Text;
             Font = new Font("Microsoft YaHei", 9.5f);
-            ShowInTaskbar = true; MinimizeBox = true; MaximizeBox = false;
+            ShowInTaskbar = true; MinimizeBox = true; MaximizeBox = true;
             Icon = Ui.AppIcon();   // 任务栏/标题栏使用格格坞 logo，避免默认 .NET 方块图标
 
             BuildUi();
-            RefreshContacts();
+            InitHubChat();
             CsService.OnPeersChanged += SafeRefresh;
+            CsWebInbox.Changed += LanChanged;
+            lanTick = new System.Windows.Forms.Timer();
+            lanTick.Interval = 2500;
+            lanTick.Tick += delegate { CheckLanStatus(); };
+            lanTick.Start();
+            FormClosed += delegate
+            {
+                try { lanTick.Stop(); lanTick.Dispose(); } catch { }
+                try { CsWebInbox.Changed -= LanChanged; } catch { }
+                try { CsWebInbox.Stop(); } catch { }
+            };
             FormClosing += delegate(object s, FormClosingEventArgs e)
             {
                 if (e.CloseReason == CloseReason.UserClosing)
@@ -12783,6 +13724,7 @@ pullMsgs();setInterval(pullMsgs,2500);
                 CsWeather.Start(this);
                 UpdateWeatherButton();
                 CsStore.LoadUi();
+                try { RefreshContacts(); SelectConvNode(currentConv); } catch { }
                 if (CsStore.PanAutoHide) SetAutoHide(true);
                 // 新手引导：仅首次打开传书弹一次
                 if (!AppData.CsOnboarded)
@@ -12791,6 +13733,91 @@ pullMsgs();setInterval(pullMsgs,2500);
         }
 
         void SafeRefresh() { try { if (IsHandleCreated) BeginInvoke((MethodInvoker)RefreshContacts); } catch { } }
+
+        // ---------- 三栏主窗：右侧嵌入聊天区 ----------
+        void InitHubChat()
+        {
+            try
+            {
+                if (chatHost == null) return;
+                chatView = new CsChatForm("self", true);
+                chatView.TopLevel = false;
+                chatView.FormBorderStyle = FormBorderStyle.None;
+                chatView.ShowInTaskbar = false;
+                chatView.StartPosition = FormStartPosition.Manual;
+                chatView.MinimumSize = Size.Empty;
+                chatHost.Controls.Add(chatView);
+                chatView.Dock = DockStyle.Fill;
+                chatView.Show();
+                ChuanShu.BindHub(chatView, "self");
+                CsWebInbox.Start();
+                OpenConversation("self");
+            }
+            catch { }
+        }
+
+        public void OpenConversation(string conv)
+        {
+            if (string.IsNullOrEmpty(conv)) conv = "self";
+            if (conv == CsNet.Uid()) conv = "self";
+            currentConv = conv;
+            if (conv == "self") { try { if (!CsWebInbox.Running) CsWebInbox.Start(); } catch { } }
+            try { ChuanShu.ClearUnread(conv); } catch { }
+            if (chatView != null && !chatView.IsDisposed)
+            {
+                chatView.SelectConv(conv);
+                chatView.Visible = true;
+                chatView.BringToFront();
+            }
+            SelectConvNode(conv);
+            tree.Invalidate();
+        }
+
+        void SelectConvNode(string conv)
+        {
+            if (tree == null || conv == null) return;
+            string tag = conv == "self" ? "self" : (conv.StartsWith("g_") ? "g:" + conv : "p:" + conv);
+            try
+            {
+                TreeNode n = FindNodeByKey(tree.Nodes, "t:" + tag);
+                if (n != null && tree.SelectedNode != n) tree.SelectedNode = n;
+            }
+            catch { }
+        }
+
+        public void FocusActiveInput()
+        {
+            try { if (chatView != null && !chatView.IsDisposed) chatView.FocusInputForShare(); } catch { }
+        }
+
+        public void CaptureActive()
+        {
+            try { if (chatView != null && !chatView.IsDisposed) chatView.CaptureScreen(); } catch { }
+        }
+
+        void LanChanged()
+        {
+            try
+            {
+                if (!IsHandleCreated || IsDisposed) return;
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    CheckLanStatus();
+                    if (tree != null) tree.Invalidate();
+                });
+            }
+            catch { }
+        }
+
+        void CheckLanStatus()
+        {
+            if (IsDisposed) return;
+            string key = (CsWebInbox.Running ? "1" : "0") + "|" + (CsWebInbox.Connected ? "1" : "0") + "|" + CsWebInbox.StatusLine() + "|" + CsWebInbox.Token;
+            if (key == lanLastStatusKey) return;
+            lanLastStatusKey = key;
+            try { if (tree != null) tree.Invalidate(); } catch { }
+            try { if (chatView != null && !chatView.IsDisposed) chatView.RefreshLanUi(); } catch { }
+        }
 
         // 关闭时留在托盘：隐藏窗口，托盘图标继续接收消息
         void HideToTray()
@@ -13127,8 +14154,14 @@ pullMsgs();setInterval(pullMsgs,2500);
             if (rail == null || content == null) return;
             // Chrome 自绘标题条占顶部 34px；绝对定位重排时必须留出，否则资料头部被标题条盖住
             int oy = Chrome.TitleH(this);
-            rail.SetBounds(0, oy, rail.Width, Math.Max(0, ClientSize.Height - oy));
-            content.Bounds = new Rectangle(rail.Width, oy, Math.Max(0, ClientSize.Width - rail.Width), Math.Max(0, ClientSize.Height - oy));
+            int h = Math.Max(0, ClientSize.Height - oy);
+            rail.SetBounds(0, oy, rail.Width, h);
+            int listW = Dpi.S(296);
+            int maxList = Math.Max(Dpi.S(200), ClientSize.Width - rail.Width - Dpi.S(420));
+            if (listW > maxList) listW = maxList;
+            content.Bounds = new Rectangle(rail.Width, oy, listW, h);
+            if (chatHost != null)
+                chatHost.SetBounds(rail.Width + listW, oy, Math.Max(0, ClientSize.Width - rail.Width - listW), h);
         }
 
         void LayoutContent(Panel header, Panel search, Panel bottom)
@@ -13294,7 +14327,7 @@ pullMsgs();setInterval(pullMsgs,2500);
         {
             // 左侧竖排图标栏
             rail = new Panel();
-            rail.Dock = DockStyle.Left; rail.Width = Dpi.S(46); rail.BackColor = FQ.Panel;
+            rail.Dock = DockStyle.Left; rail.Width = Dpi.S(56); rail.BackColor = FQ.Panel;
             Controls.Add(rail);
 
             string[] sym = { "chat", "person" };
@@ -13587,6 +14620,11 @@ pullMsgs();setInterval(pullMsgs,2500);
             bottomPanel.BackColor = FQ.Panel;
             content.Controls.Add(bottomPanel);
 
+            // 右侧聊天区容器（嵌入式聊天窗由 InitHubChat 装入）
+            chatHost = new Panel();
+            chatHost.BackColor = FQ.White;
+            Controls.Add(chatHost);
+
             Resize += delegate { LayoutMain(); Relayout(); };
             LayoutMain();
             content.Resize += delegate { Relayout(); };
@@ -13722,6 +14760,8 @@ pullMsgs();setInterval(pullMsgs,2500);
                 railBtns[i].ForeColor = on ? FQ.Accent : FQ.Hint;
             }
             PaintRail();
+            if (chatHost != null) chatHost.BackColor = FQ.White;
+            if (chatView != null && !chatView.IsDisposed) { try { chatView.RefreshSkin(); } catch { } }
             RefreshContacts();
             Invalidate(true);
         }
@@ -13830,7 +14870,7 @@ pullMsgs();setInterval(pullMsgs,2500);
             Bitmap bmp = null; string name = ""; string sub = ""; bool online = false;
             if (tag == "self")
             {
-                name = CsNet.DisplayName(); sub = AppData.CsSign; online = true;
+                name = "局域网传输助手"; sub = CsWebInbox.StatusLine(); online = CsWebInbox.Connected;
                 bmp = CachedAvatar("self|" + av, av, delegate { return CsIcons.PersonBmp(av); });
             }
             else if (tag.StartsWith("g:"))
@@ -13974,8 +15014,14 @@ pullMsgs();setInterval(pullMsgs,2500);
 
             if (mode == 0)
             {
+                // 置顶固定的「局域网传输助手」（旧 self 会话升级，保留历史）
+                TreeNode lan = new TreeNode(WithUnread("self", "局域网传输助手"));
+                lan.Tag = "self";
+                lan.ToolTipText = CsWebInbox.StatusLine();
+                root.Nodes.Add(lan);
                 foreach (string conv in CsStore.Recent)
                 {
+                    if (conv == "self") continue;   // 已作为置顶项显示
                     if (conv.StartsWith("g_"))
                     {
                         TreeNode n = new TreeNode(WithUnread(conv, GroupName(conv)));
@@ -14060,16 +15106,6 @@ pullMsgs();setInterval(pullMsgs,2500);
                         gn.Expand();
                         root.Nodes.Add(gn);
                     }
-                    // 一个好友都没有时，列表里显示自己，双击可直接打开自己的窗口
-                    if (others == 0)
-                    {
-                        CsPeer self = CsStore.SelfPeer();
-                        TreeNode n = new TreeNode(self.Name + I18n.T("csMeSuffix"));
-                        n.Tag = "self";
-                        n.ForeColor = FQ.Accent;
-                        n.ToolTipText = self.IP;
-                        root.Nodes.Add(n);
-                    }
                 }
                 if (CsStore.Blocked.Count > 0)
                 {
@@ -14115,6 +15151,8 @@ pullMsgs();setInterval(pullMsgs,2500);
             tree.Nodes.Add(root);
             root.ExpandAll();
             tree.EndUpdate();
+            // 消息列表始终把当前会话保持选中；联系人/搜索模式沿用旧状态
+            if (mode == 0 && q.Length == 0) selKey = "t:" + (currentConv == "self" ? "self" : (currentConv.StartsWith("g_") ? "g:" + currentConv : "p:" + currentConv));
             RestoreTreeState(selKey, topKey);
         }
 
@@ -14179,9 +15217,9 @@ pullMsgs();setInterval(pullMsgs,2500);
         {
             if (n == null || n.Tag == null) return;
             string tag = n.Tag.ToString();
-            if (tag == "self") { ChuanShu.OpenChat(CsNet.Uid()); return; }
-            if (tag.StartsWith("p:")) ChuanShu.OpenChat(tag.Substring(2));
-            else if (tag.StartsWith("g:")) ChuanShu.OpenChat(tag.Substring(2));
+            if (tag == "self") { OpenConversation("self"); return; }
+            if (tag.StartsWith("p:")) OpenConversation(tag.Substring(2));
+            else if (tag.StartsWith("g:")) OpenConversation(tag.Substring(2));
         }
 
         // 刷新/在线状态变化重建列表时保留当前选中项和滚动位置，避免点选瞬间被刷新冲掉
@@ -14238,7 +15276,13 @@ pullMsgs();setInterval(pullMsgs,2500);
 
             if (tag == "self")
             {
-                AddItem(menu, I18n.T("csSendMsg"), delegate { ChuanShu.OpenChat(CsNet.Uid()); });
+                AddItem(menu, "打开传输助手", delegate { OpenConversation("self"); });
+                AddItem(menu, CsWebInbox.Connected ? "断开手机连接" : "刷新二维码", delegate
+                {
+                    if (CsWebInbox.Connected) CsWebInbox.DisconnectPhone(); else CsWebInbox.RestartSession();
+                    CheckLanStatus();
+                    try { if (chatView != null) chatView.RefreshLanUi(); } catch { }
+                });
                 AddItem(menu, I18n.T("csProfile"), delegate { ChuanShu.OpenProfile(); });
                 return;
             }
@@ -15162,10 +16206,93 @@ class CsGroupFilesForm : Form
         }
     }
 
+    // 局域网传输任务条：手机→电脑上传 / 电脑→手机下载，显示文件名、百分比、进度条、速度与大文件标签
+    class LanTaskPanel : Panel
+    {
+        public List<CsWebInbox.LanTaskInfo> Tasks = new List<CsWebInbox.LanTaskInfo>();
+        public LanTaskPanel() { DoubleBuffered = true; }
+        public void SetTasks(List<CsWebInbox.LanTaskInfo> t)
+        {
+            Tasks = t ?? new List<CsWebInbox.LanTaskInfo>();
+            Visible = Tasks.Count > 0;
+            Invalidate();
+        }
+        public int PreferredHeight()
+        {
+            int n = Math.Min(3, Tasks.Count);
+            return n <= 0 ? 0 : Dpi.S(8 + n * 56);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (Tasks == null || Tasks.Count == 0) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush bg = new SolidBrush(ChatSkin.Current.Card)) g.FillRectangle(bg, ClientRectangle);
+            int n = Math.Min(3, Tasks.Count);
+            int y = Dpi.S(5);
+            using (Font fn = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
+            using (Font fs = new Font("Microsoft YaHei", 7.5f))
+            using (SolidBrush tx = new SolidBrush(FQ.Text))
+            using (SolidBrush hint = new SolidBrush(FQ.Hint))
+            using (SolidBrush acc = new SolidBrush(FQ.Accent))
+            using (Pen line = new Pen(ChatSkin.Current.Line))
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    CsWebInbox.LanTaskInfo t = Tasks[i];
+                    Rectangle r = new Rectangle(Dpi.S(12), y, Math.Max(40, Width - Dpi.S(24)), Dpi.S(50));
+                    using (GraphicsPath gp = BubblePanel.RoundRect(r, Dpi.S(10)))
+                    {
+                        using (SolidBrush card = new SolidBrush(ChatSkin.Current.Card)) g.FillPath(card, gp);
+                        g.DrawPath(line, gp);
+                    }
+                    string dir = t.Dir == "phone" ? "手机 → 电脑" : "电脑 → 手机";
+                    string who = dir + (t.Large ? " · 大文件" : "");
+                    g.DrawString(who, fs, hint, r.X + Dpi.S(10), r.Y + Dpi.S(5));
+                    int pct = t.Size > 0 ? (int)Math.Min(100, t.Done * 100 / t.Size) : 0;
+                    string pctS = pct + "%";
+                    SizeF ps = g.MeasureString(pctS, fn);
+                    g.DrawString(pctS, fn, acc, r.Right - Dpi.S(10) - ps.Width, r.Y + Dpi.S(4));
+                    string st = t.State == "paused" ? "已暂停" : (t.Done == 0 ? "等待传输" : (t.Speed > 1 ? CsWebInbox.FmtSize((long)t.Speed) + "/s" : "传输中"));
+                    string meta = CsWebInbox.FmtSize(t.Done) + " / " + CsWebInbox.FmtSize(t.Size) + " · " + st;
+                    Rectangle nr = new Rectangle(r.X + Dpi.S(10), r.Y + Dpi.S(21), r.Width - Dpi.S(20), Dpi.S(16));
+                    StringFormat ell = new StringFormat(); ell.Trimming = StringTrimming.EllipsisCharacter; ell.FormatFlags = StringFormatFlags.NoWrap;
+                    // 名称与进度共用行：左侧文件名（裁剪），右侧百分比已在上方
+                    g.DrawString(t.Name, fs, tx, nr, ell);
+                    Rectangle br = new Rectangle(r.X + Dpi.S(10), r.Bottom - Dpi.S(10), r.Width - Dpi.S(20), Dpi.S(4));
+                    using (GraphicsPath bp = BubblePanel.RoundRect(br, Dpi.S(2))) using (SolidBrush bb = new SolidBrush(ChatSkin.Current.Line)) g.FillPath(bb, bp);
+                    int fw = (int)((r.Width - Dpi.S(20)) * (pct / 100.0));
+                    if (fw > 0)
+                    {
+                        Rectangle fr = new Rectangle(br.X, br.Y, Math.Max(Dpi.S(2), fw), br.Height);
+                        using (GraphicsPath fp = BubblePanel.RoundRect(fr, Dpi.S(2))) using (SolidBrush fb = new SolidBrush(FQ.Accent)) g.FillPath(fb, fp);
+                    }
+                    // 把元信息压到右侧第二行，避免和文件名重叠太厉害
+                    SizeF ms = g.MeasureString(meta, fs);
+                    g.DrawString(meta, fs, hint, r.Right - Dpi.S(10) - ms.Width, r.Y + Dpi.S(34));
+                    y += Dpi.S(56);
+                }
+            }
+        }
+    }
+
     class CsChatForm : Form
     {
         string conv;
         bool isGroup;
+        bool embedded;                     // 合并主窗右侧嵌入模式：隐藏自带会话栏/关闭键，保留全部聊天与皮肤/形象能力
+        // ---------- 局域网传输助手界面（仅 self 会话显示） ----------
+        Panel lanCard;
+        PictureBox lanQr;
+        Label lanTitle, lanHint, lanAddr, lanState;
+        Button lanCopy, lanRefresh, closeBtn;
+        LanTaskPanel lanTasks;
+        System.Windows.Forms.Timer lanTimer;
+        bool lanDirty;
+        string lanLastUrl = "";
+        bool lanLastConn;
+        bool lanHooked;
         ToolTip titleRankTip;             // 单聊昵称等级提示（复用，避免每次刷新新建）
         Panel scroll;
         Panel rowsPanel;
@@ -15236,23 +16363,34 @@ class CsGroupFilesForm : Form
         HashSet<string> expandedGroups = new HashSet<string>();
         bool regrouping;
 
-        public CsChatForm(string conv)
+        public CsChatForm(string conv) : this(conv, false) { }
+
+        public CsChatForm(string conv, bool embedded)
         {
             this.conv = conv;
+            this.embedded = embedded;
             isGroup = conv.StartsWith("g_");
             Text = I18n.T("pageChuanshu");
-            StartPosition = FormStartPosition.CenterScreen;
+            StartPosition = embedded ? FormStartPosition.Manual : FormStartPosition.CenterScreen;
             WindowState = FormWindowState.Normal;
             MaximizeBox = false;
             Size = new Size(Dpi.S(720), Dpi.S(640));
             MinimumSize = new Size(Dpi.S(560), Dpi.S(460));
-            if (AppData.RememberWindowPos && !lastBounds.IsEmpty && lastBounds.Width > Dpi.S(480) && lastBounds.Height > Dpi.S(360))
+            if (embedded)
+            {
+                TopLevel = false;
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                MinimumSize = Size.Empty;
+            }
+            if (!embedded && AppData.RememberWindowPos && !lastBounds.IsEmpty && lastBounds.Width > Dpi.S(480) && lastBounds.Height > Dpi.S(360))
             {
                 Rectangle wa = Screen.FromRectangle(lastBounds).WorkingArea;
                 if (wa.IntersectsWith(lastBounds)) { StartPosition = FormStartPosition.Manual; Bounds = lastBounds; }
             }
             FormClosed += delegate
             {
+                if (embedded) return;
                 if (WindowState == FormWindowState.Normal)
                 {
                     lastBounds = Bounds;
@@ -15281,9 +16419,14 @@ class CsGroupFilesForm : Form
                     if (File.Exists(f) && IsImageFile(f)) { AddPendingImage(f, Path.GetFileName(f)); continue; }
                     if (AppData.CsDragDirectSend)
                     {
-                        bool reachable = TargetReachable();
-                        CsService.SendFile(TargetUid(), f);
-                        AppendSystem(I18n.F(reachable ? "csFileSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(f)));
+                        if (conv == "self" && Directory.Exists(f)) SendLanFolder(f);
+                        else if (conv == "self" && File.Exists(f)) SendLanFile(f);
+                        else
+                        {
+                            bool reachable = TargetReachable();
+                            CsService.SendFile(TargetUid(), f);
+                            AppendSystem(I18n.F(reachable ? "csFileSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(f)));
+                        }
                     }
                     else
                     {
@@ -15320,6 +16463,35 @@ class CsGroupFilesForm : Form
             // 好友上下线 / 改名后刷新左侧会话列表（只在左栏展开时重建）
             CsService.OnPeersChanged += SidePeersChanged;
             FormClosed += delegate { try { CsService.OnPeersChanged -= SidePeersChanged; } catch { } };
+            // 局域网传输助手：合并主窗内嵌时订阅连接/进度变化，节流刷新卡片与任务条
+            if (embedded)
+            {
+                lanTimer = new System.Windows.Forms.Timer();
+                lanTimer.Interval = 150;
+                lanTimer.Tick += delegate { lanTimer.Stop(); RefreshLanUi(); };
+                CsWebInbox.Changed += OnLanChanged;
+                lanHooked = true;
+                FormClosed += delegate
+                {
+                    try { if (lanHooked) CsWebInbox.Changed -= OnLanChanged; } catch { }
+                    try { if (lanTimer != null) lanTimer.Dispose(); } catch { }
+                };
+                RefreshLanUi();
+            }
+        }
+
+        void OnLanChanged()
+        {
+            try
+            {
+                if (!IsHandleCreated || IsDisposed) return;
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    lanDirty = true;
+                    if (lanTimer != null && !lanTimer.Enabled) lanTimer.Start();
+                });
+            }
+            catch { }
         }
 
         // Ctrl+V：剪贴板里的图片 / 图片文件进输入框托盘；普通文件按拖拽规则进入输入框或直接发送；纯文字显式粘贴
@@ -15364,9 +16536,14 @@ class CsGroupFilesForm : Form
                             handledFile = true;
                             if (AppData.CsDragDirectSend)
                             {
-                                bool reachable = TargetReachable();
-                                CsService.SendFile(TargetUid(), f);
-                                AppendSystem(I18n.F(reachable ? "csFileSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(f)));
+                                if (conv == "self" && Directory.Exists(f)) SendLanFolder(f);
+                                else if (conv == "self" && File.Exists(f)) SendLanFile(f);
+                                else
+                                {
+                                    bool reachable = TargetReachable();
+                                    CsService.SendFile(TargetUid(), f);
+                                    AppendSystem(I18n.F(reachable ? "csFileSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(f)));
+                                }
                             }
                             else
                             {
@@ -15918,6 +17095,7 @@ class CsGroupFilesForm : Form
             centerPanel.Controls.SetChildIndex(leftHost, 0);    // 左栏先切走 lw 宽
             centerPanel.Controls.SetChildIndex(rightHost, 1);   // 右栏再切走 208 宽
             centerPanel.Controls.SetChildIndex(scroll, 2);      // 消息区 Fill 拿剩余
+            BuildLanUi();
 
             // 右侧文件列表已在资料栏创建
             RefreshFileList();
@@ -16048,14 +17226,16 @@ class CsGroupFilesForm : Form
                 bar.Controls.Add(leftIcons[i]);
             }
 
-            Button closeBtn = GhostBtn(I18n.T("csCloseBtn"), delegate { Close(); });
+            closeBtn = GhostBtn(I18n.T("csCloseBtn"), delegate { Close(); });
             Button send = SendBtn(I18n.T("csSendBtn"), delegate { DoSend(); });
             bar.Controls.Add(closeBtn); bar.Controls.Add(send); bar.Controls.Add(histBtn);
+            if (embedded) { closeBtn.Visible = false; closeBtn.Width = 0; }
             bar.Resize += delegate
             {
                 send.Location = new Point(bar.Width - send.Width, iy);
-                closeBtn.Location = new Point(send.Left - closeBtn.Width - Dpi.S(4), iy);
-                histBtn.Location = new Point(closeBtn.Left - histBtn.Width - Dpi.S(8), iy);
+                if (!embedded) closeBtn.Location = new Point(send.Left - closeBtn.Width - Dpi.S(4), iy);
+                int rightEdge = embedded ? send.Left : closeBtn.Left;
+                histBtn.Location = new Point(rightEdge - histBtn.Width - Dpi.S(8), iy);
                 // 窗口很窄时从右往左收起左侧图标，保证不会压到「聊天记录 / 关闭 / 发送」
                 int limit = histBtn.Left - Dpi.S(6);
                 for (int i = leftIcons.Length - 1; i >= 0; i--)
@@ -16098,6 +17278,196 @@ class CsGroupFilesForm : Form
             SetInfoVisible(infoOpen, false);
             LayoutFrames();
             UpdatePlaceholder();
+        }
+
+        // ---------- 局域网传输助手：扫码连接卡 + 大文件进度任务条 ----------
+        void BuildLanUi()
+        {
+            lanCard = new Panel();
+            lanCard.Visible = false;
+            lanCard.BackColor = CardBg();
+            lanCard.Paint += delegate(object s, PaintEventArgs pe)
+            {
+                Graphics g = pe.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(Dpi.S(12), Dpi.S(6), Math.Max(20, lanCard.Width - Dpi.S(24)), Math.Max(20, lanCard.Height - Dpi.S(14)));
+                using (GraphicsPath gp = BubblePanel.RoundRect(r, Dpi.S(16)))
+                {
+                    using (SolidBrush b = new SolidBrush(ChatSkin.Current.Card)) g.FillPath(b, gp);
+                    using (Pen p = new Pen(ChatSkin.Current.Line, 1)) g.DrawPath(p, gp);
+                }
+            };
+            centerPanel.Controls.Add(lanCard);
+
+            lanTitle = new Label();
+            lanTitle.Text = "局域网传输助手";
+            lanTitle.Font = new Font("Microsoft YaHei", 12f, FontStyle.Bold);
+            lanTitle.ForeColor = FQ.Text;
+            lanTitle.BackColor = Color.Transparent;
+            lanTitle.AutoSize = false;
+            lanTitle.TextAlign = ContentAlignment.MiddleLeft;
+            lanCard.Controls.Add(lanTitle);
+
+            lanState = new Label();
+            lanState.Text = "等待手机扫码…";
+            lanState.Font = new Font("Microsoft YaHei", 8.75f, FontStyle.Bold);
+            lanState.ForeColor = FQ.Accent;
+            lanState.BackColor = Color.Transparent;
+            lanState.AutoSize = false;
+            lanState.TextAlign = ContentAlignment.MiddleLeft;
+            lanCard.Controls.Add(lanState);
+
+            lanHint = new Label();
+            lanHint.Text = "用手机扫码，和电脑互发消息与文件\r\n同一 Wi-Fi 下可用 · 不经过互联网\r\n支持大文件与断点续传";
+            lanHint.Font = new Font("Microsoft YaHei", 8.5f);
+            lanHint.ForeColor = FQ.Hint;
+            lanHint.BackColor = Color.Transparent;
+            lanHint.AutoSize = false;
+            lanCard.Controls.Add(lanHint);
+
+            lanAddr = new Label();
+            lanAddr.Font = new Font("Microsoft YaHei", 8f);
+            lanAddr.ForeColor = FQ.Hint;
+            lanAddr.BackColor = Color.Transparent;
+            lanAddr.AutoSize = false;
+            lanAddr.AutoEllipsis = true;
+            lanAddr.Cursor = Cursors.Hand;
+            lanAddr.Click += delegate { CopyLanUrl(); };
+            lanCard.Controls.Add(lanAddr);
+
+            lanQr = new PictureBox();
+            lanQr.SizeMode = PictureBoxSizeMode.Zoom;
+            lanQr.BackColor = Color.White;
+            lanQr.Cursor = Cursors.Hand;
+            lanQr.Click += delegate { CopyLanUrl(); };
+            lanCard.Controls.Add(lanQr);
+
+            lanCopy = GhostBtn("复制地址", delegate { CopyLanUrl(); });
+            lanCopy.Font = new Font("Microsoft YaHei", 8.5f);
+            lanCard.Controls.Add(lanCopy);
+            lanRefresh = GhostBtn("刷新二维码", delegate { CsWebInbox.RestartSession(); RefreshLanUi(); });
+            lanRefresh.Font = new Font("Microsoft YaHei", 8.5f);
+            lanCard.Controls.Add(lanRefresh);
+
+            lanTasks = new LanTaskPanel();
+            lanTasks.Visible = false;
+            lanTasks.BackColor = CardBg();
+            centerPanel.Controls.Add(lanTasks);
+        }
+
+        void CopyLanUrl()
+        {
+            try
+            {
+                if (!CsWebInbox.Running) CsWebInbox.Start();
+                string u = CsWebInbox.Url;
+                if (u.Length > 0)
+                {
+                    Clipboard.SetText(u);
+                    if (lanState != null) lanState.Text = "地址已复制，可粘贴到手机浏览器打开";
+                }
+            }
+            catch { }
+        }
+
+        void StyleLanUi()
+        {
+            if (lanCard != null) lanCard.BackColor = CardBg();
+            if (lanTasks != null) lanTasks.BackColor = CardBg();
+            if (lanTitle != null) lanTitle.ForeColor = FQ.Text;
+            if (lanState != null) { lanState.BackColor = Color.Transparent; lanState.ForeColor = FQ.Accent; }
+            if (lanHint != null) { lanHint.BackColor = Color.Transparent; lanHint.ForeColor = FQ.Hint; }
+            if (lanAddr != null) { lanAddr.BackColor = Color.Transparent; lanAddr.ForeColor = FQ.Hint; }
+            if (lanCopy != null) lanCopy.BackColor = CardBg();
+            if (lanRefresh != null) lanRefresh.BackColor = CardBg();
+        }
+
+        internal void RefreshLanUi()
+        {
+            if (lanCard == null || IsDisposed) return;
+            if (conv != "self")
+            {
+                if (lanCard.Visible) lanCard.Visible = false;
+                if (lanTasks != null && lanTasks.Visible) lanTasks.SetTasks(null);
+                return;
+            }
+            if (!CsWebInbox.Running) { try { CsWebInbox.Start(); } catch { } }
+            bool conn = CsWebInbox.Connected;
+            string url = CsWebInbox.Url ?? "";
+            bool showCard = !conn;
+            lanCard.Visible = showCard;
+            // 注意：窗体尚未显示时 lanCard.Visible 的 getter 会返回 false（父链不可见），
+            // 不能直接用它判断，否则首次启动跳过二维码与地址渲染，之后也不会再补。
+            if (showCard)
+            {
+                if (url.Length > 0 && url != lanLastUrl)
+                {
+                    try
+                    {
+                        Image old = lanQr.Image;
+                        lanQr.Image = QrCode.Render(url, 5, 2);
+                        if (old != null) old.Dispose();
+                    }
+                    catch { }
+                    lanLastUrl = url;
+                }
+                string st = CsWebInbox.StatusLine();
+                if (lanState != null) lanState.Text = (lanLastUrl.Length > 0 && ClipboardLanLooksCopied(st)) ? st : st;
+                if (lanAddr != null) lanAddr.Text = url.Length > 0 ? url : "正在启动局域网服务…";
+                StyleLanUi();
+            }
+            lanTasks.SetTasks(CsWebInbox.ActiveTasks());
+            if (lanLastConn != conn)
+            {
+                lanLastConn = conn;
+                try { RefreshPeerInfo(); } catch { }
+            }
+            if (topTitle != null)
+            {
+                topTitle.Text = "局域网传输助手";
+                if (subTitle != null) subTitle.Text = CsWebInbox.StatusLine();
+            }
+            LayoutFrames();
+        }
+
+        static bool ClipboardLanLooksCopied(string st) { return st != null && st.StartsWith("地址已复制"); }
+
+        void LayoutLanCard()
+        {
+            if (lanCard == null || !lanCard.Visible) return;
+            int w = lanCard.Width, h = lanCard.Height;
+            if (w <= 0 || h <= 0) return;
+            int pad = Dpi.S(26);
+            int qr = Math.Min(Dpi.S(146), Math.Max(Dpi.S(84), h - Dpi.S(44)));
+            if (w < Dpi.S(520)) qr = Math.Min(qr, Dpi.S(96));
+            int qx = pad;
+            int qy = (h - qr) / 2;
+            lanQr.SetBounds(qx, qy, qr, qr);
+            int x = qx + qr + Dpi.S(18);
+            int rw = Math.Max(Dpi.S(100), w - x - Dpi.S(24));
+            lanTitle.SetBounds(x, Dpi.S(16), rw, Dpi.S(24));
+            lanState.SetBounds(x, Dpi.S(42), rw, Dpi.S(20));
+            lanHint.SetBounds(x, Dpi.S(66), rw, Dpi.S(56));
+            lanAddr.SetBounds(x, Dpi.S(124), rw, Dpi.S(18));
+            int by = h - Dpi.S(48);
+            if (by < Dpi.S(144)) by = Dpi.S(144);
+            lanCopy.SetBounds(x, by, Dpi.S(78), Dpi.S(28));
+            lanRefresh.SetBounds(x + Dpi.S(84), by, Dpi.S(86), Dpi.S(28));
+        }
+
+        // 供主窗切换会话调用：同一个会话也强制刷新（例如再次点击传输助手）
+        public void SelectConv(string target)
+        {
+            if (target == CsNet.Uid()) target = "self";
+            if (string.IsNullOrEmpty(target)) target = "self";
+            if (target == conv)
+            {
+                RefreshPeerInfo();
+                LoadHistory();
+                RefreshLanUi();
+                return;
+            }
+            SwitchConv(target);
         }
 
         static Color ChatBg() { return ChatSkin.Current.Body; }
@@ -16163,6 +17533,7 @@ class CsGroupFilesForm : Form
             if (infoPanel != null) PaintSkinSubtree(infoPanel);
             RefreshPeerInfo();
             if (rowsPanel != null && rowsPanel.Controls.Count > 0) LoadHistory();
+            try { StyleLanUi(); RefreshLanUi(); } catch { }
             Invalidate(true);
         }
 
@@ -16271,13 +17642,26 @@ class CsGroupFilesForm : Form
             if (inputGrip != null) inputGrip.SetBounds(0, 0, Math.Max(0, w), Dpi.S(8));
             int ch = Math.Max(Dpi.S(80), h - oy - th - bh);
             if (centerPanel != null) centerPanel.SetBounds(0, oy + th, w, ch);
+            bool lanSelf = (conv == "self");
+            int lanCardH = 0, lanTaskH = 0;
+            if (lanSelf && lanCard != null && lanCard.Visible) lanCardH = Math.Min(Dpi.S(278), Math.Max(Dpi.S(150), ch - Dpi.S(64)));
+            if (lanSelf && lanTasks != null && lanTasks.Visible) lanTaskH = lanTasks.PreferredHeight();
             if (scroll != null)
             {
-                int lw = sideOpen ? Dpi.S(190) : Dpi.S(10);
+                int lw = embedded ? 0 : (sideOpen ? Dpi.S(190) : Dpi.S(10));
                 int rw = infoOpen ? Dpi.S(208) : Dpi.S(10);
-                if (leftHost != null) leftHost.SetBounds(0, 0, lw, ch);
+                if (leftHost != null)
+                {
+                    leftHost.Visible = !embedded;
+                    leftHost.SetBounds(0, 0, lw, ch);
+                }
                 if (rightHost != null) rightHost.SetBounds(w - rw, 0, rw, ch);
-                scroll.SetBounds(lw, 0, Math.Max(0, w - lw - rw), ch);
+                int midW = Math.Max(0, w - lw - rw);
+                int topExtra = lanSelf ? (lanCardH + lanTaskH) : 0;
+                if (lanCard != null && lanSelf && lanCard.Visible) lanCard.SetBounds(lw, 0, midW, lanCardH);
+                if (lanTasks != null && lanSelf) lanTasks.SetBounds(lw, lanCardH, midW, lanTaskH);
+                scroll.SetBounds(lw, topExtra, Math.Max(0, midW), Math.Max(0, ch - topExtra));
+                LayoutLanCard();
             }
             LayoutLeftHost();
             LayoutRightHost();
@@ -16560,6 +17944,7 @@ class CsGroupFilesForm : Form
         // 窗口内就地切换会话：保留窗口位置，不新开窗
         void SwitchConv(string target)
         {
+            if (target == CsNet.Uid()) target = "self";
             if (string.IsNullOrEmpty(target) || target == conv) return;
             string old = conv;
 
@@ -16578,6 +17963,7 @@ class CsGroupFilesForm : Form
 
             conv = target;
             isGroup = conv.StartsWith("g_");
+            if (conv == "self" && !CsWebInbox.Running) { try { CsWebInbox.Start(); } catch { } }
 
             ChuanShu.RebindChat(this, old, conv);
             ChuanShu.ClearUnread(conv);
@@ -16585,6 +17971,7 @@ class CsGroupFilesForm : Form
             LayoutFrames();
             LoadHistory();
             RefreshPeerInfo();
+            RefreshLanUi();
             if (infoOpen) LayoutInfo();
             MarkVisibleAsRead();
             if (sideOpen) RefreshSideList();
@@ -16762,18 +18149,18 @@ class CsGroupFilesForm : Form
             }
             CsPeer p = null;
             lock (CsStore.Peers) { CsStore.Peers.TryGetValue(conv, out p); }
-            if (p == null && conv == "self") p = CsStore.SelfPeer();   // 自己的窗口
-            string nm = p != null ? CsUi.PeerName(p) : conv;   // 备注>昵称>IP
-            if (conv == "self") nm = nm + I18n.T("csMeSuffix");
+            if (p == null && conv == "self") p = CsStore.SelfPeer();   // 自己/传输助手窗口
+            bool lanSelf = (conv == "self");
+            string nm = lanSelf ? "局域网传输助手" : (p != null ? CsUi.PeerName(p) : conv);   // 备注>昵称>IP
             string ip = p != null ? p.IP : conv;
-            bool hasNick = conv == "self" || (p != null && CsUi.HasNick(p));
+            bool hasNick = lanSelf || (p != null && CsUi.HasNick(p));
             titleLab.Text = nm;
-            string status = p != null ? CsUi.StatusText(p.Status) : I18n.T("stOffline");
-            string sign = p != null ? p.Sign : "";
+            string status = lanSelf ? (CsWebInbox.Connected ? "已连接" : "等待手机扫码") : (p != null ? CsUi.StatusText(p.Status) : I18n.T("stOffline"));
+            string sign = lanSelf ? "手机扫码 · 聊天互传 · 大文件断点续传" : (p != null ? p.Sign : "");
             // 有昵称：第二行显示签名，不显示 IP；无昵称才退回显示 IP
             string line2 = !string.IsNullOrEmpty(sign) ? sign : (hasNick ? "" : ip);
             infoLab.Text = status + (hasNick ? "" : " · " + ip) + (line2.Length == 0 ? "" : "\n" + line2);
-            bool selfCard = (conv == "self");
+            bool selfCard = lanSelf;
             string avFile0 = p != null ? p.Avatar : "";
             string avData0 = p != null ? p.AvatarData : "";
             string avKey0 = p != null ? p.AvatarKey : "";
@@ -16783,10 +18170,10 @@ class CsGroupFilesForm : Form
             avatarBox.RotateAllowed = false;   // 好友/自己头像都固定，不再自动轮播
             avatarBox.SetAvatar(nm, avFile0, avData0, avKey0,
                 !(conv == "self" || (p != null && CsUi.IsOnline(p.Status))), conv == "self" ? "online" : (p != null ? p.Status : "offline"));
-            peerStatus = p != null ? p.Status : "offline";
+            peerStatus = lanSelf ? (CsWebInbox.Connected ? "online" : "offline") : (p != null ? p.Status : "offline");
             headAvatar.RotateAllowed = false;  // 单聊标题头像固定显示，不再男女轮播
             SetHeadAvatar(nm, avFile0, avData0, avKey0,
-                conv == "self" || CsUi.IsOnline(peerStatus));
+                lanSelf ? CsWebInbox.Connected : (conv == "self" || CsUi.IsOnline(peerStatus)));
             avatarBox.Invalidate();
             // 等级展示已统一到单聊标题 titleLab（着色 + 角标）与气泡发送者，此处不再重复放徽章
             if (levelPic2 != null) { levelPic2.Visible = false; levelLab.Visible = false; }
@@ -16796,6 +18183,16 @@ class CsGroupFilesForm : Form
                 peerCap.Text = selfCard ? I18n.T("csMyInfo") : I18n.T("csPeerInfo");
                 string grp = (p != null && !string.IsNullOrEmpty(p.Group)) ? CsStore.GroupLabel(p.Group) : I18n.T("csMyFriends");
                 peerDetail.Rows.Clear();
+                if (lanSelf)
+                {
+                    peerCap.Text = "连接信息";
+                    peerDetail.Rows.Add(new string[] { "状态", status });
+                    peerDetail.Rows.Add(new string[] { "设备", CsWebInbox.Connected && CsWebInbox.DeviceName.Length > 0 ? CsWebInbox.DeviceName : "未连接" });
+                    peerDetail.Rows.Add(new string[] { "服务", CsWebInbox.Running ? ("局域网 " + CsWebInbox.CurrentPort) : "未启动" });
+                    peerDetail.Rows.Add(new string[] { "说明", "仅局域网 · 支持断点续传" });
+                }
+                else
+                {
                 peerDetail.Rows.Add(new string[] { I18n.T("csUserInfoName"), nm });
                 if (selfCard)
                 {
@@ -16811,6 +18208,7 @@ class CsGroupFilesForm : Form
                 peerDetail.Rows.Add(new string[] { I18n.T("csUserInfoIp"), ip });
                 peerDetail.Rows.Add(new string[] { selfCard ? I18n.T("csUserInfoLevel") : I18n.T("csUserInfoStatus"),
                     selfCard ? Level.Title() : status });
+                }
                 peerDetail.ValColor = FQ.Text; peerDetail.KeyColor = FQ.Hint;
                 peerDetail.Invalidate();
                 LayoutInfo();
@@ -16862,8 +18260,8 @@ class CsGroupFilesForm : Form
             if (topTitle != null)
             {
                 topTitle.Text = nm;
-                // 顶栏昵称按等级着色：自己取本机等级，对方取随 Hello 同步的等级
-                int topRank = conv == "self" ? Level.Index() : (p != null ? p.Level : -1);
+                // 顶栏昵称按等级着色：自己取本机等级，对方取随 Hello 同步的等级；传输助手用普通正文色
+                int topRank = lanSelf ? -1 : (p != null ? p.Level : -1);
                 topTitle.ForeColor = topRank >= 0 ? CsUi.RankColor(topRank) : FQ.Text;
                 if (topRank >= 0)
                 {
@@ -16871,7 +18269,7 @@ class CsGroupFilesForm : Form
                     titleRankTip.SetToolTip(topTitle, I18n.F("csNickRank", topRank + 1, Level.Name(topRank)));
                 }
             }
-            if (subTitle != null) subTitle.Text = status + " · " + ip;
+            if (subTitle != null) subTitle.Text = lanSelf ? CsWebInbox.StatusLine() : (status + " · " + ip);
         }
 
         // ---------- 消息渲染 ----------
@@ -17013,6 +18411,17 @@ class CsGroupFilesForm : Form
             CsService.SendReadAck(to, gid, ids);
         }
 
+        void RemoveEmptyHint()
+        {
+            for (int i = baseRows.Count - 1; i >= 0; i--)
+            {
+                Control c = baseRows[i];
+                if (c == null || c.Tag as string != "empty") continue;
+                baseRows.RemoveAt(i);
+                try { rowsPanel.Controls.Remove(c); c.Dispose(); } catch { }
+            }
+        }
+
         void AppendEmptyHint()
         {
             RowPanel row = new RowPanel();
@@ -17082,7 +18491,11 @@ class CsGroupFilesForm : Form
             if (m.Type == "FileOffer") return I18n.F("csFileOfferFmt", m.FileName, CsUi.FormatSize(m.FileSize));
             // 图片分支必须排在通用 FileDone 之前，否则永远显示成"[文件]…"（自测#17）
             if (m.Type == "FileDone" && IsImageFile(m.FileName)) return I18n.T("csMediaImage") + ImageDisplayName(m);
-            if (m.Type == "FileDone") return I18n.F("csFileSavedFmt", m.FileName, CsNet.SaveDirOf(m));
+            if (m.Type == "FileDone")
+            {
+                if (m.Extra == "lan_out") return I18n.F("csFileSentFmt", m.FileName);
+                return I18n.F("csFileSavedFmt", m.FileName, CsNet.SaveDirOf(m));
+            }
             if (m.Type == "Shake") return I18n.T("csShakeTag");
             return m.Text;
         }
@@ -17144,6 +18557,7 @@ class CsGroupFilesForm : Form
 
         void AppendMsg(CsMessage m)
         {
+            RemoveEmptyHint();
             bool mine = m.From == CsNet.Uid();
             string who = mine ? I18n.T("csMe") : (m.Name.Length > 0 ? CsUi.ClipNick(m.Name) : CsUi.PeerNameOf(m.From));
             string body = BodyText(m);
@@ -17549,7 +18963,8 @@ class CsGroupFilesForm : Form
             bool ok = true;
             if (text.Length > 0)
             {
-                if (isGroup) ok = CsService.SendGroup(conv, text) > 0;
+                if (conv == "self") ok = CsWebInbox.SendPcText(text);
+                else if (isGroup) ok = CsService.SendGroup(conv, text) > 0;
                 else ok = CsService.SendChat(TargetUid(), text);
                 input.Text = "";
             }
@@ -17586,6 +19001,7 @@ class CsGroupFilesForm : Form
                     m.Type = "FileDone"; m.From = CsNet.Uid(); m.To = conv;
                     m.FileName = rel; m.Id = Guid.NewGuid().ToString("N"); m.Time = DateTime.Now;
                     CsStore.Add(m);
+                    if (conv == "self") CsWebInbox.PublishPcFile(m, sendPath, rel);
                 }
                 pendingImgs.Clear();
                 RefreshPending();
@@ -17623,10 +19039,37 @@ class CsGroupFilesForm : Form
                 if (File.Exists(f) && IsImageFile(f)) AddPendingImage(f, Path.GetFileName(f));
         }
 
+        // 大文件提示（>1GB 不阻止发送，只提示耐心等待）
+        bool ConfirmLanLarge(string path)
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (fi.Length <= CsWebInbox.LargeFileBytes) return true;
+                string msg = "文件较大（" + CsWebInbox.FmtSize(fi.Length) + "），请耐心等待。\n"
+                    + "传输需要一些时间，请保持手机与电脑在同一 Wi-Fi，传输期间不要锁屏或关闭页面。\n\n确定继续发送吗？";
+                return MsgBox.Show(this, msg, "发送大文件", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) == DialogResult.OK;
+            }
+            catch { return true; }
+        }
+
+        // 电脑 → 手机：登记文件给局域网传输助手，由手机端按 Range 分块下载并回传百分比进度
+        public void SendLanFile(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            if (!ConfirmLanLarge(path)) return;
+            if (!CsWebInbox.Running) { try { CsWebInbox.Start(); } catch { } }
+            CsMessage m = CsWebInbox.SendPcFile(path);
+            if (m == null) { AppendSystem("文件发送失败：无法读取文件"); return; }
+            LoadHistory();
+            AppendSystem("已发送到局域网传输助手：" + Path.GetFileName(path) + "（在手机上点保存即可接收）");
+        }
+
         void SendAnyFile()
         {
             OpenFileDialog d = new OpenFileDialog();
             if (d.ShowDialog(this) != DialogResult.OK) return;
+            if (conv == "self") { SendLanFile(d.FileName); return; }
             bool reachable = TargetReachable();
             CsService.SendFile(TargetUid(), d.FileName);
             AppendSystem(I18n.F(reachable ? "csFileSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(d.FileName)));
@@ -17637,9 +19080,37 @@ class CsGroupFilesForm : Form
             FolderBrowserDialog d = new FolderBrowserDialog();
             d.Description = I18n.T("csPickFolderDesc");
             if (d.ShowDialog(this) != DialogResult.OK) return;
+            if (conv == "self") { SendLanFolder(d.SelectedPath); return; }
             bool reachable = TargetReachable();
             CsService.SendFile(TargetUid(), d.SelectedPath);
             AppendSystem(I18n.F(reachable ? "csFolderSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(d.SelectedPath.TrimEnd('\\', '/'))));
+        }
+
+        // 传输助手会话里选文件夹 / 拖入文件夹：逐个登记为电脑 → 手机文件，手机端可分别断点下载
+        void SendLanFolder(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+            string[] files = new string[0];
+            try { files = Directory.GetFiles(dir, "*", SearchOption.AllDirectories); } catch { }
+            if (files.Length == 0) { AppendSystem("文件夹里没有可发送的文件"); return; }
+            long total = 0; try { foreach (string f in files) total += new FileInfo(f).Length; } catch { }
+            if (total > CsWebInbox.LargeFileBytes)
+            {
+                string msg = "所选文件夹约 " + CsWebInbox.FmtSize(total) + "，文件较大，请耐心等待。\n传输期间请保持手机与电脑在同一 Wi-Fi、不要锁屏或关闭页面。\n\n确定继续发送吗？";
+                if (MsgBox.Show(this, msg, "发送大文件", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            }
+            int sent = 0;
+            foreach (string f in files)
+            {
+                try
+                {
+                    if (!CsWebInbox.Running) CsWebInbox.Start();
+                    if (CsWebInbox.SendPcFile(f) != null) sent++;
+                }
+                catch { }
+            }
+            LoadHistory();
+            AppendSystem("已发送文件夹「" + Path.GetFileName(dir.TrimEnd('\\', '/')) + "」共 " + sent + " 个文件到传输助手");
         }
 
         void ExportHistory(string conv)
@@ -18010,6 +19481,7 @@ class CsGroupFilesForm : Form
 
         void AppendSystem(string s)
         {
+            RemoveEmptyHint();
             RowPanel row = new RowPanel();
             row.BackColor = RowBg(); row.Width = RowWidthNow(); row.Height = Dpi.S(24);
             Label lab = new Label();
