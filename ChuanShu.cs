@@ -12184,6 +12184,7 @@ static class CsUi
             public bool FromPhone;
             public string Text = "";
             public string Name = "";
+            public string ImgGroup = "";
             public long Size;
             public long TimeTicks;
             public string LocalPath = "";
@@ -12726,6 +12727,21 @@ static class CsUi
             {
                 it.Kind = "file";
                 it.Name = m.FileName ?? "";
+                // 电脑端合并发送的照片：手机端识别分组并去掉 ig<组号>_<序号>_ 前缀
+                if (!fromPhone && !((m.Extra ?? "").StartsWith("lan_out")))
+                {
+                    string raw = m.FileName ?? "";
+                    if (raw.StartsWith("ig", StringComparison.Ordinal))
+                    {
+                        string[] a = raw.Split(new char[] { '_' }, 3);
+                        int gidx;
+                        if (a.Length == 3 && a[0].Length >= 6 && int.TryParse(a[1], out gidx))
+                        {
+                            it.ImgGroup = a[0];
+                            it.Name = a[2];
+                        }
+                    }
+                }
                 it.Size = m.FileSize;
                 string p = explicitPath;
                 if (string.IsNullOrEmpty(p))
@@ -12818,6 +12834,7 @@ static class CsUi
                     {
                         sb.Append(",\"name\":\"").Append(JsonEsc(it.Name)).Append("\"");
                         sb.Append(",\"size\":").Append(it.Size);
+                        if (!string.IsNullOrEmpty(it.ImgGroup)) sb.Append(",\"gid\":\"").Append(JsonEsc(it.ImgGroup)).Append("\"");
                     }
                     sb.Append('}');
                 }
@@ -13306,6 +13323,13 @@ header{flex:0 0 auto;background:#fffdf7;border-bottom:1px solid #e6dcc6;padding:
 .bubble.sticker .emoji.big{width:96px;height:96px}
 .time{font-size:11px;color:#a39a8a;margin:0 4px;align-self:flex-end;flex:0 0 auto}
 .fcard{min-width:220px;max-width:82%;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:10px 12px;box-shadow:0 2px 8px rgba(120,95,40,.06)}
+.gfold{max-width:82%;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:10px 12px;box-shadow:0 2px 8px rgba(120,95,40,.06)}
+.ghead{font-weight:600;font-size:13.5px;color:#8a5a12;cursor:pointer;user-select:none}
+.gbody{display:none;flex-direction:column;gap:8px;margin-top:8px}
+.gfold.open .gbody{display:flex}
+.gfoot{display:none;text-align:center;font-size:12.5px;font-weight:600;color:#a07c30;margin-top:9px;padding-top:7px;border-top:1px dashed #eadfca;cursor:pointer;user-select:none}
+.gfold.open .gfoot{display:block}
+.gfold .fcard{max-width:100%;min-width:0;box-shadow:none;background:#fffaf0}
 .msg.me .fcard{background:#fffaf0;border-color:#ead8b5}
 .fname{font-weight:600;font-size:13.5px;word-break:break-all;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .fmeta{font-size:11.5px;color:#8a8173;margin-top:2px}
@@ -13360,9 +13384,13 @@ function isEmojiCode(cp){return (cp>=0xE100&&cp<0xE100+0x40*10)||(cp>=0xE800&&cp
 function isBigEmoji(cp){return cp>=0xE100+8*64&&cp<0xE100+10*64;}
 function fillBubble(b,text){var s=String(text==null?'':text),buf='',onlyEmoji=true,emojiCount=0,bigCount=0;function flush(){if(buf){b.appendChild(document.createTextNode(buf));buf='';}}for(var i=0;i<s.length;i++){var ch=s.charAt(i),cp=s.charCodeAt(i);if(isEmojiCode(cp)){flush();var im=document.createElement('img');im.className='emoji'+(isBigEmoji(cp)?' big':'');im.alt='[表情]';im.title='表情';im.draggable=false;im.src='/api/emoji?c='+cp.toString(16)+'&t='+encodeURIComponent(T);(function(img){img.onerror=function(){var sp=document.createElement('span');sp.textContent='[表情]';if(img.parentNode)img.parentNode.replaceChild(sp,img);};})(im);b.appendChild(im);emojiCount++;if(isBigEmoji(cp))bigCount++;}else{if(ch!=='\n'&&ch!=='\r'&&ch!==' '&&ch!=='\t')onlyEmoji=false;buf+=ch;}}flush();if(emojiCount>0&&onlyEmoji&&bigCount>0)b.className+=' sticker';}
 function bubble(dir,text,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var b=document.createElement('div');b.className='bubble';fillBubble(b,text);var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(b);w.appendChild(tm);chat.appendChild(w);scrollEnd();}
-function fileCard(dir,m,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var c=document.createElement('div');c.className='fcard';c.dataset.id=m.id;
- var lg=isLarge(m.size);c.innerHTML='<div class=fname>'+esc(m.name)+(lg?'<span class=tag>大文件</span>':'')+'</div><div class=fmeta>'+fmt(m.size)+'</div>'+(lg?'<div class=fwarn>文件较大（'+fmt(m.size)+'），请耐心等待，保持页面在前台</div>':'')+'<div class=bar><i></i></div><div class=fstatus><span class=st>等待保存</span><span class=pc>0%</span></div><div class=actions></div>';
+function buildFileCard(m){var c=document.createElement('div');c.className='fcard';c.dataset.id=m.id;
+ var lg=isLarge(m.size);c.innerHTML='<div class=fname>'+esc(m.name)+(lg?'<span class=tag>大文件</span>':'')+'</div><div class=fmeta>'+fmt(m.size)+'</div>'+(lg?'<div class=fwarn>文件较大（'+fmt(m.size)+'），请耐心等待，保持页面在前台</div>':'')+'<div class=bar><i></i></div><div class=fstatus><span class=st>等待保存</span><span class=pc>0%</span></div><div class=actions></div>';return c;}
+function fileCard(dir,m,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var c=buildFileCard(m);
  var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(c);w.appendChild(tm);chat.appendChild(w);scrollEnd();return c;}
+function bindPcCard(m,card){var btn=document.createElement('button');btn.className='abtn';btn.textContent='保存到手机';card.querySelector('.actions').appendChild(btn);btn.onclick=function(){savePcFile(m.id,m.name,m.size,card);};}
+var photoGroups={};
+function groupCard(m){var g=photoGroups[m.gid];if(!g){hideEmpty();var w=document.createElement('div');w.className='msg pc';var box=document.createElement('div');box.className='gfold';var hd=document.createElement('div');hd.className='ghead';var body=document.createElement('div');body.className='gbody';var ft=document.createElement('div');ft.className='gfoot';ft.textContent='再次合并';hd.onclick=function(){box.classList.toggle('open');scrollEnd();};ft.onclick=function(){box.classList.remove('open');};box.appendChild(hd);box.appendChild(body);box.appendChild(ft);w.appendChild(box);var tm=document.createElement('span');tm.className='time';tm.textContent=m.t||'';w.appendChild(tm);chat.appendChild(w);g={box:box,hd:hd,body:body,n:0};photoGroups[m.gid]=g;}g.n++;g.hd.textContent='点击展开显示 · 共 '+g.n+' 张图片';var c=buildFileCard(m);g.body.appendChild(c);bindPcCard(m,c);scrollEnd();}
 function setCard(c,done,pct,status,hasBar){var bar=c.querySelector('.bar'),pc=c.querySelector('.pc'),st=c.querySelector('.st');if(bar)bar.style.display=hasBar?'block':'none';if(pc)pc.textContent=done?pct+'%':'';if(st)st.textContent=status;scrollEnd();}
 function postText(){var box=document.getElementById('txt'),v=box.value.trim();if(!v)return;box.value='';box.style.height='38px';api('/api/text',{method:'POST',body:v}).then(function(r){if(r.status==403){disconnected();return;}if(!r.ok){bubble('me','发送失败，请重试','');}}).catch(function(){bubble('me','连接失败，请确认电脑窗口仍打开','');});}
 document.getElementById('send').onclick=postText;
@@ -13540,10 +13568,9 @@ function handleMsg(m){
   if(m.dir==='me'){ // 自己刚上传完的文件（刷新/重连后回显）
    var c=fileCard('me',m,m.t);c.querySelector('.bar').style.display='none';c.querySelector('.pc').textContent='';c.querySelector('.st').textContent='已发送到电脑';c.querySelector('.actions').innerHTML='<span class=\'tag\'>已发送</span>';return;
   }
+  if(m.gid){groupCard(m);return;}
   var card=fileCard('pc',m,m.t);
-  var btn=document.createElement('button');btn.className='abtn';btn.textContent='保存到手机';
-  card.querySelector('.actions').appendChild(btn);
-  btn.onclick=function(){savePcFile(m.id,m.name,m.size,card);};
+  bindPcCard(m,card);
  }
 }
 var polling=false;
@@ -16687,6 +16714,11 @@ class CsGroupFilesForm : Form
         class PendingImg { public string Path; public string Name; public Bitmap Thumb; }
         class GroupTag { public string Id; public List<CsMessage> Items; public bool Mine; }
         List<PendingImg> pendingImgs = new List<PendingImg>();
+        CheckBox mergeImgsChk;
+        Panel inputBar;
+        Button inputSendBtn;
+        IconToolButton inputHistBtn;
+        IconToolButton[] inputLeftIcons;
         Panel pendingBar;
         ToolTip pendingTip;
         List<Control> baseRows = new List<Control>();          // 未经折叠的原始行序列
@@ -16945,6 +16977,15 @@ class CsGroupFilesForm : Form
             if (pendingBar == null) return;
             pendingBar.Controls.Clear();
             int n = pendingImgs.Count;
+            if (mergeImgsChk != null)
+            {
+                bool showChk = n >= 2;
+                if (mergeImgsChk.Visible != showChk)
+                {
+                    mergeImgsChk.Visible = showChk;
+                    if (inputBar != null) LayoutInputBar();
+                }
+            }
             if (n == 0) { pendingBar.Height = 0; pendingBar.Visible = false; return; }
             pendingBar.Visible = true;
             pendingBar.Height = Dpi.S(62);
@@ -17073,12 +17114,13 @@ class CsGroupFilesForm : Form
             int rowsN = (msgs.Count + cols - 1) / cols;
             int headH = Dpi.S(32);
             int gridH = open ? rowsN * (cell + pad) + pad : 0;
+            int footH = open ? Dpi.S(30) : 0;
 
             BubblePanel bubble = new BubblePanel(mine);
-            bubble.Size = new Size(cardW + mark + crest, headH + gridH + Dpi.S(10));
+            bubble.Size = new Size(cardW + mark + crest, headH + gridH + footH + Dpi.S(10));
             Label head = new Label();
             head.Text = (open ? I18n.T("csCollapse") : I18n.T("csExpand")) + "   " + I18n.F("csImagesCount", msgs.Count);
-            head.ForeColor = mine ? Color.White : FQ.Text;
+            head.ForeColor = mine ? Color.White : FQ.Accent;
             head.BackColor = Color.Transparent;
             head.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
             head.TextAlign = ContentAlignment.MiddleLeft;
@@ -17086,6 +17128,12 @@ class CsGroupFilesForm : Form
             head.SetBounds(Dpi.S(10) + mark + xoff, Dpi.S(6), bubble.Width - Dpi.S(20) - mark - crest, headH);
             head.Click += delegate { ToggleGroup(gid); };
             bubble.Controls.Add(head);
+            // 折叠状态：整张卡片任意位置点击都能展开
+            if (!open)
+            {
+                bubble.Cursor = Cursors.Hand;
+                bubble.Click += delegate { if (!expandedGroups.Contains(gid)) ToggleGroup(gid); };
+            }
 
             if (open)
             {
@@ -17119,6 +17167,17 @@ class CsGroupFilesForm : Form
                     bubble.Controls.Add(cellCtl);
                     AttachMenu(cellCtl, mm);
                 }
+                // 展开后的底部入口：点一下再次合并回折叠消息
+                Label foot = new Label();
+                foot.Text = I18n.T("csCollapse");
+                foot.ForeColor = mine ? Color.White : FQ.Accent;
+                foot.BackColor = Color.Transparent;
+                foot.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+                foot.TextAlign = ContentAlignment.MiddleCenter;
+                foot.Cursor = Cursors.Hand;
+                foot.SetBounds(Dpi.S(10) + mark + xoff, headH + gridH + Dpi.S(2), bubble.Width - Dpi.S(20) - mark - crest, Dpi.S(24));
+                foot.Click += delegate { ToggleGroup(gid); };
+                bubble.Controls.Add(foot);
             }
             AttachMenu(head, msgs[0]);
             AttachMenu(bubble, msgs[0]);
@@ -17145,13 +17204,50 @@ class CsGroupFilesForm : Form
             return row;
         }
 
+        // 展开多图组后把缩略图滚动到视口内，避免露出一半被输入框挡住
+        void EnsureGroupVisible(string gid)
+        {
+            if (vScroll == null || !rowsScrollable || rowsPanel == null || scroll == null) return;
+            Control target = null;
+            foreach (Control c in rowsPanel.Controls)
+            {
+                GroupTag gt = c.Tag as GroupTag;
+                if (gt != null && gt.Id == gid) { target = c; break; }
+            }
+            if (target == null) return;
+            int viewH = Math.Max(1, scroll.ClientSize.Height);
+            int needBottom = target.Top + target.Height + Dpi.S(8);
+            int maxVal = Math.Max(0, vScroll.Maximum - vScroll.LargeChange + 1);
+            if (target.Height >= viewH)
+            {
+                // 整组比视口还高时优先对齐整组顶部，先看到标题和第一排缩略图
+                int alignTop = Math.Max(0, target.Top - Dpi.S(4));
+                if (alignTop != vScroll.Value)
+                {
+                    vScroll.Value = Math.Max(0, Math.Min(maxVal, alignTop));
+                    rowsPanel.Top = -vScroll.Value;
+                }
+            }
+            else if (needBottom > vScroll.Value + viewH)
+            {
+                vScroll.Value = Math.Max(0, Math.Min(maxVal, needBottom - viewH));
+                rowsPanel.Top = -vScroll.Value;
+            }
+        }
+
         void ToggleGroup(string gid)
         {
-            if (expandedGroups.Contains(gid)) expandedGroups.Remove(gid);
-            else expandedGroups.Add(gid);
-            // 保持当前滚动位置，展开 / 收起都不会把视线甩到别处
+            bool expanding = !expandedGroups.Contains(gid);
+            if (expanding) expandedGroups.Add(gid);
+            else expandedGroups.Remove(gid);
             RegroupRows();
             LayoutRows();
+            if (expanding)
+            {
+                EnsureGroupVisible(gid);
+                try { BeginInvoke((MethodInvoker)delegate { EnsureGroupVisible(gid); SyncScrollPaint(); }); } catch { }
+            }
+            SyncScrollPaint();
         }
 
         void BuildUi()
@@ -17534,6 +17630,7 @@ class CsGroupFilesForm : Form
             // 工具条与「关闭 / 发送」合并成同一排：左边功能图标，右边收发送
             Panel bar = new Panel();
             bar.Dock = DockStyle.Bottom; bar.Height = Dpi.S(42); bar.BackColor = CardBg();
+            inputBar = bar;
             card.Controls.Add(bar);
 
             IconToolButton emo = new IconToolButton(IconToolButton.Kind.Smile, I18n.T("csEmojiTip"));
@@ -17563,23 +17660,26 @@ class CsGroupFilesForm : Form
 
             closeBtn = GhostBtn(I18n.T("csCloseBtn"), delegate { Close(); });
             Button send = SendBtn(I18n.T("csSendBtn"), delegate { DoSend(); });
+            inputSendBtn = send;
+            inputHistBtn = histBtn;
+            inputLeftIcons = leftIcons;
             bar.Controls.Add(closeBtn); bar.Controls.Add(send); bar.Controls.Add(histBtn);
+            mergeImgsChk = new CheckBox();
+            mergeImgsChk.Text = I18n.T("csMergePhotosChk");
+            mergeImgsChk.AutoSize = false;
+            mergeImgsChk.BackColor = CardBg();
+            mergeImgsChk.ForeColor = FQ.Text;
+            mergeImgsChk.Font = new Font("Microsoft YaHei", 9f);
+            mergeImgsChk.FlatStyle = FlatStyle.Standard;
+            mergeImgsChk.UseVisualStyleBackColor = false;
+            mergeImgsChk.Cursor = Cursors.Hand;
+            mergeImgsChk.Visible = false;
+            Size chkSz = TextRenderer.MeasureText(mergeImgsChk.Text, mergeImgsChk.Font);
+            mergeImgsChk.Size = new Size(chkSz.Width + Dpi.S(24), Dpi.S(28));
+            if (pendingTip != null) pendingTip.SetToolTip(mergeImgsChk, I18n.T("csMergePhotosChkTip"));
+            bar.Controls.Add(mergeImgsChk);
             if (embedded) { closeBtn.Visible = false; closeBtn.Width = 0; }
-            bar.Resize += delegate
-            {
-                send.Location = new Point(bar.Width - send.Width, iy);
-                if (!embedded) closeBtn.Location = new Point(send.Left - closeBtn.Width - Dpi.S(4), iy);
-                int rightEdge = embedded ? send.Left : closeBtn.Left;
-                histBtn.Location = new Point(rightEdge - histBtn.Width - Dpi.S(8), iy);
-                // 窗口很窄时从右往左收起左侧图标，保证不会压到「聊天记录 / 关闭 / 发送」
-                int limit = histBtn.Left - Dpi.S(6);
-                for (int i = leftIcons.Length - 1; i >= 0; i--)
-                {
-                    IconToolButton b2 = leftIcons[i];
-                    b2.Visible = b2.Right <= limit;
-                    if (b2.Visible) break;
-                }
-            };
+            bar.Resize += delegate { LayoutInputBar(); };
 
             input.KeyDown += delegate(object s, KeyEventArgs e)
             {
@@ -17920,6 +18020,11 @@ class CsGroupFilesForm : Form
                     else if (c == pendingBar) c.BackColor = InputBg();
                     else c.BackColor = CardBg();
                 }
+                else if (c is CheckBox)
+                {
+                    c.BackColor = CardBg();
+                    c.ForeColor = FQ.Text;
+                }
                 else if (c is Label)
                 {
                     if (c == placeholder) { c.BackColor = InputBg(); c.ForeColor = FQ.Hint; }
@@ -17939,6 +18044,35 @@ class CsGroupFilesForm : Form
                 ? I18n.F("csAddedImages", n)
                 : I18n.T("csInputHint");
             placeholder.Visible = input.Text.Length == 0 && !input.Focused;
+        }
+
+        // 输入栏右侧布局：发送、可选的「发送后合并展示照片」、聊天记录，空间不足时从右往左收起工具图标
+        void LayoutInputBar()
+        {
+            if (inputBar == null || inputSendBtn == null || inputHistBtn == null) return;
+            int iy = Dpi.S(7);
+            inputSendBtn.Location = new Point(inputBar.Width - inputSendBtn.Width, iy);
+            if (!embedded && closeBtn != null) closeBtn.Location = new Point(inputSendBtn.Left - closeBtn.Width - Dpi.S(4), iy);
+            int rightEdge = embedded ? inputSendBtn.Left : closeBtn.Left;
+            if (mergeImgsChk != null && mergeImgsChk.Visible)
+            {
+                int chkW = mergeImgsChk.Width;
+                int chkY = iy + Math.Max(0, (inputSendBtn.Height - Dpi.S(28)) / 2);
+                mergeImgsChk.SetBounds(Math.Max(Dpi.S(4), rightEdge - chkW - Dpi.S(8)), chkY, chkW, Dpi.S(28));
+                rightEdge = mergeImgsChk.Left;
+            }
+            inputHistBtn.Location = new Point(rightEdge - inputHistBtn.Width - Dpi.S(8), iy);
+            // 窗口很窄时从右往左收起左侧图标，保证不会压到「合并选项 / 聊天记录 / 关闭 / 发送」
+            int limit = inputHistBtn.Left - Dpi.S(6);
+            if (inputLeftIcons != null)
+            {
+                for (int i = inputLeftIcons.Length - 1; i >= 0; i--)
+                {
+                    IconToolButton b2 = inputLeftIcons[i];
+                    b2.Visible = b2.Right <= limit;
+                    if (b2.Visible) break;
+                }
+            }
         }
 
         Button IconBtn(string glyph, string tip, EventHandler onClick)
@@ -19476,19 +19610,10 @@ class CsGroupFilesForm : Form
             List<PendingImg> imgs = new List<PendingImg>(pendingImgs);
             if (text.Length == 0 && imgs.Count == 0) return;
 
-            // 多张图片：每次发送都征询发送方，是否像微信那样合并成一条折叠消息
-            bool fold = false;
+            // 多张图片：由输入栏「发送后合并展示照片」勾选项决定是否折叠，所有会话统一生效
+            bool fold = imgs.Count >= 2 && mergeImgsChk != null && mergeImgsChk.Checked;
             string gid = "";
-            if (imgs.Count >= 2)
-            {
-                DialogResult r = MsgBox.Show(this,
-                    I18n.F("csMultiImgConfirm", imgs.Count)
-                    + I18n.T("csFoldYes")
-                    + I18n.T("csFoldNo"),
-                    I18n.T("csMultiImgTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                fold = (r == DialogResult.Yes);
-                if (fold) gid = DateTime.Now.ToString("HHmmss") + new Random().Next(100, 999).ToString();
-            }
+            if (fold) gid = DateTime.Now.ToString("HHmmss") + new Random().Next(100, 999).ToString();
 
             bool ok = true;
             if (text.Length > 0)
