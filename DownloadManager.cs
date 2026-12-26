@@ -457,8 +457,12 @@ namespace DesktopGrids
                     }
                 }
 
-                // 上次异常退出时残留的 running 视为暂停，可由用户续传
-                foreach (DmTask t2 in Tasks) if (t2.Status == "running") { t2.Status = "paused"; t2.AutoPaused = true; }
+                // 上次退出时残留的 running/queued 任务统一转为暂停：重启后不自动下载，等用户点击“开始”再继续
+                foreach (DmTask t2 in Tasks)
+                {
+                    if (t2.Status == "running" || t2.Status == "queued") t2.Status = "paused";
+                    t2.AutoPaused = false;
+                }
             }
             catch { }
         }
@@ -852,9 +856,7 @@ namespace DesktopGrids
             MarkDoneSeen();
             if (enabled)
             {
-                // 上次异常退出残留的断点任务自动回到队列
-                foreach (DmTask t in DmData.Tasks)
-                    if (t.Status == "paused" && t.AutoPaused && (t.Parts != "" || t.Kind == "bt" || t.Kind == "hls" || t.Kind == "ed2k")) { t.Status = "queued"; t.AutoPaused = false; }
+                // 不在启动时自动恢复下载：任务在 Load 时已转为暂停，用户点击“开始/全部开始”后才下载
                 timer.Start();
             }
         }
@@ -1394,6 +1396,42 @@ namespace DesktopGrids
             foreach (DmTask t in DmData.Tasks) if (t.Status == "done") dead.Add(t);
             foreach (DmTask t in dead) DmData.Remove(t);
             Notify();
+        }
+
+        // 一键清空任务列表：停止并移除所有任务，已下载的文件保留
+        public static void ClearAllTasks()
+        {
+            List<DmTask> all = new List<DmTask>(DmData.Tasks);
+            foreach (DmTask t in all)
+            {
+                string err;
+                RemoveTask(t, false, out err);
+            }
+            Notify();
+        }
+
+        // 一键清空已下载的文件/文件夹：保留任务记录，跳过正在下载的任务；返回成功清理的任务数
+        public static int ClearDownloadedFiles(out int skippedRunning, out int failed, out string firstError)
+        {
+            skippedRunning = 0;
+            failed = 0;
+            firstError = "";
+            int cleared = 0;
+            List<DmTask> all = new List<DmTask>(DmData.Tasks);
+            foreach (DmTask t in all)
+            {
+                if (!DmData.HasOutput(t)) continue;
+                if (t.Running) { skippedRunning++; continue; }
+                string err;
+                if (DmData.DeleteOutputs(t, out err)) cleared++;
+                else
+                {
+                    failed++;
+                    if (firstError == "") firstError = t.FileName + "：" + err;
+                }
+            }
+            if (cleared > 0) Notify();
+            return cleared;
         }
 
         public static void RemoveTask(DmTask t)
@@ -2220,6 +2258,9 @@ namespace DesktopGrids
         public event DmChangedHandler DoubleClickRow;
         const int RowH = 52;
         List<DmTask> shown = new List<DmTask>();
+        HashSet<string> selectedIds = new HashSet<string>();
+        string primaryId = "";
+        string anchorId = "";
         ToolTip tip = new ToolTip();
         string lastTip = "";
 
@@ -2265,18 +2306,145 @@ namespace DesktopGrids
             return (y - Dpi.S(30)) / Dpi.S(RowH);
         }
 
+        public int SelectedCount { get { return selectedIds.Count; } }
+
+        public bool IsSelectedTask(DmTask t)
+        {
+            return t != null && selectedIds.Contains(t.Id);
+        }
+
+        public bool IsRowSelected(int i)
+        {
+            return i >= 0 && i < shown.Count && selectedIds.Contains(shown[i].Id);
+        }
+
+        public List<DmTask> SelectedTasks()
+        {
+            List<DmTask> r = new List<DmTask>();
+            foreach (DmTask t in shown) if (selectedIds.Contains(t.Id)) r.Add(t);
+            return r;
+        }
+
+        public void ClearSelection()
+        {
+            selectedIds.Clear();
+            Selected = -1;
+            primaryId = "";
+            anchorId = "";
+        }
+
+        void SelectOnly(int i)
+        {
+            selectedIds.Clear();
+            if (i >= 0 && i < shown.Count)
+            {
+                selectedIds.Add(shown[i].Id);
+                Selected = i;
+                primaryId = shown[i].Id;
+                anchorId = primaryId;
+            }
+            else
+            {
+                Selected = -1;
+                primaryId = "";
+                anchorId = "";
+            }
+        }
+
+        void ToggleRow(int i)
+        {
+            if (i < 0 || i >= shown.Count) return;
+            string id = shown[i].Id;
+            if (selectedIds.Contains(id)) selectedIds.Remove(id);
+            else selectedIds.Add(id);
+            anchorId = id;
+            SyncPrimary(true);
+        }
+
+        void SelectRangeTo(int i)
+        {
+            if (i < 0 || i >= shown.Count) return;
+            int a = 0;
+            if (!string.IsNullOrEmpty(anchorId))
+                for (int k = 0; k < shown.Count; k++) if (shown[k].Id == anchorId) { a = k; break; }
+            int lo = Math.Min(a, i), hi = Math.Max(a, i);
+            selectedIds.Clear();
+            for (int k = lo; k <= hi; k++) selectedIds.Add(shown[k].Id);
+            Selected = i;
+            primaryId = shown[i].Id;
+            if (string.IsNullOrEmpty(anchorId)) anchorId = shown[a].Id;
+        }
+
+        void ToggleSelectAll()
+        {
+            bool all = shown.Count > 0;
+            foreach (DmTask t in shown) if (!selectedIds.Contains(t.Id)) { all = false; break; }
+            if (all) { ClearSelection(); return; }
+            selectedIds.Clear();
+            foreach (DmTask t in shown) selectedIds.Add(t.Id);
+            if (shown.Count > 0)
+            {
+                Selected = 0;
+                primaryId = shown[0].Id;
+                anchorId = primaryId;
+            }
+        }
+
+        // 让主选中行始终落在当前选中集合内；keepIfPossible 时保留当前主行
+        void SyncPrimary(bool keepIfPossible)
+        {
+            if (keepIfPossible && !string.IsNullOrEmpty(primaryId))
+            {
+                for (int k = 0; k < shown.Count; k++)
+                    if (shown[k].Id == primaryId && selectedIds.Contains(primaryId)) { Selected = k; return; }
+            }
+            Selected = -1;
+            primaryId = "";
+            for (int k = 0; k < shown.Count; k++)
+                if (selectedIds.Contains(shown[k].Id)) { Selected = k; primaryId = shown[k].Id; break; }
+        }
+
+        // 右键菜单命中：若点在未选中行上则只选它；点在已选中的多选集合内则保留多选
+        public void PrepareContext(int i)
+        {
+            if (i < 0 || i >= shown.Count) return;
+            if (!selectedIds.Contains(shown[i].Id)) SelectOnly(i);
+            else
+            {
+                Selected = i;
+                primaryId = shown[i].Id;
+            }
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int checkX = Dpi.S(9), checkSize = Dpi.S(15);
+            // 表头全选框
+            if (e.Y >= Dpi.S(4) && e.Y <= Dpi.S(28) && e.X >= checkX && e.X <= checkX + checkSize + Dpi.S(4))
+            {
+                ToggleSelectAll();
+                Invalidate();
+                if (SelectionChanged != null) SelectionChanged();
+                return;
+            }
             int i = IndexOfY(e.Y);
-            Selected = (i >= 0 && i < shown.Count) ? i : -1;
+            bool inRow = i >= 0 && i < shown.Count;
+            bool onCheck = inRow && e.X >= checkX && e.X <= checkX + checkSize + Dpi.S(6);
+            bool ctrl = (ModifierKeys & Keys.Control) == Keys.Control;
+            bool shift = (ModifierKeys & Keys.Shift) == Keys.Shift;
+            if (!inRow) ClearSelection();
+            else if (shift && !onCheck) SelectRangeTo(i);
+            else if (ctrl || onCheck) ToggleRow(i);
+            else SelectOnly(i);
             Invalidate();
             if (SelectionChanged != null) SelectionChanged();
-            base.OnMouseDown(e);
         }
 
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
-            if (Selected >= 0 && DoubleClickRow != null) DoubleClickRow();
+            if (e.Button == MouseButtons.Left && e.X > Dpi.S(30) && Selected >= 0 && DoubleClickRow != null) DoubleClickRow();
             base.OnMouseDoubleClick(e);
         }
 
@@ -2284,6 +2452,22 @@ namespace DesktopGrids
         {
             shown.Clear();
             foreach (DmTask t in DmData.Tasks) if (DmData.Match(t, Filter)) shown.Add(t);
+            // 按任务 Id 保留选中项：任务在列表顶部新增或从别处移除时不会串行
+            HashSet<string> valid = new HashSet<string>();
+            foreach (DmTask t in shown) valid.Add(t.Id);
+            List<string> stale = new List<string>();
+            foreach (string id in selectedIds) if (!valid.Contains(id)) stale.Add(id);
+            foreach (string id in stale) selectedIds.Remove(id);
+            if (selectedIds.Count == 0) { Selected = -1; primaryId = ""; anchorId = ""; }
+            else
+            {
+                Selected = -1;
+                if (!string.IsNullOrEmpty(primaryId))
+                    for (int k = 0; k < shown.Count; k++)
+                        if (shown[k].Id == primaryId) { Selected = k; break; }
+                if (Selected < 0) SyncPrimary(false);
+                if (!string.IsNullOrEmpty(anchorId) && !valid.Contains(anchorId)) anchorId = primaryId;
+            }
             int h = Math.Max(Height, shown.Count * Dpi.S(RowH) + Dpi.S(4));
             if (Height != h) Height = h;
             Invalidate();
@@ -2303,14 +2487,21 @@ namespace DesktopGrids
             int statusX = avgX - Dpi.S(2) - statusW;
             int sizeX = (int)(W * 0.30);
             int progX = sizeX + Dpi.S(58);
-            int[] cx = { Dpi.S(14), sizeX, progX, statusX, avgX, etaX };
+            int checkX = Dpi.S(9), checkSize = Dpi.S(15);
+            int dotX = Dpi.S(34);
+            int nameX = Dpi.S(50);
+            int[] cx = { dotX, sizeX, progX, statusX, avgX, etaX };
 
             using (Font hf = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold))
             using (SolidBrush hb = new SolidBrush(Theme.Hint))
             using (Pen line = new Pen(Theme.Border, 1))
             {
+                int selCount = 0;
+                foreach (DmTask t in shown) if (selectedIds.Contains(t.Id)) selCount++;
+                DrawCheckBox(g, checkX, Dpi.S(7), checkSize, shown.Count > 0 && selCount == shown.Count, selCount > 0 && selCount < shown.Count);
                 string[] heads = { I18n.T("dmHeadName"), I18n.T("dmHeadSize"), I18n.T("dmHeadProgress"), I18n.T("dmHeadStatus"), I18n.T("dmHeadAvgTime"), I18n.T("dmHeadEta") };
-                for (int hi = 0; hi < heads.Length; hi++)
+                g.DrawString(heads[0], hf, hb, nameX, Dpi.S(8));
+                for (int hi = 1; hi < heads.Length; hi++)
                     g.DrawString(heads[hi], hf, hb, cx[hi] + (hi >= 4 ? Dpi.S(2) : 0), Dpi.S(8));
                 using (StringFormat ra = new StringFormat())
                 {
@@ -2332,21 +2523,24 @@ namespace DesktopGrids
                     DmTask t = shown[i];
                     int y = Dpi.S(30) + i * rh;
                     if (y > e.ClipRectangle.Bottom) break;
-                    if (i == Selected)
+                    bool rowSel = selectedIds.Contains(t.Id);
+                    bool rowPrimary = i == Selected;
+                    if (rowSel)
                     {
                         using (SolidBrush b = new SolidBrush(Theme.AccentLight)) g.FillRectangle(b, 0, y, W, rh - Dpi.S(2));
                         using (SolidBrush b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, 0, y, Dpi.S(3), rh - Dpi.S(2));
                     }
                     else using (Pen p = new Pen(Theme.Border, 1)) g.DrawLine(p, 0, y + rh - Dpi.S(2), W, y + rh - Dpi.S(2));
 
+                    DrawCheckBox(g, checkX, y + (rh - Dpi.S(2) - checkSize) / 2, checkSize, rowSel, false);
                     Color cc = DmCat.ColorOf(t.Category);
                     using (SolidBrush b = new SolidBrush(cc)) g.FillEllipse(b, cx[0] + Dpi.S(2), y + Dpi.S(14), Dpi.S(9), Dpi.S(9));
-                    using (SolidBrush b = new SolidBrush(i == Selected ? Theme.Accent : Theme.Text))
+                    using (SolidBrush b = new SolidBrush(rowPrimary ? Theme.Accent : Theme.Text))
                     using (StringFormat ell = new StringFormat(StringFormatFlags.NoWrap))
                     {
                         ell.Trimming = StringTrimming.EllipsisCharacter;
-                        int nameW = Math.Max(Dpi.S(40), cx[1] - cx[0] - Dpi.S(26));
-                        g.DrawString(t.FileName, bf, b, new RectangleF(cx[0] + Dpi.S(18), y + Dpi.S(6), nameW, Dpi.S(20)), ell);
+                        int nameW = Math.Max(Dpi.S(40), cx[1] - nameX - Dpi.S(6));
+                        g.DrawString(t.FileName, bf, b, new RectangleF(nameX, y + Dpi.S(6), nameW, Dpi.S(20)), ell);
                     }
                     bool isError = t.Status == "error";
                     string subText = isError
@@ -2356,8 +2550,8 @@ namespace DesktopGrids
                     using (StringFormat ell = new StringFormat(StringFormatFlags.NoWrap))
                     {
                         ell.Trimming = StringTrimming.EllipsisCharacter;
-                        int nameW = Math.Max(Dpi.S(40), cx[1] - cx[0] - Dpi.S(26));
-                        g.DrawString(subText, sf, b, new RectangleF(cx[0] + Dpi.S(18), y + Dpi.S(27), nameW, Dpi.S(18)), ell);
+                        int nameW = Math.Max(Dpi.S(40), cx[1] - nameX - Dpi.S(6));
+                        g.DrawString(subText, sf, b, new RectangleF(nameX, y + Dpi.S(27), nameW, Dpi.S(18)), ell);
                     }
 
                     using (SolidBrush b = new SolidBrush(Theme.Text))
@@ -2380,7 +2574,7 @@ namespace DesktopGrids
                     using (SolidBrush b = new SolidBrush(Theme.Hint))
                         g.DrawString(((int)(pr * 100)) + "% · " + SizeText(t.Done) + (t.Size > 0 ? " / " + SizeText(t.Size) : ""), sf, b, cx[2], y + Dpi.S(28));
 
-                    using (SolidBrush b = new SolidBrush(t.Status == "error" ? Color.FromArgb(232, 96, 96) : (i == Selected ? Theme.Accent : Theme.Text)))
+                    using (SolidBrush b = new SolidBrush(t.Status == "error" ? Color.FromArgb(232, 96, 96) : (rowPrimary ? Theme.Accent : Theme.Text)))
                     {
                         string st = t.StatusText();
                         if (t.Running && t.Speed > 0)
@@ -2424,6 +2618,37 @@ namespace DesktopGrids
                 using (Font f = new Font("Microsoft YaHei", 10f))
                 using (SolidBrush b = new SolidBrush(Theme.Hint))
                     g.DrawString(I18n.T("dmEmpty"), f, b, Dpi.S(24), Dpi.S(70));
+            }
+        }
+
+        void DrawCheckBox(Graphics g, int x, int y, int size, bool on, bool partial)
+        {
+            Rectangle r = new Rectangle(x, y, size, size);
+            using (GraphicsPath p = BubblePanel.RoundRect(r, Dpi.S(3)))
+            {
+                if (on || partial)
+                    using (SolidBrush b = new SolidBrush(Theme.Accent)) g.FillPath(b, p);
+                else
+                    using (SolidBrush b = new SolidBrush(Theme.FieldBg)) g.FillPath(b, p);
+                using (Pen pen = new Pen(on || partial ? Theme.Accent : Theme.Border, 1)) g.DrawPath(pen, p);
+            }
+            using (Pen cp = new Pen(Color.White, Math.Max(1.6f, (float)Dpi.S(2))))
+            {
+                cp.StartCap = LineCap.Round;
+                cp.EndCap = LineCap.Round;
+                cp.LineJoin = LineJoin.Round;
+                if (on)
+                {
+                    Point[] pts = {
+                        new Point(x + size * 26 / 100, y + size * 52 / 100),
+                        new Point(x + size * 43 / 100, y + size * 70 / 100),
+                        new Point(x + size * 75 / 100, y + size * 30 / 100) };
+                    g.DrawLines(cp, pts);
+                }
+                else if (partial)
+                {
+                    g.DrawLine(cp, x + size * 26 / 100, y + size * 50 / 100, x + size * 74 / 100, y + size * 50 / 100);
+                }
             }
         }
 
@@ -2630,7 +2855,7 @@ namespace DesktopGrids
             Controls.Add(left);
             tree = new DmTree();
             tree.Dock = DockStyle.Fill;
-            tree.SelectedChanged += delegate { list.Filter = tree.FilterKey; list.Selected = -1; list.RefreshView(); };
+            tree.SelectedChanged += delegate { list.Filter = tree.FilterKey; list.ClearSelection(); list.RefreshView(); };
             left.Controls.Add(tree);
 
             Panel right = new Panel();
@@ -2698,7 +2923,7 @@ namespace DesktopGrids
                     DmTask t = list.Hit(e.Y);
                     if (t != null)
                     {
-                        list.Selected = list.IndexOfY(e.Y);
+                        list.PrepareContext(list.IndexOfY(e.Y));
                         list.Invalidate();
                         rowMenu.Show(list, new Point(e.X, e.Y));
                     }
@@ -2741,7 +2966,9 @@ namespace DesktopGrids
             Tool(bar, I18n.T("dmToolStart"), false, rowW, delegate { Act("resume"); });
             Tool(bar, I18n.T("dmToolPause"), false, rowW, delegate { Act("pause"); });
             Tool(bar, I18n.T("dmToolRemove"), false, rowW, delegate { Act("remove"); });
-            Tool(bar, I18n.T("dmToolClear"), false, rowW, delegate { DmEngine.ClearCompleted(); list.RefreshView(); });
+            Tool(bar, I18n.T("dmToolClearAll"), false, rowW, delegate { ClearAllTasks(); });
+            Tool(bar, I18n.T("dmToolClearFiles"), false, rowW, delegate { ClearDownloadedFiles(); });
+            Tool(bar, I18n.T("dmToolClear"), false, rowW, delegate { DmEngine.ClearCompleted(); list.RefreshView(); UpdateStatus(); });
             _toolX += Dpi.S(10);
             Tool(bar, I18n.T("dmResumeAll"), false, rowW, delegate { DmEngine.ResumeAll(); });
             Tool(bar, I18n.T("dmStopAll"), false, rowW, delegate { DmEngine.StopAll(); });
@@ -2779,35 +3006,121 @@ namespace DesktopGrids
 
         void Act(string what)
         {
-            DmTask t = CurrentTask();
-            if (t == null) return;
-            if (what == "resume") DmEngine.Resume(t);
-            else if (what == "pause") DmEngine.Pause(t, false);
+            List<DmTask> sel = list.SelectedTasks();
+            if (sel.Count == 0) return;
+            if (what == "resume")
+            {
+                foreach (DmTask t in sel) DmEngine.Resume(t);
+            }
+            else if (what == "pause")
+            {
+                foreach (DmTask t in sel) DmEngine.Pause(t, false);
+            }
             else if (what == "remove")
             {
-                if (DmData.HasOutput(t))
+                if (sel.Count == 1)
                 {
-                    string kind = I18n.T(DmData.OutputIsFolder(t) ? "dmKindFolder" : "dmKindFile");
-                    DialogResult dr = MsgBox.Show(this, I18n.F("dmRemoveChoice", t.FileName, kind), I18n.T("pageDownload"),
-                        MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-                    if (dr == DialogResult.Cancel) return;
-                    string err = "";
-                    if (dr == DialogResult.Yes)
+                    DmTask t = sel[0];
+                    if (DmData.HasOutput(t))
                     {
-                        if (!DmEngine.RemoveTask(t, true, out err))
-                            MsgBox.Show(this, I18n.F("dmDeleteFailed", err), I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        string kind = I18n.T(DmData.OutputIsFolder(t) ? "dmKindFolder" : "dmKindFile");
+                        DialogResult dr = MsgBox.Show(this, I18n.F("dmRemoveChoice", t.FileName, kind), I18n.T("pageDownload"),
+                            MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                        if (dr == DialogResult.Cancel) return;
+                        string err = "";
+                        if (dr == DialogResult.Yes)
+                        {
+                            if (!DmEngine.RemoveTask(t, true, out err))
+                                MsgBox.Show(this, I18n.F("dmDeleteFailed", err), I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
+                        else DmEngine.RemoveTask(t, false, out err);
                     }
-                    else DmEngine.RemoveTask(t, false, out err);
+                    else
+                    {
+                        if (MsgBox.Show(this, I18n.F("dmRemoveConfirm", t.FileName), I18n.T("pageDownload"),
+                            MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                        string err = "";
+                        DmEngine.RemoveTask(t, false, out err);
+                    }
                 }
                 else
                 {
-                    if (MsgBox.Show(this, I18n.F("dmRemoveConfirm", t.FileName), I18n.T("pageDownload"),
-                        MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-                    string err = "";
-                    DmEngine.RemoveTask(t, false, out err);
+                    bool anyOutput = false;
+                    foreach (DmTask t in sel) if (DmData.HasOutput(t)) { anyOutput = true; break; }
+                    bool deleteFiles = false;
+                    if (anyOutput)
+                    {
+                        DialogResult dr = MsgBox.Show(this, I18n.F("dmRemoveMultiChoice", sel.Count), I18n.T("pageDownload"),
+                            MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                        if (dr == DialogResult.Cancel) return;
+                        deleteFiles = dr == DialogResult.Yes;
+                    }
+                    else
+                    {
+                        if (MsgBox.Show(this, I18n.F("dmRemoveMultiConfirm", sel.Count), I18n.T("pageDownload"),
+                            MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                    }
+                    int failed = 0;
+                    string firstErr = "";
+                    foreach (DmTask t in sel)
+                    {
+                        string err = "";
+                        if (!DmEngine.RemoveTask(t, deleteFiles, out err))
+                        {
+                            failed++;
+                            if (firstErr == "") firstErr = t.FileName + "：" + err;
+                        }
+                    }
+                    if (failed > 0)
+                        MsgBox.Show(this, I18n.F("dmDeleteFailedMulti", failed, firstErr), I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
             list.RefreshView();
+            UpdateStatus();
+        }
+
+        void ClearAllTasks()
+        {
+            int n = DmData.Tasks.Count;
+            if (n == 0)
+            {
+                MsgBox.Show(this, I18n.T("dmClearTasksEmpty"), I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (MsgBox.Show(this, I18n.F("dmClearTasksConfirm", n), I18n.T("pageDownload"),
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            DmEngine.ClearAllTasks();
+            list.ClearSelection();
+            list.RefreshView();
+            UpdateStatus();
+        }
+
+        void ClearDownloadedFiles()
+        {
+            int candidates = 0, runningWithOutput = 0;
+            foreach (DmTask t in DmData.Tasks)
+            {
+                if (!DmData.HasOutput(t)) continue;
+                if (t.Running) runningWithOutput++;
+                else candidates++;
+            }
+            if (candidates == 0)
+            {
+                string msg = runningWithOutput > 0 ? I18n.T("dmClearFilesOnlyRunning") : I18n.T("dmNoDownloadedFiles");
+                MsgBox.Show(this, msg, I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string prompt = I18n.F("dmClearFilesConfirm", candidates);
+            if (runningWithOutput > 0) prompt += "\n" + I18n.F("dmClearFilesSkipRunning", runningWithOutput);
+            if (MsgBox.Show(this, prompt, I18n.T("pageDownload"),
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            int skipped = 0, failed = 0;
+            string firstErr = "";
+            DmEngine.ClearDownloadedFiles(out skipped, out failed, out firstErr);
+            if (failed > 0)
+                MsgBox.Show(this, I18n.F("dmClearFilesFailed", failed, firstErr), I18n.T("pageDownload"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            list.RefreshView();
+            UpdateStatus();
         }
 
         void AddUrl()
@@ -2998,7 +3311,8 @@ namespace DesktopGrids
             status.Text = I18n.F("dmStatusFmt", DmData.Tasks.Count, run, done)
                 + I18n.F("dmSpeedFmt", DmList.SizeText((long)speed))
                 + I18n.F("dmQueueFmt", I18n.T(DmData.QueueOn ? "dmQueueOn" : "dmQueueOff")) + " · " + DmEngine.ScheduleText()
-                + (DmData.LimitKBs > 0 ? I18n.F("dmLimitFmt", DmData.LimitKBs) : "");
+                + (DmData.LimitKBs > 0 ? I18n.F("dmLimitFmt", DmData.LimitKBs) : "")
+                + (list.SelectedCount > 1 ? I18n.F("dmSelectedFmt", list.SelectedCount) : "");
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)

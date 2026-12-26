@@ -418,22 +418,50 @@ class ThinScrollBar : Control
         return Color.FromArgb(255, (int)Math.Round(a.R + (b.R - a.R) * t), (int)Math.Round(a.G + (b.G - a.G) * t), (int)Math.Round(a.B + (b.B - a.B) * t));
     }
 
+    static Rectangle ThumbRectIn(Rectangle bounds, int min, int max, int large, int val)
+    {
+        int maxVal = Math.Max(min, max - large + 1);
+        if (maxVal <= min || bounds.Width <= 0 || bounds.Height <= 0) return Rectangle.Empty;
+        int top = Dpi.S(4), trackH = Math.Max(1, bounds.Height - Dpi.S(8));
+        int total = maxVal - min + large;
+        int th = (int)Math.Round(trackH * (double)large / Math.Max(1, total));
+        int minTh = Dpi.S(26);
+        if (th < minTh) th = minTh;
+        if (th > trackH) th = trackH;
+        int maxY = Math.Max(0, trackH - th);
+        int ty = top + (int)Math.Round(maxY * (double)(val - min) / (maxVal - min));
+        int w = Dpi.S(6);
+        return new Rectangle(bounds.X + Math.Max(0, bounds.Width - Dpi.S(3) - w), bounds.Y + ty, w, th);
+    }
+
     public Rectangle ThumbRect
     {
         get
         {
-            if (!Scrollable || Width <= 0 || Height <= 0) return Rectangle.Empty;
-            int top = Dpi.S(4), trackH = Math.Max(1, Height - Dpi.S(8));
-            int total = MaxValue - min + large;
-            int th = (int)Math.Round(trackH * (double)large / Math.Max(1, total));
-            int minTh = Dpi.S(26);
-            if (th < minTh) th = minTh;
-            if (th > trackH) th = trackH;
-            int maxY = Math.Max(0, trackH - th);
-            int ty = top + (MaxValue <= min ? 0 : (int)Math.Round(maxY * (double)(val - min) / (MaxValue - min)));
-            int w = Dpi.S(6);
-            return new Rectangle(Math.Max(0, Width - Dpi.S(3) - w), ty, w, th);
+            if (!Scrollable) return Rectangle.Empty;
+            return ThumbRectIn(new Rectangle(0, 0, Width, Height), min, max, large, val);
         }
+    }
+
+    void PaintThumbCore(Graphics g, Rectangle tr, bool active)
+    {
+        if (tr.Width < 1 || tr.Height < 1) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        IslandPalette.Spec pal = IslandPalette.Current;
+        using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(tr.X, tr.Y, tr.Width, tr.Height + 1), Mix(pal.Accent, Color.White, 0.22f), pal.Accent, 90f))
+        using (GraphicsPath gp = HubForm.RoundedPath(tr, Math.Max(1, tr.Width / 2)))
+        {
+            g.FillPath(lb, gp);
+            using (Pen bp = new Pen(Color.FromArgb(active ? 72 : 34, 255, 255, 255), Math.Max(1f, Dpi.S(1))))
+                g.DrawPath(bp, gp);
+        }
+    }
+
+    // 供拖动预览层等自绘表面在指定矩形内复用同一套胶囊滑条外观（不擦除底图，只画滑块）
+    public void PaintThumbAt(Graphics g, Rectangle bounds, bool active)
+    {
+        if (!Scrollable) return;
+        PaintThumbCore(g, ThumbRectIn(bounds, min, max, large, val), active);
     }
 
     Rectangle HitArea
@@ -450,19 +478,7 @@ class ThinScrollBar : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         if (!Scrollable) return;
-        Graphics g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        IslandPalette.Spec pal = IslandPalette.Current;
-        Rectangle tr = ThumbRect;
-        if (tr.Width < 1 || tr.Height < 1) return;
-        bool active = hover || drag;
-        using (LinearGradientBrush lb = new LinearGradientBrush(new Rectangle(tr.X, tr.Y, tr.Width, tr.Height + 1), Mix(pal.Accent, Color.White, 0.22f), pal.Accent, 90f))
-        using (GraphicsPath gp = HubForm.RoundedPath(tr, Math.Max(1, tr.Width / 2)))
-        {
-            g.FillPath(lb, gp);
-            using (Pen bp = new Pen(Color.FromArgb(active ? 72 : 34, 255, 255, 255), Math.Max(1f, Dpi.S(1))))
-                g.DrawPath(bp, gp);
-        }
+        PaintThumbCore(e.Graphics, ThumbRect, hover || drag);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)

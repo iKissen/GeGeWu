@@ -6518,6 +6518,9 @@ namespace DesktopGrids
             { "viewList",        "列表", "List" },
             { "viewIcon",        "■ 图标", "■ Icons" },
             { "itemsCount",      "{0} 个项目", "{0} items" },
+            { "searchSelectedCount", "已选 {0} 项", "{0} selected" },
+            { "searchMultiHint", "Ctrl / Shift 多选", "Ctrl/Shift multi-select" },
+            { "selectAll",       "全选", "Select all" },
             { "indexBusy",       "正在建立索引…", "Building index…" },
             { "menuList",        "列表显示", "List view" },
             { "menuIcon",        "图标显示", "Icon view" },
@@ -6814,6 +6817,9 @@ namespace DesktopGrids
             { "csMe", "我", "Me" },
             { "csRead", "已读", "Read" },
             { "csCopy", "复制", "Copy" },
+            { "csCopyAll", "复制全文", "Copy all" },
+            { "csMsgExpand", "展开全文", "Show more" },
+            { "csMsgCollapse", "收起", "Collapse" },
             { "csRecall", "撤回", "Recall" },
             { "csRecallEdit", "撤回并重新编辑", "Recall & edit" },
             { "csDeleteLocal", "删除本机记录", "Delete local messages" },
@@ -7468,6 +7474,19 @@ namespace DesktopGrids
             { "csSkinTitle", "换肤", "Skin" },
             { "dmToolRemove",    "删除", "Remove" },
             { "dmToolClear",     "清除已完成", "Clear done" },
+            { "dmToolClearAll",  "清空任务", "Clear tasks" },
+            { "dmToolClearFiles", "清空文件", "Clear files" },
+            { "dmClearTasksEmpty", "当前没有任务。", "There are no tasks." },
+            { "dmClearTasksConfirm", "清空全部 {0} 个任务？\n\n任务列表将被清空，已下载的文件会保留；正在下载的任务会先停止。", "Clear all {0} task(s)?\n\nThe task list will be cleared; downloaded files are kept. Active downloads will be stopped first." },
+            { "dmClearFilesConfirm", "清空已下载的文件？\n\n将永久删除 {0} 个任务对应的已下载文件和文件夹，删除后无法恢复；任务列表会保留。", "Clear downloaded files?\n\nThis will permanently delete the downloaded files and folders for {0} task(s). The task list will be kept." },
+            { "dmClearFilesSkipRunning", "另有 {0} 个正在下载的任务会自动跳过。", "{0} active download(s) will be skipped." },
+            { "dmClearFilesOnlyRunning", "正在下载的任务暂不清理，请先暂停或等待下载完成后再试。", "Active downloads are skipped; pause or finish them first." },
+            { "dmNoDownloadedFiles", "当前没有可清理的已下载文件。", "There are no downloaded files to clear." },
+            { "dmClearFilesFailed", "有 {0} 个任务对应的文件/文件夹删除失败：{1}\n请关闭占用它们的程序后重试。", "Failed to delete downloaded files/folders for {0} task(s): {1}\nClose any program using them and try again." },
+            { "dmRemoveMultiConfirm", "删除选中的 {0} 个任务？\n（已下载的文件会保留）", "Remove the {0} selected task(s)?\n(Downloaded files are kept.)" },
+            { "dmRemoveMultiChoice", "删除选中的 {0} 个任务？\n\n是：删除任务和已下载的文件\n否：仅移除任务，保留已下载文件\n取消：不操作", "Remove the {0} selected task(s)?\n\nYes: remove tasks and delete downloaded files\nNo: remove tasks only and keep downloaded files\nCancel: do nothing" },
+            { "dmDeleteFailedMulti", "有 {0} 个任务删除失败：{1}", "Failed to remove {0} task(s): {1}" },
+            { "dmSelectedFmt",   " · 已选 {0} 项", " · {0} selected" },
             { "dmToolQueue",     "队列", "Queue" },
             { "dmToolSchedule",  "计划任务", "Schedule" },
             { "dmToolSettings",  "设置", "Settings" },
@@ -8064,6 +8083,7 @@ namespace DesktopGrids
         int sortCol = 0;
         bool sortAsc = true;
         string warnedQuery = "";
+        string statusBaseText = "";
         string category = "all";
         bool matchPath, matchCase, wholeWord;
         List<string> history = new List<string>();
@@ -8164,7 +8184,7 @@ namespace DesktopGrids
             KeyDown += delegate(object s, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Escape) { Close(); return; }
-                if (e.KeyCode == Keys.Space && list != null && list.Focused && list.SelectedItems.Count > 0)
+                if (e.KeyCode == Keys.Space && list != null && list.Focused && list.SelectedItems.Count == 1)
                 {
                     string sp = list.SelectedItems[0].Tag as string;
                     if (!string.IsNullOrEmpty(sp)) { PreviewForm.Show(sp); e.Handled = true; }
@@ -8446,7 +8466,8 @@ namespace DesktopGrids
             list.OwnerDraw = AppData.SearchView != "icon";
             list.FullRowSelect = true;
             list.HeaderStyle = ColumnHeaderStyle.Clickable;
-            list.MultiSelect = false;
+            list.MultiSelect = true;
+            list.HideSelection = false;
             list.LabelWrap = true;
             list.AutoArrange = true;
             list.ShowItemToolTips = true;
@@ -8514,27 +8535,53 @@ namespace DesktopGrids
             emptyLab.TextAlign = ContentAlignment.MiddleCenter;
             emptyLab.Visible = false;
             Controls.Add(emptyLab);
-            list.DoubleClick += delegate { OpenSelected(); };
+            list.SelectedIndexChanged += delegate { UpdateStatusSelection(); };
+            list.ItemSelectionChanged += delegate { UpdateStatusSelection(); };
+            list.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    OpenSelected();
+                    e.SuppressKeyPress = true;
+                    e.Handled = true;
+                }
+            };
+            list.MouseDoubleClick += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                ListViewItem hit = list.GetItemAt(e.X, e.Y);
+                if (hit == null) return;
+                if (list.SelectedItems.Count != 1 || !hit.Selected)
+                {
+                    list.SelectedItems.Clear();
+                    hit.Selected = true;
+                }
+                OpenPath(hit.Tag as string);
+            };
             list.MouseUp += delegate(object s, MouseEventArgs e)
             {
                 if (e.Button != MouseButtons.Right) return;
                 ListViewItem hit = list.GetItemAt(e.X, e.Y);
                 if (hit == null) return;
-                list.SelectedItems.Clear();
-                hit.Selected = true;
-                string path = (string)hit.Tag;
+                if (!hit.Selected)
+                {
+                    list.SelectedItems.Clear();
+                    hit.Selected = true;
+                }
+                List<string> selPaths = GetSelectedPaths();
+                string path = selPaths.Count > 0 ? selPaths[0] : (hit.Tag as string);
                 ContextMenuStrip cm = new ContextMenuStrip();
                 Ui.StyleMenu(cm);
                 cm.Items.Add(I18n.T("open"), null, delegate { OpenSelected(); });
-                cm.Items.Add(I18n.T("preview"), null, delegate { PreviewForm.Show(path); });
-                cm.Items.Add(I18n.T("showInExplorer"), null, delegate
+                ToolStripItem previewItem = cm.Items.Add(I18n.T("preview"), null, delegate
                 {
-                    try { AppData.ShowInExplorer(path); } catch { }
+                    if (selPaths.Count == 1) PreviewForm.Show(path);
                 });
-                cm.Items.Add(I18n.T("copyPath"), null, delegate
-                {
-                    try { Clipboard.SetText(path); } catch { }
-                });
+                previewItem.Enabled = selPaths.Count == 1;
+                cm.Items.Add(I18n.T("showInExplorer"), null, delegate { ShowInExplorer(); });
+                cm.Items.Add(I18n.T("copyPath"), null, delegate { CopySelectedPaths(); });
+                cm.Items.Add(new ToolStripSeparator());
+                cm.Items.Add(I18n.T("selectAll"), null, delegate { SelectAllOnPage(); });
                 cm.Show(list, e.Location);
             };
             listHost.Controls.Add(list);
@@ -10206,6 +10253,7 @@ namespace DesktopGrids
                 emptyLab.BringToFront();
             }
             if (list.Items.Count > 0) list.SelectedIndices.Add(0);
+            UpdateStatusSelection();
             if (resetIcons)
             {
                 ApplyColumnWidths();
@@ -10251,6 +10299,11 @@ namespace DesktopGrids
             Keys mods = keyData & Keys.Modifiers;
             bool shiftOnly = mods == Keys.Shift;
             bool noMod = mods == Keys.None;
+            if (mods == Keys.Control && code == Keys.A && list != null && list.Focused)
+            {
+                SelectAllOnPage();
+                return true;
+            }
             if (totalPages > 1)
             {
                 if ((noMod || shiftOnly) && code == Keys.Tab)
@@ -10623,18 +10676,60 @@ namespace DesktopGrids
             return p;
         }
 
+        List<string> GetSelectedPaths()
+        {
+            List<string> paths = new List<string>();
+            if (list == null) return paths;
+            foreach (ListViewItem it in list.SelectedItems)
+            {
+                string p = it.Tag as string;
+                if (!string.IsNullOrEmpty(p)) paths.Add(p);
+            }
+            return paths;
+        }
+
+        void OpenPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try { Process.Start(path); } catch (Exception ex) { MsgBox.Show(I18n.T("cannotOpen") + ex.Message); }
+        }
+
         void OpenSelected()
         {
-            if (list.SelectedItems.Count == 0) return;
-            string path = (string)list.SelectedItems[0].Tag;
-            try { Process.Start(path); } catch (Exception ex) { MsgBox.Show(I18n.T("cannotOpen") + ex.Message); }
+            List<string> paths = GetSelectedPaths();
+            for (int i = 0; i < paths.Count; i++) OpenPath(paths[i]);
         }
 
         void ShowInExplorer()
         {
-            if (list.SelectedItems.Count == 0) return;
-            string path = (string)list.SelectedItems[0].Tag;
-            try { AppData.ShowInExplorer(path); } catch { }
+            List<string> paths = GetSelectedPaths();
+            if (paths.Count == 0) return;
+            try { AppData.ShowInExplorer(paths[0]); } catch { }
+        }
+
+        void CopySelectedPaths()
+        {
+            List<string> paths = GetSelectedPaths();
+            if (paths.Count == 0) return;
+            try { Clipboard.SetText(string.Join("\r\n", paths.ToArray())); } catch { }
+        }
+
+        void SelectAllOnPage()
+        {
+            if (list == null || list.Items.Count == 0) return;
+            list.BeginUpdate();
+            try
+            {
+                foreach (ListViewItem it in list.Items) it.Selected = true;
+            }
+            finally { list.EndUpdate(); UpdateStatusSelection(); }
+        }
+
+        void UpdateStatusSelection()
+        {
+            if (status == null) return;
+            int sel = list == null ? 0 : list.SelectedItems.Count;
+            status.Text = sel > 1 ? statusBaseText + "  ·  " + I18n.F("searchSelectedCount", sel) : statusBaseText;
         }
 
         // 启动后在空闲时提前建好窗口与索引/图标缓存，并在最终位置以全透明状态完成首帧绘制；

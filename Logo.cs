@@ -776,7 +776,7 @@ namespace DesktopGrids
     public static class BuildVersion
     {
         public const string AppVersion = "1.0.2 Beta";
-        public const string AppBuild = "20261225";
+        public const string AppBuild = "20261226";
 
         public static string AgreementDate
         {
