@@ -64,11 +64,7 @@ namespace GeGeWuSetup
 
         public static bool InstalledAutoStart()
         {
-            try
-            {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
-                    return k != null && k.GetValue(RunName) != null;
-            }
+            try { return GeGeWuStartup.IsEnabled(); }
             catch { return false; }
         }
 
@@ -343,18 +339,12 @@ namespace GeGeWuSetup
                 catch { }
 
                 Report(progress, 68, "正在写入运行项与开机启动…");
-                // 自启（受限策略下写入失败只记日志，不中断主体安装）
+                try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\GeGeWu"); } catch { }
+                // 自启（优先登录计划任务，受限策略回退 HKCU Run；失败只记日志，不中断主体安装）
                 try
                 {
-                    using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
-                    {
-                        if (k != null)
-                        {
-                            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\GeGeWu"); } catch { }
-                            if (autostart) k.SetValue(RunName, "\"" + mainPath + "\"");
-                            else k.DeleteValue(RunName, false);
-                        }
-                    }
+                    if (!GeGeWuStartup.SetEnabled(autostart, mainPath))
+                        try { File.AppendAllText(LogPath, DateTime.Now + " 写入开机启动失败\r\n", Encoding.UTF8); } catch { }
                 }
                 catch (Exception ex) { try { File.AppendAllText(LogPath, DateTime.Now + " 写入开机启动失败：" + ex.Message + "\r\n", Encoding.UTF8); } catch { } }
 

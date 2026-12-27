@@ -1123,7 +1123,7 @@ namespace DesktopGrids
             RaiseChanged();
         }
 
-        static void SaveHistory(string conv)
+        public static void SaveHistory(string conv)
         {
             try
             {
@@ -12768,7 +12768,7 @@ static class CsUi
             }
         }
 
-        static void ReplyBytes(NetworkStream ns, int code, string ctype, byte[] data)
+        static void ReplyBytes(NetworkStream ns, int code, string ctype, byte[] data, bool keepAlive)
         {
             try
             {
@@ -12777,7 +12777,7 @@ static class CsUi
                     + "Content-Type: " + ctype + "\r\n"
                     + "Content-Length: " + data.Length + "\r\n"
                     + "Cache-Control: public, max-age=86400\r\n"
-                    + "Connection: close\r\n\r\n";
+                    + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
                 byte[] hb = Encoding.ASCII.GetBytes(head);
                 ns.Write(hb, 0, hb.Length);
                 if (data.Length > 0) ns.Write(data, 0, data.Length);
@@ -12786,7 +12786,7 @@ static class CsUi
             catch { }
         }
 
-        static void Reply(NetworkStream ns, int code, string ctype, string body)
+        static void Reply(NetworkStream ns, int code, string ctype, string body, bool keepAlive)
         {
             try
             {
@@ -12798,7 +12798,7 @@ static class CsUi
                     + "Content-Type: " + ctype + "\r\n"
                     + "Content-Length: " + data.Length + "\r\n"
                     + "Cache-Control: no-store\r\n"
-                    + "Connection: close\r\n\r\n";
+                    + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
                 byte[] hb = Encoding.ASCII.GetBytes(head);
                 ns.Write(hb, 0, hb.Length);
                 if (data.Length > 0) ns.Write(data, 0, data.Length);
@@ -12811,40 +12811,65 @@ static class CsUi
         {
             client.ReceiveTimeout = 60000;
             client.SendTimeout = 60000;
-            NetworkStream ns = client.GetStream();
-            string reqLine = ReadLine(ns);
-            if (string.IsNullOrEmpty(reqLine)) return;
-            string[] parts = reqLine.Split(' ');
-            string method = parts.Length > 0 ? parts[0].ToUpperInvariant() : "";
-            string target = parts.Length > 1 ? parts[1] : "/";
-            int qi = target.IndexOf('?');
-            string path = qi >= 0 ? target.Substring(0, qi) : target;
-            string query = qi >= 0 ? target.Substring(qi + 1) : "";
-            Dictionary<string, string> qs = ParseQuery(query);
-
-            Dictionary<string, string> headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            while (true)
+            // 关闭 Nagle 并放大收发缓冲：否则手机上按 Range 拉大文件时，TCP 小段发送叠加延迟 ACK 会把速度压到几十 KB/s
+            try
             {
-                string ln = ReadLine(ns);
-                if (ln == null || ln == "") break;
-                int c = ln.IndexOf(':');
-                if (c > 0) headers[ln.Substring(0, c).Trim()] = ln.Substring(c + 1).Trim();
+                client.NoDelay = true;
+                client.SendBufferSize = 256 * 1024;
+                client.ReceiveBufferSize = 256 * 1024;
             }
-            long clen = 0;
-            string cl;
-            if (headers.TryGetValue("Content-Length", out cl)) long.TryParse(cl, out clen);
+            catch { }
+            NetworkStream ns = client.GetStream();
+            while (running)
+            {
+                string reqLine = ReadLine(ns);
+                if (string.IsNullOrEmpty(reqLine)) break;
+                string[] parts = reqLine.Split(' ');
+                string method = parts.Length > 0 ? parts[0].ToUpperInvariant() : "";
+                string target = parts.Length > 1 ? parts[1] : "/";
+                int qi = target.IndexOf('?');
+                string path = qi >= 0 ? target.Substring(0, qi) : target;
+                string query = qi >= 0 ? target.Substring(qi + 1) : "";
+                Dictionary<string, string> qs = ParseQuery(query);
 
+                Dictionary<string, string> headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                while (true)
+                {
+                    string ln = ReadLine(ns);
+                    if (ln == null || ln == "") break;
+                    int c = ln.IndexOf(':');
+                    if (c > 0) headers[ln.Substring(0, c).Trim()] = ln.Substring(c + 1).Trim();
+                }
+                long clen = 0;
+                string cl;
+                if (headers.TryGetValue("Content-Length", out cl)) long.TryParse(cl, out clen);
+
+                // 只对无请求体的 HTTP/1.1 GET 复用连接；POST 可能因错误提前返回未读完 body，一律关闭最安全
+                string connHdr;
+                bool keepAlive = method == "GET"
+                    && reqLine.EndsWith(" HTTP/1.1", StringComparison.OrdinalIgnoreCase)
+                    && !(headers.TryGetValue("Connection", out connHdr) && connHdr.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                ServeOne(ns, method, path, qs, headers, clen, keepAlive);
+                if (!keepAlive) break;
+                try { client.ReceiveTimeout = 20000; } catch { }
+            }
+        }
+
+        static void ServeOne(NetworkStream ns, string method, string path, Dictionary<string, string> qs,
+            Dictionary<string, string> headers, long clen, bool keepAlive)
+        {
             if (method == "GET" && (path == "/" || path == "/index.html"))
             {
-                Reply(ns, 200, "text/html; charset=utf-8", PageHtml());
+                Reply(ns, 200, "text/html; charset=utf-8", PageHtml(), keepAlive);
                 return;
             }
-            if (method == "GET" && path == "/favicon.ico") { Reply(ns, 204, "image/x-icon", ""); return; }
+            if (method == "GET" && path == "/favicon.ico") { Reply(ns, 204, "image/x-icon", "", keepAlive); return; }
 
             string tok = Q(qs, "t");
             if (!string.Equals(tok, Token, StringComparison.Ordinal))
             {
-                Reply(ns, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_token\"}");
+                Reply(ns, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_token\"}", keepAlive);
                 return;
             }
 
@@ -12858,16 +12883,16 @@ static class CsUi
                 }
                 if (cp < 0 || cp > 0xFFFF || !EmojiArt.IsToken((char)cp))
                 {
-                    Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"emoji_not_found\"}");
+                    Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"emoji_not_found\"}", keepAlive);
                     return;
                 }
                 byte[] png = EmojiPng(cp);
                 if (png == null)
                 {
-                    Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"emoji_not_found\"}");
+                    Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"emoji_not_found\"}", keepAlive);
                     return;
                 }
-                ReplyBytes(ns, 200, "image/png", png);
+                ReplyBytes(ns, 200, "image/png", png, keepAlive);
                 return;
             }
 
@@ -12877,21 +12902,21 @@ static class CsUi
                 if (dn.Length > 40) dn = dn.Substring(0, 40);
                 lock (gate) { deviceName = dn; }
                 Touch();
-                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true,\"pc\":\"" + JsonEsc(CsNet.DisplayName()) + "\",\"chunk\":" + ChunkSize + "}");
+                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true,\"pc\":\"" + JsonEsc(CsNet.DisplayName()) + "\",\"chunk\":" + ChunkSize + "}", keepAlive);
                 return;
             }
 
             if (method == "POST" && path == "/api/text")
             {
-                if (clen <= 0 || clen > 200000) { Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"too_long\"}"); return; }
+                if (clen <= 0 || clen > 200000) { Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"too_long\"}", keepAlive); return; }
                 byte[] buf = new byte[(int)clen];
                 int got = 0;
                 while (got < buf.Length) { int n = ns.Read(buf, got, buf.Length - got); if (n <= 0) break; got += n; }
                 string text = Encoding.UTF8.GetString(buf, 0, got).Replace("\0", "").Trim();
-                if (text.Length == 0) { Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"empty\"}"); return; }
+                if (text.Length == 0) { Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"empty\"}", keepAlive); return; }
                 Touch();
                 AddPhoneText(text);
-                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}", keepAlive);
                 return;
             }
 
@@ -12899,7 +12924,7 @@ static class CsUi
             {
                 Touch();
                 long after = QLong(qs, "after");
-                Reply(ns, 200, "application/json; charset=utf-8", BuildPollJson(after));
+                Reply(ns, 200, "application/json; charset=utf-8", BuildPollJson(after), keepAlive);
                 return;
             }
 
@@ -12907,7 +12932,7 @@ static class CsUi
             {
                 Touch();
                 Reply(ns, 200, "application/json; charset=utf-8", UploadInit(Q(qs, "name"), QLong(qs, "size"), Q(qs, "fp"),
-                    Q(qs, "gid"), (int)QLong(qs, "gtotal"), (int)QLong(qs, "gidx")));
+                    Q(qs, "gid"), (int)QLong(qs, "gtotal"), (int)QLong(qs, "gidx")), keepAlive);
                 return;
             }
 
@@ -12917,28 +12942,28 @@ static class CsUi
                 string id = Q(qs, "id");
                 long offset = QLong(qs, "offset");
                 string body = UploadChunk(ns, id, offset, clen);
-                Reply(ns, 200, "application/json; charset=utf-8", body);
+                Reply(ns, 200, "application/json; charset=utf-8", body, keepAlive);
                 return;
             }
 
             if (method == "GET" && path == "/api/upload/status")
             {
                 Touch();
-                Reply(ns, 200, "application/json; charset=utf-8", UploadStatus(Q(qs, "fp"), QLong(qs, "size"), Q(qs, "name")));
+                Reply(ns, 200, "application/json; charset=utf-8", UploadStatus(Q(qs, "fp"), QLong(qs, "size"), Q(qs, "name")), keepAlive);
                 return;
             }
 
             if (method == "POST" && path == "/api/upload/complete")
             {
                 Touch();
-                Reply(ns, 200, "application/json; charset=utf-8", UploadComplete(Q(qs, "id")));
+                Reply(ns, 200, "application/json; charset=utf-8", UploadComplete(Q(qs, "id")), keepAlive);
                 return;
             }
 
             if (method == "POST" && path == "/api/upload/cancel")
             {
                 Touch();
-                Reply(ns, 200, "application/json; charset=utf-8", UploadCancel(Q(qs, "id")));
+                Reply(ns, 200, "application/json; charset=utf-8", UploadCancel(Q(qs, "id")), keepAlive);
                 return;
             }
 
@@ -12947,7 +12972,7 @@ static class CsUi
                 string id = Q(qs, "id");
                 long off = QLong(qs, "offset");
                 UpdateOutProgress(id, off);
-                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}", keepAlive);
                 return;
             }
 
@@ -12957,7 +12982,7 @@ static class CsUi
                 string msgId = path.Substring("/api/download/".Length);
                 string range = "";
                 headers.TryGetValue("Range", out range);
-                DownloadFile(ns, msgId, range);
+                DownloadFile(ns, msgId, range, keepAlive);
                 return;
             }
 
@@ -12967,18 +12992,18 @@ static class CsUi
                 string msgId = path.Substring("/api/preview/".Length);
                 string range = "";
                 headers.TryGetValue("Range", out range);
-                PreviewFile(ns, msgId, range);
+                PreviewFile(ns, msgId, range, keepAlive);
                 return;
             }
 
             if (method == "POST" && path == "/api/disconnect")
             {
                 DisconnectPhone();
-                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+                Reply(ns, 200, "application/json; charset=utf-8", "{\"ok\":true}", keepAlive);
                 return;
             }
 
-            Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"not_found\"}");
+            Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"not_found\"}", keepAlive);
         }
 
         // ================= 消息日志与回推 =================
@@ -13022,7 +13047,10 @@ static class CsUi
                     if (fromPhone || ((m.Extra ?? "").IndexOf("手机传书") >= 0))
                         p = Path.Combine(CsNet.SaveDirOf(m), m.FileName ?? "");
                     else if ((m.Extra ?? "").StartsWith("lan_out"))
-                        p = ResolveOutgoingPath(m.FileName);
+                    {
+                        p = LanOutPathFromExtra(m.Extra);
+                        if (p.Length == 0 || !File.Exists(p)) p = ResolveOutgoingPath(m.FileName);
+                    }
                     else
                     {
                         p = Path.Combine(CsNet.SaveDirOf(m), m.FileName ?? "");
@@ -13192,7 +13220,7 @@ static class CsUi
             CsMessage m = new CsMessage();
             m.Type = "FileDone"; m.From = CsNet.Uid(); m.To = CsNet.Uid();
             m.FileName = name; m.FileSize = fi.Length; m.Name = CsNet.DisplayName(); m.Time = DateTime.Now;
-            m.Extra = "lan_out";
+            m.Extra = LanOutExtra(path);
             m.Id = Guid.NewGuid().ToString("N");
             CsStore.Add(m);
             PublishPcFile(m, path, name);
@@ -13214,8 +13242,47 @@ static class CsUi
                 outPaths[displayName] = localPath;
                 outTasks[m.Id] = t;
                 AppendLogLocked(m, localPath);
+                // 补全同名历史记录的原文件路径：旧记录只存了 lan_out，重启后会被误判为“原文件已不在电脑上”
+                try
+                {
+                    string extraVal = LanOutExtra(localPath);
+                    bool changed = false;
+                    List<CsMessage> hist = CsStore.Hist("self");
+                    for (int i = 0; i < hist.Count; i++)
+                    {
+                        CsMessage old = hist[i];
+                        if (old == null || old.Id == m.Id) continue;
+                        if (old.Type != "FileDone" || !string.Equals(old.FileName, displayName, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (!(old.Extra ?? "").StartsWith("lan_out")) continue;
+                        if (LanOutPathFromExtra(old.Extra).Length > 0) continue;
+                        old.Extra = extraVal; changed = true;
+                    }
+                    if (changed) CsStore.SaveHistory("self");
+                    foreach (WebLogItem it in log)
+                    {
+                        if (it.Missing && it.Kind == "file" && !it.FromPhone && string.Equals(it.Name, displayName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            it.Missing = false; it.LocalPath = localPath; it.Size = t.Size;
+                        }
+                    }
+                }
+                catch { }
             }
             Raise();
+        }
+
+        // 把传书助手发出的原文件路径写进消息 Extra（lan_out|<Base64路径>），重启后仍可下载/打开
+        static string LanOutExtra(string path)
+        {
+            try { return "lan_out|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(Path.GetFullPath(path))); }
+            catch { return "lan_out"; }
+        }
+
+        public static string LanOutPathFromExtra(string extra)
+        {
+            if (string.IsNullOrEmpty(extra) || !extra.StartsWith("lan_out|", StringComparison.Ordinal)) return "";
+            try { return Encoding.UTF8.GetString(Convert.FromBase64String(extra.Substring(8))); }
+            catch { return ""; }
         }
 
         public static string ResolveOutgoingPath(string fileName)
@@ -13225,6 +13292,20 @@ static class CsUi
             {
                 string p;
                 if (outPaths.TryGetValue(fileName, out p) && File.Exists(p)) return p;
+                // 重启后内存索引为空：从历史消息里找回同一文件名已保存的原路径
+                try
+                {
+                    List<CsMessage> hist = CsStore.Hist("self");
+                    for (int i = hist.Count - 1; i >= 0; i--)
+                    {
+                        CsMessage m = hist[i];
+                        if (m == null || m.Type != "FileDone") continue;
+                        if (!string.Equals(m.FileName, fileName, StringComparison.OrdinalIgnoreCase)) continue;
+                        string hp = LanOutPathFromExtra(m.Extra);
+                        if (hp.Length > 0 && File.Exists(hp)) { outPaths[fileName] = hp; return hp; }
+                    }
+                }
+                catch { }
             }
             return "";
         }
@@ -13494,7 +13575,8 @@ static class CsUi
             if (found == null) return false;
             name = found.FileName ?? "file";
             string p = "";
-            if ((found.Extra ?? "").StartsWith("lan_out")) p = ResolveOutgoingPath(name);
+            if ((found.Extra ?? "").StartsWith("lan_out")) p = LanOutPathFromExtra(found.Extra);
+            if (!File.Exists(p)) p = ResolveOutgoingPath(name);
             if (p.Length == 0) p = Path.Combine(CsNet.SaveDirOf(found), name);
             if (!File.Exists(p)) p = ResolveOutgoingPath(name);
             if (!File.Exists(p)) return false;
@@ -13548,29 +13630,29 @@ static class CsUi
             return "application/octet-stream";
         }
 
-        static void DownloadFile(NetworkStream ns, string msgId, string rangeHeader)
+        static void DownloadFile(NetworkStream ns, string msgId, string rangeHeader, bool keepAlive)
         {
-            ServeFile(ns, msgId, rangeHeader, false);
+            ServeFile(ns, msgId, rangeHeader, false, keepAlive);
         }
 
-        static void PreviewFile(NetworkStream ns, string msgId, string rangeHeader)
+        static void PreviewFile(NetworkStream ns, string msgId, string rangeHeader, bool keepAlive)
         {
-            ServeFile(ns, msgId, rangeHeader, true);
+            ServeFile(ns, msgId, rangeHeader, true, keepAlive);
         }
 
-        static void ServeFile(NetworkStream ns, string msgId, string rangeHeader, bool inlinePreview)
+        static void ServeFile(NetworkStream ns, string msgId, string rangeHeader, bool inlinePreview, bool keepAlive)
         {
             string path, name; long size; OutTask task;
             if (!ResolveDownload(msgId, out path, out name, out size, out task))
             {
-                Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"not_found\"}");
+                Reply(ns, 404, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"not_found\"}", keepAlive);
                 return;
             }
             long start = 0, end = size - 1;
             bool hasRange = ParseRange(rangeHeader, size, out start, out end);
             if (hasRange && end < start)
             {
-                Reply(ns, 416, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_range\"}");
+                Reply(ns, 416, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_range\"}", keepAlive);
                 return;
             }
             if (!hasRange) { start = 0; end = size - 1; }
@@ -13587,10 +13669,10 @@ static class CsUi
                     + (hasRange ? ("Content-Range: bytes " + start + "-" + end + "/" + size + "\r\n") : "")
                     + "Content-Length: " + len + "\r\n"
                     + "Cache-Control: no-store\r\n"
-                    + "Connection: close\r\n\r\n";
+                    + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
                 byte[] hb = Encoding.UTF8.GetBytes(head);
                 ns.Write(hb, 0, hb.Length);
-                byte[] buf = new byte[64 * 1024];
+                byte[] buf = new byte[256 * 1024];
                 long remain = len;
                 long pos = start;
                 long lastRaiseTick = Environment.TickCount;
@@ -13726,8 +13808,8 @@ textarea#txt:focus{border-color:#c79a45}
 <div id='viewer' class='viewer' onclick='closeViewer()'><div class='vclose'>×</div><img id='vimg' alt='图片预览'><div class='vname' id='vname'></div></div>
 <div id='mask' class='mask'><div class='box'><h3>连接已断开</h3><p id='maskMsg'>手机与电脑的连接已失效，请重新扫描电脑上的二维码。</p><button class='abtn' onclick='location.reload()'>重新加载</button></div></div>
 <script>
-var q=new URLSearchParams(location.search),T=q.get('t')||'';
-var CHUNK=4*1024*1024,after=0,pcName='',busy=false,seenId={},lastBannerAt=0;
+var q=new URLSearchParams(location.search),T=q.get('t')||'',isWx=/MicroMessenger/i.test(navigator.userAgent||'');
+var CHUNK=4*1024*1024,after=0,pcName='',busy=false,seenId={},lastBannerAt=0,dlActive=0;
 var chat=document.getElementById('chat'),empty=document.getElementById('empty');
 var stickBottom=true;
 chat.addEventListener('scroll',function(){stickBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<80;});
@@ -13787,7 +13869,7 @@ function buildImageCard(m){
  c.appendChild(meta);return c;
 }
 function imageCard(dir,m,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;w.appendChild(buildImageCard(m));var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(tm);chat.appendChild(w);scrollEnd();}
-function bindPcCard(m,card){var btn=document.createElement('button');btn.className='abtn';btn.textContent='保存到手机';card.querySelector('.actions').appendChild(btn);btn.onclick=function(){savePcFile(m.id,m.name,m.size,card);};bindOpenGesture(card,function(){openPcFile(m);});}
+function bindPcCard(m,card){var btn=document.createElement('button');btn.className='abtn';var dp=dlPendingGet(m.id);btn.textContent=(dp&&dp.pct>0&&dp.pct<100)?('继续保存（'+dp.pct+'%）'):'保存到手机';card.querySelector('.actions').appendChild(btn);btn.onclick=function(){savePcFile(m.id,m.name,m.size,card);};bindOpenGesture(card,function(){openPcFile(m);});}
 var photoGroups={};
 function updatePhotoGroup(g){var tot=g.total||g.n;g.hd.textContent=(g.box.classList.contains('open')?'点击收起显示 · 共 ':'点击展开显示 · 共 ')+tot+' 张图片';if(g.prog)g.prog.textContent=(g.dir==='me'?'已发送 ':'已接收 ')+g.done+'/'+tot;}
 function groupCard(m){var g=photoGroups[m.gid];if(!g){hideEmpty();var w=document.createElement('div');w.className='msg '+(m.dir==='me'?'me':'pc');var box=document.createElement('div');box.className='gfold';var hd=document.createElement('div');hd.className='ghead';var prog=document.createElement('div');prog.className='gprog';var body=document.createElement('div');body.className='gbody';var ft=document.createElement('div');ft.className='gfoot';ft.textContent='再次合并';hd.onclick=function(){box.classList.toggle('open');updatePhotoGroup(g);scrollEnd();};ft.onclick=function(){box.classList.remove('open');updatePhotoGroup(g);};box.appendChild(hd);box.appendChild(prog);box.appendChild(body);box.appendChild(ft);w.appendChild(box);var tm=document.createElement('span');tm.className='time';tm.textContent=m.t||'';w.appendChild(tm);chat.appendChild(w);g={box:box,hd:hd,prog:prog,body:body,n:0,done:0,total:0,dir:m.dir==='me'?'me':'pc'};photoGroups[m.gid]=g;}if(m.gtotal&&m.gtotal>g.total)g.total=m.gtotal;g.n++;g.done=g.n;updatePhotoGroup(g);if(m.img&&!m.missing){g.body.appendChild(buildImageCard(m));}else{var c=buildFileCard(m);g.body.appendChild(c);if(m.missing)markMissingFile(m,c);else bindPcCard(m,c);}scrollEnd();}
@@ -13924,8 +14006,21 @@ function queueFiles(files){if(!files||!files.length)return;
  uploadBatch(files);}
 document.getElementById('fileIn').addEventListener('change',function(){var fs=Array.prototype.slice.call(this.files||[]);this.value='';queueFiles(fs);});
 
-/* ===== 电脑 → 手机：Range 分块下载 + 断点续传 + 百分比 ===== */
-async function savePcFile(msgId,name,size,card){
+/* ===== 电脑 → 手机：Range 分块下载 + 本地断点续传 + 自适应并发 ===== */
+var DLDB='gegewu_dl_v1',DLSTORE='chunks';
+function dlPendingKey(id){return 'lan_dl_'+encodeURIComponent(id);}
+function dlPendingGet(id){try{return JSON.parse(localStorage.getItem(dlPendingKey(id))||'null');}catch(e){return null;}}
+function dlPendingSet(id,o){try{if(o)localStorage.setItem(dlPendingKey(id),JSON.stringify(o));else localStorage.removeItem(dlPendingKey(id));}catch(e){}}
+function dlPendingLatest(){var out=null,mt=0;try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(!k||k.indexOf('lan_dl_')!==0)continue;var o=null;try{o=JSON.parse(localStorage.getItem(k)||'null');}catch(e){}if(o&&o.id&&o.pct>0&&(o.t||0)>=mt){mt=o.t||0;out=o;}}}catch(e){}return out;}
+function dlIdbOpen(){return new Promise(function(resolve,reject){try{if(!window.indexedDB){reject(0);return;}var rq=indexedDB.open(DLDB,1);rq.onupgradeneeded=function(){try{var db=rq.result;if(!db.objectStoreNames.contains(DLSTORE))db.createObjectStore(DLSTORE);}catch(e){}};rq.onsuccess=function(){resolve(rq.result);};rq.onerror=function(){reject(rq.error||0);};}catch(e){reject(e);}});}
+function dlIdbReq(rq){return new Promise(function(resolve,reject){rq.onsuccess=function(){resolve(rq.result);};rq.onerror=function(){reject(rq.error||0);};});}
+async function dlCacheOpen(){try{return await Promise.race([dlIdbOpen(),new Promise(function(res){setTimeout(function(){res(null);},3000);})]);}catch(e){return null;}}
+async function dlCacheLoad(db,base,total){var arr=new Array(total);if(!db)return arr;try{var tx=db.transaction(DLSTORE,'readonly'),os=tx.objectStore(DLSTORE),ps=[];for(var i=0;i<total;i++){(function(ii){ps.push(dlIdbReq(os.get(base+'|'+ii)).then(function(b){arr[ii]=b||null;}).catch(function(){}));})(i);}await Promise.all(ps);}catch(e){}return arr;}
+async function dlCachePut(db,key,blob){if(!db)return;try{var tx=db.transaction(DLSTORE,'readwrite');tx.objectStore(DLSTORE).put(blob,key);await new Promise(function(res,rej){tx.oncomplete=function(){res();};tx.onerror=function(){rej(tx.error||0);};tx.onabort=function(){rej(tx.error||0);};});}catch(e){}}
+async function dlCacheClear(db,base,total){if(!db)return;try{var tx=db.transaction(DLSTORE,'readwrite'),os=tx.objectStore(DLSTORE);for(var i=0;i<total;i++)os.delete(base+'|'+i);await new Promise(function(res,rej){tx.oncomplete=function(){res();};tx.onerror=function(){rej(tx.error||0);};tx.onabort=function(){rej(tx.error||0);};});}catch(e){}}
+
+async function savePcFile(msgId,name,size,card){dlActive++;try{await savePcFileCore(msgId,name,size,card);}finally{dlActive=Math.max(0,dlActive-1);}}
+async function savePcFileCore(msgId,name,size,card){
  var bar=card.querySelector('.bar i'),pc=card.querySelector('.pc'),st=card.querySelector('.st'),act=card.querySelector('.actions');
  if(isLarge(size))largeTip(size);
  act.innerHTML='<button class=\'abtn ghost\' disabled>保存中…</button>';
@@ -13949,17 +14044,84 @@ async function savePcFile(msgId,name,size,card){
    await wr.close();wr=null;return true;
   }
   if(size<=64*1024*1024){
-   while(off<size){
-    var end2=Math.min(size-1,off+CHUNK-1);
-    var r2=await api('/api/download/'+encodeURIComponent(msgId),{headers:{Range:'bytes='+off+'-'+end2}});
-    if(r2.status==403){disconnected();return false;}
-    if(!r2.ok&&r2.status!=206)throw 0;
-    var rd2=r2.body.getReader(),got2=0;
-    while(true){var x2=await rd2.read();if(x2.done)break;parts.push(x2.value);got2+=x2.value.length;off+=x2.value.length;paint();}
-    if(got2===0)throw 0;
-    await api('/api/progress?id='+encodeURIComponent(msgId)+'&offset='+off,{method:'POST'}).catch(function(){});
+   // 512KB 分块 + 自适应并发：正常链路 2 路起步，快时加并发，慢/丢包时降到 1 路避免 TCP 重传互抢
+   var PIECE=512*1024,total=Math.ceil(size/PIECE);
+   var base=encodeURIComponent(msgId)+'|'+size+'|'+PIECE;
+   var db=await dlCacheOpen();
+   var cached=await dlCacheLoad(db,base,total);
+   parts=new Array(total);var got=new Array(total),finishedX=0;
+   for(var ci=0;ci<total;ci++){
+    var wantI=Math.min(PIECE,size-ci*PIECE),cb=cached[ci];
+    if(cb&&typeof cb.size==='number'&&cb.size===wantI){parts[ci]=cb;got[ci]=cb.size;finishedX++;}else got[ci]=0;
    }
+   function sumGot(){var s=0;for(var si=0;si<total;si++)s+=(parts[si]?parts[si].size:got[si]);return s;}
+   off=Math.min(size,sumGot());
+   function saveP(){var pct=off>=size?100:Math.floor(off*100/Math.max(1,size));dlPendingSet(msgId,{id:msgId,name:name,size:size,got:off,pct:pct,t:Date.now()});}
+   if(off>0){st.textContent='已从本地续传 '+Math.floor(off*100/Math.max(1,size))+'%，继续下载…';saveP();}
+   else st.textContent='下载中…';
+   var wxPage=/MicroMessenger/i.test(navigator.userAgent||'');
+   var par=wxPage?1:2,maxPar=wxPage?2:4,nextIdx=0,activeX=0,settled=false,lastSave=Date.now(),lastAdjT=Date.now(),lastAdjB=off,errCount=0,xs=[];
+   paint();
+   await new Promise(function(resolve,reject){
+    function settle(err){if(settled)return;settled=true;if(err){for(var xi=0;xi<xs.length;xi++){try{xs[xi].abort();}catch(e){}}reject(err);}else resolve();}
+    function recalc(){
+     if(settled)return;
+     off=Math.min(size,sumGot());paint();
+     var now=Date.now();
+     if(now-lastSave>=900){lastSave=now;saveP();}
+     if(now-lastAdjT>=5000){
+      var el=now-lastAdjT,sp=(off-lastAdjB)/Math.max(1,el)*1000;
+      lastAdjT=now;lastAdjB=off;
+      if(sp<180*1024&&par>1)par--;
+      else if(sp>1536*1024&&par<maxPar)par++;
+     }
+    }
+    function nextJob(){while(nextIdx<total&&parts[nextIdx])nextIdx++;if(nextIdx>=total)return -1;return nextIdx++;}
+    function slotDone(){activeX--;if(settled)return;if(finishedX>=total)settle();else pump();}
+    function start(idx){
+     activeX++;
+     var rs=idx*PIECE,re=Math.min(size-1,rs+PIECE-1),want=re-rs+1,tries=0;
+     function retry(){
+      if(settled)return;
+      errCount++;
+      if(errCount>=2&&par>1){par--;errCount=0;}
+      if(tries<4){setTimeout(function(){if(!settled)attempt();},500*tries);}else settle({status:0});
+     }
+     async function attempt(){
+      tries++;
+      var x=new XMLHttpRequest();
+      x.open('GET','/api/download/'+encodeURIComponent(msgId)+'?t='+encodeURIComponent(T),true);
+      x.responseType='blob';x.timeout=60000;
+      x.setRequestHeader('Range','bytes='+rs+'-'+re);
+      xs.push(x);
+      x.onprogress=function(ev){if(settled)return;if(ev&&ev.lengthComputable){got[idx]=Math.min(want,ev.loaded);recalc();}};
+      x.onload=async function(){
+       if(settled)return;
+       if(x.status===403){settle({status:403});return;}
+       if((x.status===200||x.status===206)&&x.response&&x.response.size===want){
+        parts[idx]=x.response;got[idx]=want;finishedX++;errCount=0;recalc();
+        await dlCachePut(db,base+'|'+idx,x.response);
+        if(settled)return;
+        saveP();
+        slotDone();return;
+       }
+       retry();
+      };
+      x.onerror=function(){if(!settled)retry();};
+      x.ontimeout=function(){if(!settled)retry();};
+      x.onabort=function(){if(!settled)settle({name:'AbortError'});};
+      try{x.send();}catch(err){retry();}
+     }
+     attempt();
+    }
+    function pump(){if(settled)return;while(activeX<par){var idx=nextJob();if(idx<0)break;start(idx);}if(activeX===0&&finishedX>=total)settle();}
+    pump();
+   });
+   off=size;bar.style.width='100%';pc.textContent='100%';
    var blob=new Blob(parts,{type:'application/octet-stream'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(url);a.remove();},3000);
+   dlPendingSet(msgId,null);
+   await dlCacheClear(db,base,total);
+   try{if(db)db.close();}catch(e){}
    return true;
   }
   var a2=document.createElement('a');a2.href='/api/download/'+encodeURIComponent(msgId)+'?t='+encodeURIComponent(T);a2.download=name;document.body.appendChild(a2);a2.click();setTimeout(function(){a2.remove();},1500);
@@ -13971,6 +14133,7 @@ async function savePcFile(msgId,name,size,card){
    var done=await runOnce();if(!done)return;
    bar.style.width='100%';pc.textContent='100%';st.textContent='已保存到手机';act.innerHTML='<span class=\'tag\'>已保存</span>';return;
   }catch(e){
+   if(e&&e.status===403){disconnected();return false;}
    if(e&&e.name==='AbortError'){st.textContent='已取消保存';act.innerHTML='<button class=\'abtn\' id=\'chooseAgain\'>保存到手机</button>';var ca=card.querySelector('#chooseAgain');if(ca)ca.onclick=function(){savePcFile(msgId,name,size,card);};return;}
    retry++;
    if(retry<=3){st.textContent='下载中断，正在从断点重试 ('+retry+'/3)…';await new Promise(function(r){setTimeout(r,1200);});continue;}
@@ -14014,9 +14177,10 @@ async function poll(){
  }catch(e){}
  finally{polling=false;}
 }
+function pollLoop(){poll();setTimeout(pollLoop,dlActive>0?4000:1500);}
 async function hello(){
  if(!T){disconnected('请用手机扫描电脑上的二维码，或输入完整地址。');return;}
- var dn='';try{dn=(navigator.userAgent.match(/; wv/)||/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent))?('手机'):('浏览器');}catch(e){}
+ var dn='';try{var ua=navigator.userAgent||'';dn=isWx?'手机(微信)':((ua.match(/; wv/)||/Android|iPhone|iPad|Mobile/i.test(ua))?('手机'):('浏览器'));}catch(e){}
  try{var r=await api('/api/hello?name='+encodeURIComponent(dn),{method:'POST'});if(r.status==403){disconnected();return;}var j=await r.json();if(j.pc){pcName=j.pc;sub.textContent='已连接 · '+pcName;dot.className='dot';}}
  catch(e){sub.textContent='正在重连电脑…';}
 }
@@ -14025,8 +14189,12 @@ else{
  pending=pendingGet();
  if(pending&&pending.name){
   showBanner('上次传输未完成：'+pending.name+'（'+Math.floor(pending.offset*100/Math.max(1,pending.size))+'%）。点左下角 ＋ 重新选择同一个文件可继续。',12000);
+ }else{
+  var dlp=dlPendingLatest();
+  if(dlp)showBanner('上次下载未完成：'+dlp.name+'（'+dlp.pct+'%）。点对应文件卡片「继续保存」可接着下载。',12000);
  }
- hello().then(function(){poll();setInterval(poll,1500);});
+ if(isWx)setTimeout(function(){showBanner('微信内打开可能被限速；点右上角 ··· 选择「在浏览器中打开」，再保存会快很多。',15000);},700);
+ hello().then(function(){pollLoop();});
  document.addEventListener('visibilitychange',function(){if(!document.hidden){hello();poll();}});
  window.addEventListener('online',function(){hello();poll();});
 }
@@ -18366,8 +18534,8 @@ class CsGroupFilesForm : Form
         ChatHistoryForm historyForm;
         HashSet<string> ackedIds = new HashSet<string>();   // 本会话已上报已读的消息 Id，避免重复发回执
 
-        // ---------- 待发送图片（截图 / 粘贴 / 选图都先落进输入框） ----------
-        class PendingImg { public string Path; public string Name; public Bitmap Thumb; }
+        // ---------- 待发送图片 / 文件（截图 / 粘贴 / 选图 / 拖入文件都先落进输入框） ----------
+        class PendingImg { public string Path; public string Name; public Bitmap Thumb; public bool IsImage; }
         class GroupTag { public string Id; public List<CsMessage> Items; public bool Mine; }
         List<PendingImg> pendingImgs = new List<PendingImg>();
         CheckBox mergeImgsChk;
@@ -18423,7 +18591,7 @@ class CsGroupFilesForm : Form
                     }
                 }
             };
-            // 拖拽文件：按配置直接发送，或先填入输入框等待点击发送
+            // 拖拽文件：按配置直接发送；否则和图片一样先进入输入框的待发托盘，点「发送」时真正传输
             AllowDrop = true;
             DragEnter += delegate(object s, DragEventArgs e)
             {
@@ -18435,18 +18603,26 @@ class CsGroupFilesForm : Form
                 if (fs == null || input == null) return;
                 foreach (string f in fs)
                 {
+                    bool isFile = File.Exists(f);
+                    bool isDir = !isFile && Directory.Exists(f);
+                    if (!isFile && !isDir) continue;
                     // 图片一律先进入输入框的待发托盘，点「发送」才发出
-                    if (File.Exists(f) && IsImageFile(f)) { AddPendingImage(f, Path.GetFileName(f)); continue; }
+                    if (isFile && IsImageFile(f)) { AddPendingImage(f, Path.GetFileName(f)); continue; }
                     if (AppData.CsDragDirectSend)
                     {
-                        if (conv == "self" && Directory.Exists(f)) SendLanFolder(f);
-                        else if (conv == "self" && File.Exists(f)) SendLanFile(f);
+                        if (conv == "self" && isDir) SendLanFolder(f);
+                        else if (conv == "self" && isFile) SendLanFile(f);
                         else
                         {
                             bool reachable = TargetReachable();
                             CsService.SendFile(TargetUid(), f);
                             AppendSystem(I18n.F(reachable ? "csFileSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(f)));
                         }
+                    }
+                    else if (isFile)
+                    {
+                        // 视频等普通文件也进托盘，绝不能把本地路径当文本发出去
+                        AddPendingFile(f, Path.GetFileName(f));
                     }
                     else
                     {
@@ -18519,7 +18695,7 @@ class CsGroupFilesForm : Form
             catch { }
         }
 
-        // Ctrl+V：剪贴板里的图片 / 图片文件进输入框托盘；普通文件按拖拽规则进入输入框或直接发送；纯文字显式粘贴
+        // Ctrl+V：剪贴板里的图片 / 视频等文件进输入框托盘；纯文字显式粘贴（直接发送模式按配置立即发送）
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             if (keyData == (Keys.Control | Keys.V) && input != null && (input.Focused || ActiveControl == input))
@@ -18556,19 +18732,25 @@ class CsGroupFilesForm : Form
                         foreach (string f in fs)
                         {
                             if (string.IsNullOrEmpty(f)) continue;
-                            if (File.Exists(f) && IsImageFile(f)) { AddPendingImage(f, Path.GetFileName(f)); added++; continue; }
-                            if (!File.Exists(f) && !Directory.Exists(f)) continue;
+                            bool isFile = File.Exists(f);
+                            bool isDir = !isFile && Directory.Exists(f);
+                            if (!isFile && !isDir) continue;
+                            if (isFile && IsImageFile(f)) { AddPendingImage(f, Path.GetFileName(f)); added++; continue; }
                             handledFile = true;
                             if (AppData.CsDragDirectSend)
                             {
-                                if (conv == "self" && Directory.Exists(f)) SendLanFolder(f);
-                                else if (conv == "self" && File.Exists(f)) SendLanFile(f);
+                                if (conv == "self" && isDir) SendLanFolder(f);
+                                else if (conv == "self" && isFile) SendLanFile(f);
                                 else
                                 {
                                     bool reachable = TargetReachable();
                                     CsService.SendFile(TargetUid(), f);
                                     AppendSystem(I18n.F(reachable ? "csFileSentFmt" : "csOfflineFileQueuedFmt", Path.GetFileName(f)));
                                 }
+                            }
+                            else if (isFile)
+                            {
+                                AddPendingFile(f, Path.GetFileName(f));
                             }
                             else
                             {
@@ -18613,12 +18795,84 @@ class CsGroupFilesForm : Form
                 if (!File.Exists(path) || pendingImgs.Count >= 20) return;
                 Bitmap thumb = LoadThumb(path, Dpi.S(46));
                 if (thumb == null) return;
-                pendingImgs.Add(new PendingImg { Path = path, Name = name, Thumb = thumb });
+                pendingImgs.Add(new PendingImg { Path = path, Name = name, Thumb = thumb, IsImage = true });
                 RefreshPending();
                 UpdatePlaceholder();
                 if (input != null) input.Focus();
             }
             catch { }
+        }
+
+        // 视频等非图片文件进输入框：生成扩展名图标占位，点「发送」时按原文件真正传输（不把路径当文本发）
+        void AddPendingFile(string path, string name)
+        {
+            try
+            {
+                if (!File.Exists(path) || pendingImgs.Count >= 20) return;
+                Bitmap thumb = BuildPendingFileThumb(path, Dpi.S(46));
+                if (thumb == null) return;
+                pendingImgs.Add(new PendingImg { Path = path, Name = name, Thumb = thumb, IsImage = false });
+                RefreshPending();
+                UpdatePlaceholder();
+                if (input != null) input.Focus();
+            }
+            catch { }
+        }
+
+        static Bitmap BuildPendingFileThumb(string path, int side)
+        {
+            if (side < 12) side = 12;
+            string ext = (Path.GetExtension(path ?? "") ?? "").TrimStart('.').ToUpperInvariant();
+            if (ext.Length == 0) ext = "FILE";
+            if (ext.Length > 4) ext = ext.Substring(0, 4);
+            string e = ext.ToLowerInvariant();
+            bool video = e == "mp4" || e == "mov" || e == "avi" || e == "mkv" || e == "wmv" || e == "flv" || e == "webm" || e == "m4v" || e == "ts" || e == "3gp" || e == "rmvb";
+            bool audio = e == "mp3" || e == "wav" || e == "flac" || e == "aac" || e == "m4a" || e == "ogg" || e == "wma";
+            bool archive = e == "zip" || e == "rar" || e == "7z" || e == "tar" || e == "gz" || e == "bz2";
+            bool doc = e == "doc" || e == "docx" || e == "xls" || e == "xlsx" || e == "ppt" || e == "pptx" || e == "txt" || e == "md" || e == "csv" || e == "wps";
+            Color c1, c2;
+            if (video) { c1 = Color.FromArgb(96, 108, 232); c2 = Color.FromArgb(132, 92, 222); }
+            else if (e == "pdf") { c1 = Color.FromArgb(236, 86, 86); c2 = Color.FromArgb(202, 58, 70); }
+            else if (audio) { c1 = Color.FromArgb(246, 152, 66); c2 = Color.FromArgb(232, 106, 78); }
+            else if (archive) { c1 = Color.FromArgb(240, 174, 58); c2 = Color.FromArgb(222, 140, 42); }
+            else if (doc) { c1 = Color.FromArgb(64, 140, 238); c2 = Color.FromArgb(44, 108, 208); }
+            else if (e == "exe" || e == "msi" || e == "bat" || e == "cmd") { c1 = Color.FromArgb(96, 110, 128); c2 = Color.FromArgb(68, 80, 96); }
+            else { c1 = Color.FromArgb(56, 162, 160); c2 = Color.FromArgb(40, 130, 144); }
+
+            Bitmap bmp = new Bitmap(side, side, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                Rectangle r = new Rectangle(0, 0, side - 1, side - 1);
+                using (GraphicsPath gp = BubblePanel.RoundRect(r, Math.Max(6, side / 5)))
+                using (LinearGradientBrush br = new LinearGradientBrush(new Rectangle(0, 0, side, side), c1, c2, LinearGradientMode.Vertical))
+                    g.FillPath(br, gp);
+                float scale = side / 46f;
+                float fs = (ext.Length >= 4 ? 8.0f : ext.Length == 3 ? 9.4f : 11.2f) * scale;
+                using (Font f = new Font("Microsoft YaHei", fs, FontStyle.Bold, GraphicsUnit.Point))
+                using (SolidBrush wb = new SolidBrush(Color.FromArgb(248, 255, 255, 255)))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    if (video)
+                    {
+                        float cx = side * 0.5f, cy = side * 0.37f, rr = side * 0.18f;
+                        using (SolidBrush cb = new SolidBrush(Color.FromArgb(235, 255, 255, 255)))
+                            g.FillEllipse(cb, cx - rr, cy - rr, rr * 2f, rr * 2f);
+                        PointF[] tri = { new PointF(cx - rr * 0.32f, cy - rr * 0.48f), new PointF(cx - rr * 0.30f, cy + rr * 0.48f), new PointF(cx + rr * 0.55f, cy) };
+                        using (SolidBrush tb = new SolidBrush(c2)) g.FillPolygon(tb, tri);
+                        g.DrawString(ext, f, wb, new RectangleF(0, side * 0.61f, side, side * 0.31f), sf);
+                    }
+                    else
+                    {
+                        g.DrawString(ext, f, wb, new RectangleF(0, -side * 0.03f, side, side), sf);
+                    }
+                }
+            }
+            return bmp;
         }
 
         void RemovePending(PendingImg p)
@@ -18635,9 +18889,12 @@ class CsGroupFilesForm : Form
             if (pendingBar == null) return;
             pendingBar.Controls.Clear();
             int n = pendingImgs.Count;
+            int imgCount = 0, fileCount = 0;
+            for (int k = 0; k < n; k++) { if (pendingImgs[k].IsImage) imgCount++; else fileCount++; }
             if (mergeImgsChk != null)
             {
-                bool showChk = n >= 2;
+                // 只有全部是图片时才提供合并折叠；夹着视频 / 文件时不合并不折叠
+                bool showChk = imgCount >= 2 && fileCount == 0;
                 if (mergeImgsChk.Visible != showChk)
                 {
                     mergeImgsChk.Visible = showChk;
@@ -18654,7 +18911,7 @@ class CsGroupFilesForm : Form
                 if (x + s > pendingBar.Width - Dpi.S(14))
                 {
                     Label more = new Label();
-                    more.Text = "+" + (n - i) + I18n.T("csImgSuffix");
+                    more.Text = "+" + (n - i) + I18n.T(fileCount > 0 ? "csFileSuffix" : "csImgSuffix");
                     more.ForeColor = FQ.Hint; more.Font = new Font("Microsoft YaHei", 8.5f);
                     more.AutoSize = true; more.Location = new Point(x + Dpi.S(2), Dpi.S(22));
                     pendingBar.Controls.Add(more);
@@ -18666,8 +18923,9 @@ class CsGroupFilesForm : Form
                 pb.BackColor = InputBg(); pb.Cursor = Cursors.Hand;
                 pb.SetBounds(x, Dpi.S(9), s, s);
                 string open = p.Path, nm = p.Name;
+                bool isImg = p.IsImage;
                 pb.Click += delegate { try { System.Diagnostics.Process.Start(open); } catch { } };
-                if (pendingTip != null) pendingTip.SetToolTip(pb, I18n.T("csPendingTip") + nm);
+                if (pendingTip != null) pendingTip.SetToolTip(pb, I18n.T(isImg ? "csPendingTip" : "csPendingFileTip") + nm);
                 pendingBar.Controls.Add(pb);
 
                 Label del = new Label();
@@ -18678,11 +18936,13 @@ class CsGroupFilesForm : Form
                 del.Location = new Point(x + s - Dpi.S(10), Dpi.S(1));
                 del.Cursor = Cursors.Hand;
                 del.Click += delegate { RemovePending(p); };
-                if (pendingTip != null) pendingTip.SetToolTip(del, I18n.T("csPendingDel"));
+                if (pendingTip != null) pendingTip.SetToolTip(del, I18n.T(isImg ? "csPendingDel" : "csPendingDelFile"));
                 pendingBar.Controls.Add(del);
             }
             Label cap = new Label();
-            cap.Text = I18n.F("csPendingCap", n);
+            cap.Text = fileCount == 0 ? I18n.F("csPendingCap", n)
+                : imgCount == 0 ? I18n.F("csPendingCapFile", n)
+                : I18n.F("csPendingCapMixed", imgCount, fileCount);
             cap.ForeColor = FQ.Hint; cap.Font = new Font("Microsoft YaHei", 8.5f);
             cap.AutoSize = true; cap.BackColor = InputBg();
             cap.Location = new Point(Dpi.S(4) + Math.Min(n, 8) * (s + pad) + Dpi.S(6), Dpi.S(24));
@@ -19864,8 +20124,13 @@ class CsGroupFilesForm : Form
         {
             if (placeholder == null || input == null) return;
             int n = pendingImgs == null ? 0 : pendingImgs.Count;
+            int imgCount = 0, fileCount = 0;
+            if (pendingImgs != null)
+                for (int i = 0; i < pendingImgs.Count; i++) { if (pendingImgs[i].IsImage) imgCount++; else fileCount++; }
             placeholder.Text = n > 0
-                ? I18n.F("csAddedImages", n)
+                ? (fileCount == 0 ? I18n.F("csAddedImages", n)
+                    : imgCount == 0 ? I18n.F("csAddedFiles", fileCount)
+                    : I18n.F("csAddedMixed", imgCount, fileCount))
                 : I18n.T("csInputHint");
             placeholder.Visible = input.Text.Length == 0 && !input.Focused;
         }
@@ -20924,7 +21189,8 @@ class CsGroupFilesForm : Form
             {
                 if ((m.Extra ?? "").StartsWith("lan_out", StringComparison.Ordinal))
                 {
-                    string op = CsWebInbox.ResolveOutgoingPath(m.FileName);
+                    string op = CsWebInbox.LanOutPathFromExtra(m.Extra);
+                    if (string.IsNullOrEmpty(op) || !File.Exists(op)) op = CsWebInbox.ResolveOutgoingPath(m.FileName);
                     if (!string.IsNullOrEmpty(op) && File.Exists(op)) return op;
                     string pOut = Path.Combine(CsNet.SaveDirOf(m), m.FileName);
                     if (File.Exists(pOut)) return pOut;
@@ -21579,8 +21845,28 @@ class CsGroupFilesForm : Form
             List<PendingImg> imgs = new List<PendingImg>(pendingImgs);
             if (text.Length == 0 && imgs.Count == 0) return;
 
-            // 多张图片：由输入栏「发送后合并展示照片」勾选项决定是否折叠，所有会话统一生效
-            bool fold = imgs.Count >= 2 && mergeImgsChk != null && mergeImgsChk.Checked;
+            bool hasFile = false;
+            for (int k = 0; k < imgs.Count; k++) if (!imgs[k].IsImage) { hasFile = true; break; }
+
+            // 传书助手发送视频等普通文件：合计超过 1GB 时先确认一次（取消则文字和待发项都保留）
+            if (conv == "self" && hasFile)
+            {
+                long total = 0;
+                for (int k = 0; k < imgs.Count; k++)
+                {
+                    if (imgs[k].IsImage) continue;
+                    try { if (File.Exists(imgs[k].Path)) total += new FileInfo(imgs[k].Path).Length; } catch { }
+                }
+                if (total > CsWebInbox.LargeFileBytes)
+                {
+                    string msg = "待发送文件约 " + CsWebInbox.FmtSize(total) + "，文件较大，请耐心等待。\n"
+                        + "传输期间请保持手机与电脑在同一 Wi-Fi、不要锁屏或关闭页面。\n\n确定继续发送吗？";
+                    if (MsgBox.Show(this, msg, "发送大文件", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+                }
+            }
+
+            // 多张图片：由输入栏「发送后合并展示照片」勾选项决定是否折叠；待发项里夹着视频/文件时不折叠
+            bool fold = imgs.Count >= 2 && !hasFile && mergeImgsChk != null && mergeImgsChk.Checked;
             string gid = "";
             if (fold) gid = DateTime.Now.ToString("HHmmss") + new Random().Next(100, 999).ToString();
 
@@ -21594,22 +21880,58 @@ class CsGroupFilesForm : Form
             }
 
             bool offlineQueued = false;
+            List<string> sysNotes = new List<string>();
             if (imgs.Count > 0)
             {
-                if (!isGroup && conv != "self" && !TargetReachable()) offlineQueued = true;
+                bool reachablePeer = (conv == "self" || isGroup) ? true : TargetReachable();
+                if (conv == "self" && hasFile && !CsWebInbox.Running) { try { CsWebInbox.Start(); } catch { } }
                 string dir = CsNet.SaveDir();
                 try { Directory.CreateDirectory(dir); } catch { }
                 for (int i = 0; i < imgs.Count; i++)
                 {
-                    string nm = imgs[i].Name ?? Path.GetFileName(imgs[i].Path);
+                    PendingImg p = imgs[i];
+                    string nm = p.Name ?? Path.GetFileName(p.Path);
                     foreach (char c in Path.GetInvalidFileNameChars()) nm = nm.Replace(c, '_');
+
+                    // 视频等普通文件：按原文件真正发送，不能只发路径文本
+                    if (!p.IsImage)
+                    {
+                        if (conv == "self")
+                        {
+                            if (!File.Exists(p.Path)) { sysNotes.Add("文件发送失败：原文件已不存在：" + nm); continue; }
+                            if (!CsWebInbox.Running) { try { CsWebInbox.Start(); } catch { } }
+                            CsMessage fm = CsWebInbox.SendPcFile(p.Path);
+                            if (fm == null) sysNotes.Add("文件发送失败：无法读取文件：" + nm);
+                            continue;
+                        }
+                        if (isGroup)
+                        {
+                            CsGroup g;
+                            if (CsStore.Groups.TryGetValue(conv, out g))
+                                foreach (string mem in g.Members)
+                                    if (mem != CsNet.Uid()) CsService.SendFile(mem, p.Path, nm);
+                            CsMessage gm = new CsMessage();
+                            gm.Type = "FileDone"; gm.From = CsNet.Uid(); gm.To = conv;
+                            gm.FileName = nm; gm.Id = Guid.NewGuid().ToString("N"); gm.Time = DateTime.Now;
+                            try { gm.FileSize = new FileInfo(p.Path).Length; } catch { }
+                            CsStore.Add(gm);
+                        }
+                        else
+                        {
+                            CsService.SendFile(TargetUid(), p.Path, nm);
+                            sysNotes.Add(I18n.F(reachablePeer ? "csFileSentFmt" : "csOfflineFileQueuedFmt", nm));
+                        }
+                        continue;
+                    }
+
+                    if (!reachablePeer) offlineQueued = true;
                     string rel = fold ? "ig" + gid + "_" + i.ToString("00") + "_" + nm : nm;
                     // 本机留一份副本，自己的聊天窗才能显示缩略图 / 看大图；也作为离线补发的文件源
                     string copy = Path.Combine(dir, rel);
-                    string sendPath = imgs[i].Path;
+                    string sendPath = p.Path;
                     try
                     {
-                        if (!File.Exists(copy)) File.Copy(imgs[i].Path, copy, true);
+                        if (!File.Exists(copy)) File.Copy(p.Path, copy, true);
                         if (File.Exists(copy)) sendPath = copy;
                     }
                     catch { }
@@ -21633,6 +21955,7 @@ class CsGroupFilesForm : Form
                 UpdatePlaceholder();
             }
             LoadHistory();
+            foreach (string note in sysNotes) AppendSystem(note);
             if (offlineQueued) AppendSystem(I18n.T("csOfflineFileQueued"));
             if (!ok)
             {

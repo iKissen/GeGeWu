@@ -196,6 +196,7 @@ namespace GeGeWuUninstall
             try { if (File.Exists(DesktopLnk)) File.Delete(DesktopLnk); } catch { }
             ReleaseGridFiles();
 
+            try { GeGeWuStartup.SetEnabled(false, ""); } catch { }
             try
             {
                 using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))

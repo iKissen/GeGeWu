@@ -6997,8 +6997,14 @@ namespace DesktopGrids
             { "csChatGroup", "群聊", "Group chat" },
             { "csPendingTip", "点击预览；点「发送」发出：", "Click to preview; send with Send: " },
             { "csPendingDel", "移除这张图片", "Remove this image" },
+            { "csPendingFileTip", "点击打开；点「发送」发出：", "Click to open; send with Send: " },
+            { "csPendingDelFile", "移除这个文件", "Remove this file" },
             { "csPendingCap", "待发送 {0} 张 · 点「发送」发出（Ctrl+V 可继续粘贴）", "{0} to send · click Send (Ctrl+V to paste more)" },
+            { "csPendingCapFile", "待发送 {0} 个文件 · 点「发送」发出（可继续拖入或粘贴）", "{0} file(s) to send · click Send (drag or paste more)" },
+            { "csPendingCapMixed", "待发送 {0} 张图片、{1} 个文件 · 点「发送」发出", "{0} photos, {1} files to send · click Send" },
             { "csAddedImages", "已添加 {0} 张图片，点「发送」发出（Ctrl+V 可继续粘贴）", "Added {0} images; click Send (Ctrl+V to paste more)" },
+            { "csAddedFiles", "已添加 {0} 个文件，点「发送」发出（可继续拖入或粘贴）", "Added {0} files; click Send (drag or paste more)" },
+            { "csAddedMixed", "已添加 {0} 张图片、{1} 个文件，点「发送」发出", "Added {0} photos, {1} files; click Send" },
             { "csRemoteCtl", "远程控制", "Remote control" },
             { "csMore", "更多", "More" },
             { "csInfoCollapse", "点击收起资料栏", "Click to collapse profile panel" },
@@ -7072,6 +7078,7 @@ namespace DesktopGrids
             { "dmExtGuideText", "已复制扩展目录，并尝试打开浏览器扩展页（若没弹出，请手动打开 chrome://extensions 或 edge://extensions）：\n1. 打开右上角「开发者模式」\n2. 点「加载已解压的扩展程序」，在文件夹地址栏按 Ctrl+V 粘贴路径并回车：\n   {0}\n3. 卡片里已有旧版「格格极磁 · 下载接管」时，点卡片上的刷新按钮 ↻ 即可更新，无需重新添加\n4. 点工具栏扩展图标，粘贴配对码（左侧「复制配对码」），勾选同意并保存\n5. 回到本页勾选上面的「同意接管」\n\n说明：Chrome 已限制软件静默安装非商店扩展；要让用户像 DMD 一样全自动安装，需要把扩展上架 Chrome 应用商店（或 Edge 加载项商店）。", "Extension folder copied and browser extensions page opened (if not, open chrome://extensions or edge://extensions manually):\n1. Turn on Developer mode (top right)\n2. Click Load unpacked, press Ctrl+V in the folder address bar and select:\n   {0}\n3. If an older GeGe Magnet extension is already listed, click its Reload/refresh button instead of adding again\n4. Open the extension popup, paste the pairing code (use Copy code on the left), tick consent and save\n5. Tick the consent box above on this page\n\nNote: Chrome blocks silent install of non-store extensions; true one-click auto-install like DMD requires publishing the extension on the Chrome Web Store (or Edge Add-ons)." },
             { "dmExtMissing", "找不到扩展文件夹：\n{0}\n请重新安装或从发布包解压 browser-extension 目录。", "Extension folder not found:\n{0}\nReinstall or extract the browser-extension folder from the release package." },
             { "csImgSuffix", " 张", " imgs" },
+            { "csFileSuffix", " 个", " files" },
             { "csViewLarge", "点击查看大图：", "Click to view: " },
             { "csImageTag", "[图片]", "[Image]" },
             { "csShellSend",    "发送到格格传书好友", "Send to GeGe Messenger friend" },
@@ -13650,29 +13657,17 @@ namespace DesktopGrids
         }
 
         // ---------------- 自启 ----------------
-        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        const string RunName = "GeGeWuAutoStart";
-
         public static bool IsAutoStart()
         {
-            try
-            {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, false))
-                    return k != null && k.GetValue(RunName) != null;
-            }
-            catch { return false; }
+            return GeGeWuStartup.IsEnabled();
         }
 
         public static void SetAutoStart(bool on)
         {
             try
             {
-                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
-                {
-                    if (k == null) return;
-                    if (on) k.SetValue(RunName, "\"" + Application.ExecutablePath + "\"");
-                    else k.DeleteValue(RunName, false);
-                }
+                if (!GeGeWuStartup.SetEnabled(on, Application.ExecutablePath))
+                    AppData.Log("自启设置失败：未能写入计划任务或注册表");
             }
             catch (Exception ex) { AppData.Log("自启设置失败：" + ex.Message); }
         }
@@ -15052,6 +15047,8 @@ static class DesktopGuard
                     return;
                 }
             }
+            // 开机自启/首启时先把桌面受管项藏起来，避免等 TrayApp 初始化完期间桌面图标先露出
+            try { AppData.Init(); AppData.CollectDesktopItems(); } catch { }
             EventWaitHandle newEv = new EventWaitHandle(false, EventResetMode.AutoReset, EvName);
             EventWaitHandle setEv = new EventWaitHandle(false, EventResetMode.AutoReset, SetEvName);
             DesktopGuard.StartForCurrentProcess();   // 独立守护：异常退出/被强杀后也把桌面程序、文件夹和文档恢复到桌面
