@@ -12788,15 +12788,21 @@ static class CsUi
 
         static void Reply(NetworkStream ns, int code, string ctype, string body, bool keepAlive)
         {
+            Reply(ns, code, ctype, body, keepAlive, null);
+        }
+
+        static void Reply(NetworkStream ns, int code, string ctype, string body, bool keepAlive, string extraHeaders)
+        {
             try
             {
                 byte[] data = Encoding.UTF8.GetBytes(body ?? "");
                 string reason = code == 200 ? "OK" : code == 204 ? "No Content" : code == 206 ? "Partial Content"
                     : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 404 ? "Not Found"
-                    : code == 409 ? "Conflict" : code == 413 ? "Payload Too Large" : "Error";
+                    : code == 409 ? "Conflict" : code == 413 ? "Payload Too Large" : code == 416 ? "Range Not Satisfiable" : "Error";
                 string head = "HTTP/1.1 " + code + " " + reason + "\r\n"
                     + "Content-Type: " + ctype + "\r\n"
                     + "Content-Length: " + data.Length + "\r\n"
+                    + (extraHeaders ?? "")
                     + "Cache-Control: no-store\r\n"
                     + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
                 byte[] hb = Encoding.ASCII.GetBytes(head);
@@ -13584,10 +13590,9 @@ static class CsUi
             return true;
         }
 
-        static bool ParseRange(string h, long total, out long start, out long end)
+        static bool ParseRange(string h, long total, out long start, out long end, out bool unsatisfiable)
         {
-            start = 0; end = total - 1;
-            if (total <= 0) return false;
+            start = 0; end = total - 1; unsatisfiable = false;
             if (string.IsNullOrEmpty(h)) return false;
             string v = h.Trim();
             if (!v.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase)) return false;
@@ -13600,19 +13605,24 @@ static class CsUi
             if (a.Length == 0)
             {
                 long suffix;
-                if (!long.TryParse(b, out suffix) || suffix <= 0) return false;
+                if (!long.TryParse(b, out suffix) || suffix < 0) return false;
+                if (suffix == 0 || total <= 0) { unsatisfiable = true; start = 0; end = -1; return false; }
                 start = Math.Max(0, total - suffix); end = total - 1;
                 return true;
             }
-            if (!long.TryParse(a, out start)) return false;
-            if (start < 0 || start >= total) { start = 0; end = -1; return false; }
+            long st;
+            if (!long.TryParse(a, out st) || st < 0) return false;
+            if (total <= 0 || st >= total) { unsatisfiable = true; start = 0; end = -1; return false; }
+            start = st;
             if (b.Length > 0)
             {
-                if (!long.TryParse(b, out end)) return false;
-                if (end >= total) end = total - 1;
+                long en;
+                if (!long.TryParse(b, out en)) { start = 0; end = total - 1; return false; }
+                if (en < start) { unsatisfiable = true; start = 0; end = -1; return false; }
+                end = Math.Min(en, total - 1);
             }
             else end = total - 1;
-            return end >= start;
+            return true;
         }
 
         static string PreviewMime(string name)
@@ -13649,10 +13659,12 @@ static class CsUi
                 return;
             }
             long start = 0, end = size - 1;
-            bool hasRange = ParseRange(rangeHeader, size, out start, out end);
-            if (hasRange && end < start)
+            bool rangeBad = false;
+            bool hasRange = ParseRange(rangeHeader, size, out start, out end, out rangeBad);
+            if (rangeBad)
             {
-                Reply(ns, 416, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_range\"}", keepAlive);
+                Reply(ns, 416, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_range\"}", keepAlive,
+                    "Content-Range: bytes */" + size + "\r\n");
                 return;
             }
             if (!hasRange) { start = 0; end = size - 1; }
@@ -13734,7 +13746,7 @@ header{flex:0 0 auto;background:#fffdf7;border-bottom:1px solid #e6dcc6;padding:
 .msg{display:flex;width:100%;max-width:100%;min-width:0;flex:0 0 auto}
 .msg.pc{justify-content:flex-start}
 .msg.me{justify-content:flex-end}
-.bubble{max-width:82%;padding:9px 12px;border-radius:14px;font-size:14.5px;word-break:break-word;white-space:pre-wrap;box-shadow:0 2px 8px rgba(120,95,40,.06)}
+.bubble{max-width:82%;padding:9px 12px;border-radius:14px;font-size:14.5px;line-height:1.5;word-break:break-word;white-space:pre-wrap;box-shadow:0 2px 8px rgba(120,95,40,.06)}
 .msg.pc .bubble{background:#fffdf7;border:1px solid #ece2cf;border-bottom-left-radius:4px}
 .msg.me .bubble{background:linear-gradient(135deg,#c79a45,#a07c30);color:#fff;border-bottom-right-radius:4px}
 .bubble .emoji{width:24px;height:24px;vertical-align:-5px;margin:0 1px;display:inline-block}
@@ -13744,9 +13756,10 @@ header{flex:0 0 auto;background:#fffdf7;border-bottom:1px solid #e6dcc6;padding:
 .bcol{max-width:82%;min-width:0;display:flex;flex-direction:column;align-items:flex-start}
 .msg.me .bcol{align-items:flex-end}
 .bcol .bubble{max-width:100%}
-.bubble.hasfold.collapsed{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.btxt{display:block}
+.bubble.hasfold.collapsed .btxt{overflow:hidden}
 .foldbtn{font-size:12.5px;font-weight:600;color:#a07c30;padding:5px 2px 0;cursor:pointer;user-select:none;-webkit-user-select:none}
-.msg.me .foldbtn{color:#fff3d0}
+.msg.me .foldbtn{color:#8a5a12}
 .time{font-size:11px;color:#a39a8a;margin:0 4px;align-self:flex-end;flex:0 0 auto}
 .fcard{min-width:180px;max-width:82%;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:10px 12px;box-shadow:0 2px 8px rgba(120,95,40,.06);overflow:hidden}
 .imgcard{max-width:78%;min-width:130px;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:6px;box-shadow:0 2px 8px rgba(120,95,40,.06)}
@@ -13848,7 +13861,58 @@ function disconnected(msg){dot.className='dot off';sub.textContent='连接已断
 function isEmojiCode(cp){return (cp>=0xE100&&cp<0xE100+0x40*10)||(cp>=0xE800&&cp<0xE800+0x40*32);}
 function isBigEmoji(cp){return cp>=0xE100+8*64&&cp<0xE100+10*64;}
 function fillBubble(b,text){var s=String(text==null?'':text),buf='',onlyEmoji=true,emojiCount=0,bigCount=0;function flush(){if(buf){b.appendChild(document.createTextNode(buf));buf='';}}for(var i=0;i<s.length;i++){var ch=s.charAt(i),cp=s.charCodeAt(i);if(isEmojiCode(cp)){flush();var im=document.createElement('img');im.className='emoji'+(isBigEmoji(cp)?' big':'');im.alt='[表情]';im.title='表情';im.draggable=false;im.src='/api/emoji?c='+cp.toString(16)+'&t='+encodeURIComponent(T);(function(img){img.onerror=function(){var sp=document.createElement('span');sp.textContent='[表情]';if(img.parentNode)img.parentNode.replaceChild(sp,img);};})(im);b.appendChild(im);emojiCount++;if(isBigEmoji(cp))bigCount++;}else{if(ch!=='\n'&&ch!=='\r'&&ch!==' '&&ch!=='\t')onlyEmoji=false;buf+=ch;}}flush();if(emojiCount>0&&onlyEmoji&&bigCount>0)b.className+=' sticker';}
-function bubble(dir,text,t){hideEmpty();var w=document.createElement('div');w.className='msg '+dir;var col=document.createElement('div');col.className='bcol';var b=document.createElement('div');b.className='bubble';fillBubble(b,text);col.appendChild(b);var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';w.appendChild(col);w.appendChild(tm);chat.appendChild(w);var lh=parseFloat(getComputedStyle(b).lineHeight)||22;if(b.className.indexOf('sticker')<0&&b.scrollHeight>lh*4+26){b.className+=' hasfold collapsed';var fb=document.createElement('div');fb.className='foldbtn';fb.textContent='展开全文';col.appendChild(fb);var open=false;var setFold=function(v){open=v;if(v)b.classList.remove('collapsed');else b.classList.add('collapsed');fb.textContent=v?'收起':'展开全文';if(stickBottom)scrollEnd();};fb.onclick=function(e){if(e&&e.stopPropagation)e.stopPropagation();setFold(!open);};b.onclick=function(){if(!open)setFold(true);};}scrollEnd();}
+function foldMetrics(b){
+  var cs=getComputedStyle(b),lh=parseFloat(cs.lineHeight)||22,br=b.getBoundingClientRect(),tops=[],rng=document.createRange();
+  (function walk(n){
+    if(n.nodeType===3){
+      if(!n.nodeValue)return;
+      try{rng.selectNodeContents(n);var rs=rng.getClientRects();for(var i=0;i<rs.length;i++){if(rs[i].width>0.5&&rs[i].height>0.5)tops.push(rs[i].top);}}catch(e){}
+    }else if(n.nodeType===1){
+      if(n.tagName==='IMG'){var ir=n.getBoundingClientRect();if(ir.height>0.5)tops.push(ir.top);}
+      else for(var i=0;i<n.childNodes.length;i++)walk(n.childNodes[i]);
+    }
+  })(b);
+  tops.sort(function(a,b){return a-b;});
+  var lines=[];
+  for(var i=0;i<tops.length;i++)if(!lines.length||tops[i]-lines[lines.length-1]>lh*0.5)lines.push(tops[i]);
+  var count=lines.length>0?lines.length:Math.ceil(b.scrollHeight/Math.max(1,lh)-0.02);
+  var cap=lines.length>4?Math.max(1,lines[4]-br.top):Math.max(1,Math.round(lh*4));
+  return {count:count,cap:cap};
+}
+function bubble(dir,text,t){
+  hideEmpty();
+  var w=document.createElement('div');w.className='msg '+dir;
+  var col=document.createElement('div');col.className='bcol';
+  var b=document.createElement('div');b.className='bubble';fillBubble(b,text);
+  var bd=null;
+  if(b.className.indexOf('sticker')<0){
+    bd=document.createElement('div');bd.className='btxt';
+    while(b.firstChild)bd.appendChild(b.firstChild);
+    b.appendChild(bd);
+  }
+  col.appendChild(b);
+  var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';
+  w.appendChild(col);w.appendChild(tm);chat.appendChild(w);
+  if(bd){
+    var fm=foldMetrics(bd);
+    if(fm.count>4){
+      var cap=fm.cap;
+      b.className+=' hasfold collapsed';bd.style.maxHeight=cap+'px';
+      var fb=document.createElement('div');fb.className='foldbtn';fb.textContent='展开全文';col.appendChild(fb);
+      var open=false;
+      var setFold=function(v){
+        open=v;
+        if(v){b.classList.remove('collapsed');bd.style.maxHeight='';}
+        else{b.classList.add('collapsed');bd.style.maxHeight=cap+'px';}
+        fb.textContent=v?'收起':'展开全文';
+        if(stickBottom)scrollEnd();
+      };
+      fb.onclick=function(e){if(e&&e.stopPropagation)e.stopPropagation();setFold(!open);};
+      b.onclick=function(){if(!open)setFold(true);};
+    }
+  }
+  scrollEnd();
+}
 function buildFileCard(m){var c=document.createElement('div');c.className='fcard';c.dataset.id=m.id;
  var lg=isLarge(m.size);c.innerHTML='<div class=fname>'+esc(m.name)+(lg?'<span class=tag>大文件</span>':'')+'</div><div class=fmeta>'+fmt(m.size)+' · 双击打开</div>'+(lg?'<div class=fwarn>文件较大（'+fmt(m.size)+'），请耐心等待，保持页面在前台</div>':'')+'<div class=bar><i></i></div><div class=fstatus><span class=st>等待保存</span><span class=pc>0%</span></div><div class=actions></div>';return c;}
 function markMissingFile(m,card){var bar=card.querySelector('.bar'),pc=card.querySelector('.pc'),st=card.querySelector('.st'),act=card.querySelector('.actions'),fm=card.querySelector('.fmeta');
