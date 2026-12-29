@@ -12416,6 +12416,7 @@ static class CsUi
         static long lastSeenTicks;
         static string deviceName = "";
         static string lastError = "";
+        static string lastLocalIp = "";
         public static int CurrentPort = 0;
         public static string Token = "";
         public static int Received = 0;
@@ -12578,6 +12579,7 @@ static class CsUi
                 return false;
             }
             running = true;
+            lastLocalIp = CsNet.LocalIP();
             lock (gate) BuildLogLocked();
             Thread th = new Thread(AcceptLoop);
             th.IsBackground = true;
@@ -12609,6 +12611,19 @@ static class CsUi
         {
             if (!running) { Start(); return; }
             DisconnectPhone();
+        }
+
+        // 电脑切换 Wi-Fi / 手机热点后本机 IP 会变化：立即断开旧连接并轮换 token，让界面刷新二维码
+        public static void NotifyNetworkChanged()
+        {
+            if (!running) return;
+            string ip = CsNet.LocalIP();
+            if (!string.Equals(ip, lastLocalIp, StringComparison.OrdinalIgnoreCase))
+            {
+                lastLocalIp = ip;
+                DisconnectPhone();
+            }
+            else Raise();
         }
 
         static void Raise()
@@ -18528,7 +18543,7 @@ class CsGroupFilesForm : Form
         Panel lanCard;
         bool lanCardWanted;   // 卡片应显示（不用 lanCard.Visible 判断：父窗隐藏时 Visible getter 恒为 false，会把布局算成无卡片）
         PictureBox lanQr;
-        Label lanTitle, lanHint, lanAddr, lanState, lanNotice;
+        Label lanTitle, lanHint, lanAddr, lanUrlTip, lanState, lanNotice;
         Button lanCopy, lanRefresh, closeBtn;
         LanFoldButton lanFold;
         ToolTip lanFoldTip;
@@ -18736,13 +18751,29 @@ class CsGroupFilesForm : Form
                 lanTimer.Tick += delegate { lanTimer.Stop(); RefreshLanUi(); };
                 CsWebInbox.Changed += OnLanChanged;
                 lanHooked = true;
+                try { NetworkChange.NetworkAddressChanged += OnLanNetworkChanged; } catch { }
                 FormClosed += delegate
                 {
                     try { if (lanHooked) CsWebInbox.Changed -= OnLanChanged; } catch { }
+                    try { NetworkChange.NetworkAddressChanged -= OnLanNetworkChanged; } catch { }
                     try { if (lanTimer != null) lanTimer.Dispose(); } catch { }
                 };
                 RefreshLanUi();
             }
+        }
+
+        void OnLanNetworkChanged(object sender, EventArgs e)
+        {
+            try
+            {
+                CsWebInbox.NotifyNetworkChanged();
+                if (!IsHandleCreated || IsDisposed) return;
+                BeginInvoke((MethodInvoker)delegate
+                {
+                    if (lanTimer != null && !lanTimer.Enabled) lanTimer.Start();
+                });
+            }
+            catch { }
         }
 
         void OnLanChanged()
@@ -19823,7 +19854,7 @@ class CsGroupFilesForm : Form
             lanCard.Controls.Add(lanState);
 
             lanHint = new Label();
-            lanHint.Text = "用手机扫码，和电脑互发消息与文件\r\n同一 Wi-Fi 下可用 · 不经过互联网\r\n支持大文件与断点续传 · 单次最大允许传输 100 张照片";
+            lanHint.Text = "用手机扫码，和电脑互发消息与文件\r\n同一 Wi-Fi 或手机热点下可用 · 不经过互联网\r\n建议使用手机热点：同属内网传输，不消耗流量\r\n支持大文件与断点续传 · 单次最大允许传输 100 张照片";
             lanHint.Font = new Font("Microsoft YaHei", 8.5f);
             lanHint.ForeColor = FQ.Hint;
             lanHint.BackColor = Color.Transparent;
@@ -19839,6 +19870,15 @@ class CsGroupFilesForm : Form
             lanAddr.Cursor = Cursors.Hand;
             lanAddr.Click += delegate { CopyLanUrl(); };
             lanCard.Controls.Add(lanAddr);
+
+            lanUrlTip = new Label();
+            lanUrlTip.Text = "复制此链接可在局域网内与苹果、Linux 设备互发消息和文件";
+            lanUrlTip.Font = new Font("Microsoft YaHei", 8f);
+            lanUrlTip.ForeColor = FQ.Hint;
+            lanUrlTip.BackColor = Color.Transparent;
+            lanUrlTip.AutoSize = false;
+            lanUrlTip.AutoEllipsis = true;
+            lanCard.Controls.Add(lanUrlTip);
 
             lanQr = new PictureBox();
             lanQr.SizeMode = PictureBoxSizeMode.Zoom;
@@ -20005,6 +20045,7 @@ class CsGroupFilesForm : Form
                 if (lanNotice != null) lanNotice.Visible = false;
                 if (lanHint != null) lanHint.Visible = false;
                 if (lanAddr != null) lanAddr.Visible = false;
+                if (lanUrlTip != null) lanUrlTip.Visible = false;
                 if (lanCopy != null) lanCopy.Visible = false;
                 if (lanRefresh != null) lanRefresh.Visible = false;
                 return;
@@ -20019,6 +20060,7 @@ class CsGroupFilesForm : Form
 
             bool full = h >= Dpi.S(224);   // 极矮卡片收起说明，避免与底部折叠按钮重叠
             if (lanHint != null) lanHint.Visible = full;
+            if (lanUrlTip != null) lanUrlTip.Visible = full;
 
             int noticeH = Dpi.S(22);
             Size ns = TextRenderer.MeasureText(lanNotice.Text, lanNotice.Font);
@@ -20043,6 +20085,7 @@ class CsGroupFilesForm : Form
                 lanHint.SetBounds(x, Dpi.S(60), rw, hintH);
                 int addrY = Dpi.S(60) + hintH + Dpi.S(4);
                 lanAddr.SetBounds(x, addrY, rw, Dpi.S(18));
+                if (lanUrlTip != null) lanUrlTip.SetBounds(x, addrY + Dpi.S(18), rw, Dpi.S(18));
             }
             else
             {
@@ -20283,7 +20326,7 @@ class CsGroupFilesForm : Form
             bool lanSelf = (conv == "self");
             int lanCardH = 0, lanTaskH = 0;
             if (lanSelf && lanCard != null && lanCardWanted)
-                lanCardH = lanCardCollapsed ? Dpi.S(50) : Math.Min(Dpi.S(224), Math.Max(Dpi.S(150), ch - Dpi.S(64)));
+                lanCardH = lanCardCollapsed ? Dpi.S(50) : Math.Min(Dpi.S(260), Math.Max(Dpi.S(150), ch - Dpi.S(32)));
             if (lanSelf && lanTasks != null && lanTasks.Visible) lanTaskH = lanTasks.PreferredHeight();
             if (scroll != null)
             {
