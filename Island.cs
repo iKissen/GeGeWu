@@ -15,7 +15,7 @@ using DesktopGrids;
 
 // 灵动岛（桌面方格并入版）
 // · 收起态 = 左右对半的双色胶囊 168×38：左半强调色实块放天气（纯内网/无有效天气回退星期+日期），
-//   右半底色渐变按优先级放活动/喝水提醒 › 格格坞消息（图标 + 角标，1–9、>9 显 9+，可切圆点）› 时间；被窗口压住收 6px 细线
+//   右半底色渐变按优先级放活动/喝水提醒 › 格格坞消息（图标 + 角标，1–9、>9 显 9+，可切圆点）› 时间；被窗口压住优先自动避让，整屏无空位也保持胶囊可见
 // · 展开态 = 720 宽：左侧 64px 槽位放一枚紧凑玻璃胶囊（4 槽高，滚轮隐式翻页：音乐/待办/极磁/搜索 ｜ 传书/宝盒/天气）
 //   + 右侧标签行（文档固定第一 + 其余可编辑标签 + 消息小标签 + 排数切换）+ 10 列 44px 图标排
 //   （默认 1 排 10 个，可切 2 排 20 个，超出底部出 4px 滑条；1/2 排统一高 210，单排网格垂直居中；文件夹和普通文件常显名称，程序项默认只显示图标、悬停才出名称）
@@ -3911,7 +3911,7 @@ class IslandForm : HubForm
 
     // 在屏幕内找离首选锚点位置最近、且不压住遮挡窗口的胶囊位置。
     // 先尝试避开所有可见窗口；若背景有最大化窗口导致无全空位，则至少避开最上层压住胶囊的窗口（如置顶的格格传书）。
-    // 连最上层窗口都避不开（它本身占满整屏）时返回空，由调用方回退细线。
+    // 连最上层窗口都避不开（它本身占满整屏）时返回空，由调用方保持在锚点位置可见，不再缩成细线。
     Rectangle FindFreePill(Rectangle pref, Rectangle wa, List<Rectangle> obstacles)
     {
         List<Rectangle> obs = new List<Rectangle>();
@@ -3943,7 +3943,8 @@ class IslandForm : HubForm
         return best;
     }
 
-    // 收起态胶囊自动避开其它可见窗口（含同进程的格格传书）：能挪开就挪到最近空位，整屏无空位才收成细线
+    // 收起态胶囊自动避开其它可见窗口（含同进程的格格传书）：能挪开就挪到最近空位；
+    // 整屏都被窗口占满时保持胶囊原尺寸停在锚点位置（灵动岛置顶显示），不再缩成 6px 细线导致看起来消失。
     public void UpdateAvoidance()
     {
         if (pinned || expanded || down || dragging || externalDrag) return;
@@ -3961,13 +3962,13 @@ class IslandForm : HubForm
         Rectangle pill = PillRect();
         List<Rectangle> obstacles = Island.Obstacles(wa);
         Rectangle free = FindFreePill(pill, wa, obstacles);
-        bool wantThin = free.IsEmpty;
         Point newShift = Point.Empty;
-        if (!wantThin) newShift = new Point(free.X - pill.X, free.Y - pill.Y);
+        if (!free.IsEmpty) newShift = new Point(free.X - pill.X, free.Y - pill.Y);
 
-        if (wantThin != thin)
+        if (thin)
         {
-            thin = wantThin;
+            // 旧版本可能已把胶囊缩成细线；这里恢复为正常胶囊，确保随时可见、可悬停展开。
+            thin = false;
             avoidShift = newShift;
             UpdateTargets();
             if (!animTimer.Enabled) animTimer.Start();
@@ -3977,7 +3978,7 @@ class IslandForm : HubForm
         if (avoidShift != newShift)
         {
             avoidShift = newShift;
-            if (!thin && !animTimer.Enabled) Place();
+            if (!animTimer.Enabled) Place();
         }
     }
 

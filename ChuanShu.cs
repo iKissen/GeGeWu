@@ -19100,8 +19100,8 @@ class CsGroupFilesForm : Form
 
         string DeviceLabel(bool fromPhone)
         {
-            if (AppData.Lang == "en") return fromPhone ? "Phone" : "PC";
-            return fromPhone ? "手机端" : "电脑端";
+            if (AppData.Lang == "en") return fromPhone ? "Web" : "PC";
+            return fromPhone ? "网页端" : "电脑端";
         }
 
         void RegroupRows()
