@@ -1221,8 +1221,9 @@ namespace DesktopGrids
 
         // ---- 资源管理器 / 系统文件对话框查看被收纳项 ----
         // 隐藏属性会让文档标签里的桌面文件在资源管理器/文件选择框里看不到。
-        // 只跟踪用户主动打开/切到前台的“桌面”资源管理器窗口与系统文件对话框：
+        // 只跟踪用户主动打开/切到前台的“桌面”资源管理器窗口与「打开 / 选择」类系统文件对话框：
         // 窗口打开期间保持文件可见（即使焦点切回灵动岛），窗口关闭、最小化或切到别的目录后立即恢复隐藏。
+        // 「另存为 / 保存 / 导出」不放出受管桌面项，避免保存文件时桌面文件和文件夹突然冒出来。
         [DllImport("user32.dll")]
         static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")]
@@ -1239,6 +1240,8 @@ namespace DesktopGrids
         static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+        [DllImport("user32.dll")]
+        static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
         [DllImport("user32.dll")]
         static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
         delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -1282,18 +1285,47 @@ namespace DesktopGrids
             catch { return ""; }
         }
 
+        static string WindowTextOf(IntPtr h)
+        {
+            try
+            {
+                if (h == IntPtr.Zero) return "";
+                StringBuilder tb = new StringBuilder(256);
+                GetWindowText(h, tb, tb.Capacity);
+                return (tb.ToString() ?? "").Trim().ToLowerInvariant();
+            }
+            catch { return ""; }
+        }
+
+        static bool IsSaveActionText(string t)
+        {
+            if (string.IsNullOrEmpty(t)) return false;
+            return t.Contains("另存为") || t.Contains("另存") || t.Contains("保存") || t.Contains("导出") || t.Contains("存储")
+                || t.Contains("save") || t.Contains("export") || t.Contains("download");
+        }
+
+        static bool IsBrowseActionText(string t)
+        {
+            if (string.IsNullOrEmpty(t)) return false;
+            return t.Contains("打开") || t.Contains("选择") || t.Contains("浏览") || t.Contains("上传") || t.Contains("导入")
+                || t.Contains("open") || t.Contains("select") || t.Contains("choose") || t.Contains("browse")
+                || t.Contains("upload") || t.Contains("import") || t.Contains("attach");
+        }
+
         static bool IsSystemFileDialogWindow(IntPtr h)
         {
             try
             {
                 if (h == IntPtr.Zero || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h)) return false;
                 if (WindowClass(h) != "#32770") return false;
-                if (FindWindowEx(h, IntPtr.Zero, "DUIViewWndClassName", null) != IntPtr.Zero) return true;
-                StringBuilder tb = new StringBuilder(256);
-                GetWindowText(h, tb, tb.Capacity);
-                string title = (tb.ToString() ?? "").ToLowerInvariant();
-                return title.Contains("打开") || title.Contains("另存为") || title.Contains("选择") || title.Contains("浏览")
-                    || title.Contains("open") || title.Contains("save") || title.Contains("select") || title.Contains("browse");
+                string title = WindowTextOf(h);
+                string ok = WindowTextOf(GetDlgItem(h, 1));   // IDOK：保存(S) / 打开(O) / Save / Open
+                bool hasFileView = FindWindowEx(h, IntPtr.Zero, "DUIViewWndClassName", null) != IntPtr.Zero;
+                if (!hasFileView && !IsBrowseActionText(title) && !IsBrowseActionText(ok)) return false;
+                // 「另存为 / 保存 / 导出」只写文件，不需要把收纳的桌面文件和文件夹放出来
+                if (IsSaveActionText(title) || IsSaveActionText(ok)) return false;
+                // 只对明确用于打开/选择/浏览的文件框临时放出受管桌面项；无法判断时不放，避免误弹桌面图标
+                return IsBrowseActionText(title) || IsBrowseActionText(ok);
             }
             catch { return false; }
         }

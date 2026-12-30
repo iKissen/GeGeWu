@@ -88,9 +88,34 @@ namespace DesktopGrids
             return l;
         }
 
+        static readonly object ipCacheLock = new object();
+        static string ipCache = "";
+        static int ipCacheAt = 0;
+        static readonly int SelfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+
+        static CsNet()
+        {
+            // 网卡/地址变化时立即失效缓存，保证切换 Wi-Fi / 手机热点后能尽快拿到新 IP
+            try { NetworkChange.NetworkAddressChanged += delegate { lock (ipCacheLock) { ipCache = ""; ipCacheAt = 0; } }; } catch { }
+        }
+
         public static string LocalIP()
         {
             if (!string.IsNullOrEmpty(AppData.CsIP)) return AppData.CsIP.Trim();
+            lock (ipCacheLock)
+            {
+                int now = Environment.TickCount;
+                int age = unchecked(now - ipCacheAt);
+                if (ipCache.Length > 0 && age >= 0 && age < 1000) return ipCache;
+                string ip = ResolveLocalIP();
+                ipCache = ip;
+                ipCacheAt = Environment.TickCount;
+                return ip;
+            }
+        }
+
+        static string ResolveLocalIP()
+        {
             try
             {
                 foreach (NicInfo n in Nics())
@@ -111,7 +136,7 @@ namespace DesktopGrids
         public static string Uid()
         {
             // 同一台机器上可能跑多个实例（双端口自测），用 PID 区分身份，避免被当作自己跳过
-            return LocalIP() + ":" + System.Diagnostics.Process.GetCurrentProcess().Id;
+            return LocalIP() + ":" + SelfPid;
         }
 
         // 从身份串（IP:PID）取回裸 IP，用于 TCP 连接
@@ -407,7 +432,10 @@ namespace DesktopGrids
         public string FigureData = "";     // 旧版自定义形象图片（新版恒为空，仅兼容读取）
         public DateTime Time = DateTime.Now;
 
-        public Dictionary<string, string> ToDict()
+        public Dictionary<string, string> ToDict() { return ToDict(CsNet.Uid()); }
+
+        // 批量保存历史时由调用方统一取一次本机 UID，避免每条消息都枚举网卡
+        public Dictionary<string, string> ToDict(string selfUid)
         {
             Dictionary<string, string> d = new Dictionary<string, string>();
             d["Type"] = Type; d["From"] = From; d["To"] = To; d["Group"] = Group ?? "";
@@ -420,7 +448,7 @@ namespace DesktopGrids
             d["Status"] = Status ?? "";
             // 等级随消息广播：本机发出的消息自动带上当前等级；转发/存盘保留原值不覆盖
             string lv = Level;
-            if (string.IsNullOrEmpty(lv) && From == CsNet.Uid()) lv = DesktopGrids.Level.Index().ToString();
+            if (string.IsNullOrEmpty(lv) && !string.IsNullOrEmpty(selfUid) && From == selfUid) lv = DesktopGrids.Level.Index().ToString();
             d["Level"] = lv ?? "";
             d["Read"] = Read ? "1" : "0";
             d["FigureSet"] = FigureSet ? "1" : "0";
@@ -477,6 +505,7 @@ namespace DesktopGrids
         public static List<string> Recent = new List<string>();
         public static HashSet<string> Blocked = new HashSet<string>();
         public static List<string> ContactGroups = new List<string> { "我的好友", "同事", "其他" };
+        public static readonly object Sync = new object();
         public static event Action OnChanged;
 
         // 默认分组名以中文存盘；英文界面只换显示，不改数据
@@ -528,17 +557,29 @@ namespace DesktopGrids
 
         public static List<CsMessage> Hist(string conv)
         {
-            List<CsMessage> l;
-            if (!History.TryGetValue(conv, out l)) { l = new List<CsMessage>(); History[conv] = l; }
-            return l;
+            lock (Sync)
+            {
+                List<CsMessage> l;
+                if (!History.TryGetValue(conv, out l)) { l = new List<CsMessage>(); History[conv] = l; }
+                return l;
+            }
+        }
+
+        // 读取历史快照，避免手机端/网络线程同时写入时 UI 枚举集合抛异常
+        public static List<CsMessage> HistSnapshot(string conv)
+        {
+            lock (Sync) { return new List<CsMessage>(Hist(conv)); }
         }
 
         static void Touch(string conv)
         {
             if (string.IsNullOrEmpty(conv)) return;
-            if (Recent.Contains(conv)) Recent.Remove(conv);
-            Recent.Insert(0, conv);
-            if (Recent.Count > 30) Recent.RemoveAt(Recent.Count - 1);
+            lock (Sync)
+            {
+                if (Recent.Contains(conv)) Recent.Remove(conv);
+                Recent.Insert(0, conv);
+                if (Recent.Count > 30) Recent.RemoveAt(Recent.Count - 1);
+            }
         }
 
         public static bool IsBlocked(string uid)
@@ -552,10 +593,13 @@ namespace DesktopGrids
             if (string.IsNullOrEmpty(conv)) conv = m.From;
             if (conv == CsNet.Uid()) conv = "self";   // 和自己聊天用固定会话名，重启后记录不会丢
             if (string.IsNullOrEmpty(m.Id)) m.Id = Guid.NewGuid().ToString("N");
-            Hist(conv).Add(m);
-            Touch(conv);
-            SaveHistory(conv);
-            SaveRecent();
+            lock (Sync)
+            {
+                Hist(conv).Add(m);
+                Touch(conv);
+                SaveHistory(conv);
+                SaveRecent();
+            }
             RaiseChanged();
         }
 
@@ -564,10 +608,13 @@ namespace DesktopGrids
         public static bool HasId(string conv, string id)
         {
             if (string.IsNullOrEmpty(conv) || string.IsNullOrEmpty(id)) return false;
-            List<CsMessage> l;
-            if (!History.TryGetValue(conv, out l)) return false;
-            foreach (CsMessage m in l) if (m.Id == id) return true;
-            return false;
+            lock (Sync)
+            {
+                List<CsMessage> l;
+                if (!History.TryGetValue(conv, out l)) return false;
+                foreach (CsMessage m in l) if (m.Id == id) return true;
+                return false;
+            }
         }
 
         public static void AddSys(string conv, string text)
@@ -576,8 +623,11 @@ namespace DesktopGrids
             CsMessage m = new CsMessage();
             m.Type = "Sys"; m.Text = text; m.From = CsNet.Uid(); m.To = conv;
             m.Id = Guid.NewGuid().ToString("N"); m.Time = DateTime.Now;
-            Hist(conv).Add(m);
-            SaveHistory(conv);
+            lock (Sync)
+            {
+                Hist(conv).Add(m);
+                SaveHistory(conv);
+            }
             RaiseChanged();
         }
 
@@ -1012,38 +1062,51 @@ namespace DesktopGrids
 
         static void SaveRecent()
         {
-            try { GgDb.SetList("recent", Recent); }
+            try { lock (Sync) { GgDb.SetList("recent", new List<string>(Recent)); } }
             catch { }
         }
 
         // 清理最近会话里已不在好友表的残留项（例如过期 IP:端口 测试数据）；只动最近列表，不删除聊天历史
         public static int PruneRecent()
         {
+            List<string> snap;
+            lock (Sync) snap = new List<string>(Recent);
+            List<string> keep = new List<string>();
             int removed = 0;
-            for (int i = Recent.Count - 1; i >= 0; i--)
+            foreach (string c in snap)
             {
-                string c = Recent[i];
-                if (string.IsNullOrEmpty(c)) { Recent.RemoveAt(i); removed++; continue; }
-                if (c == "self" || c.StartsWith("g_")) continue;
+                if (string.IsNullOrEmpty(c)) { removed++; continue; }
+                if (c == "self" || c.StartsWith("g_")) { keep.Add(c); continue; }
                 CsPeer p;
                 bool has;
                 lock (Peers) has = Peers.TryGetValue(c, out p);
-                if (!has) { Recent.RemoveAt(i); removed++; }
+                if (!has) removed++; else keep.Add(c);
             }
-            if (removed > 0) SaveRecent();
+            if (removed > 0)
+            {
+                lock (Sync)
+                {
+                    Recent.Clear();
+                    Recent.AddRange(keep);
+                    SaveRecent();
+                }
+            }
             return removed;
         }
 
         // 删除单条本机消息（仅本地记录，不通知对端）
         public static void RemoveMessage(string conv, string id)
         {
-            List<CsMessage> l;
-            if (!History.TryGetValue(conv, out l)) return;
-            for (int i = l.Count - 1; i >= 0; i--)
+            lock (Sync)
             {
-                if (l[i].Id == id) { l.RemoveAt(i); break; }
+                List<CsMessage> l;
+                if (!History.TryGetValue(conv, out l)) return;
+                for (int i = l.Count - 1; i >= 0; i--)
+                {
+                    if (l[i].Id == id) { l.RemoveAt(i); break; }
+                }
+                SaveHistory(conv);
             }
-            SaveHistory(conv);
             RaiseChanged();
         }
 
@@ -1051,63 +1114,77 @@ namespace DesktopGrids
         // 退化为「发送者 + 文件名 + 3 分钟时间窗」定位，避免误删同名文件。
         public static void RemoveByRecall(string conv, CsMessage recall)
         {
-            List<CsMessage> l;
-            if (!History.TryGetValue(conv, out l)) return;
             bool removed = false;
-            if (!string.IsNullOrEmpty(recall.Extra))
+            lock (Sync)
             {
-                for (int i = l.Count - 1; i >= 0; i--)
+                List<CsMessage> l;
+                if (!History.TryGetValue(conv, out l)) return;
+                if (!string.IsNullOrEmpty(recall.Extra))
                 {
-                    if (l[i].Id == recall.Extra) { l.RemoveAt(i); removed = true; break; }
+                    for (int i = l.Count - 1; i >= 0; i--)
+                    {
+                        if (l[i].Id == recall.Extra) { l.RemoveAt(i); removed = true; break; }
+                    }
                 }
-            }
-            if (!removed && !string.IsNullOrEmpty(recall.FileName))
-            {
-                for (int i = l.Count - 1; i >= 0; i--)
+                if (!removed && !string.IsNullOrEmpty(recall.FileName))
                 {
-                    CsMessage x = l[i];
-                    if (x.From == recall.From && x.FileName == recall.FileName &&
-                        Math.Abs((x.Time - recall.Time).TotalMinutes) <= 3)
-                    { l.RemoveAt(i); removed = true; break; }
+                    for (int i = l.Count - 1; i >= 0; i--)
+                    {
+                        CsMessage x = l[i];
+                        if (x.From == recall.From && x.FileName == recall.FileName &&
+                            Math.Abs((x.Time - recall.Time).TotalMinutes) <= 3)
+                        { l.RemoveAt(i); removed = true; break; }
+                    }
                 }
+                if (removed) SaveHistory(conv);
             }
-            if (removed) { SaveHistory(conv); RaiseChanged(); }
+            if (removed) RaiseChanged();
         }
 
         // 收到已读回执：把我发出的、Id 在列表中的消息标记为已读
         public static void MarkRead(string conv, HashSet<string> ids)
         {
-            List<CsMessage> l;
-            if (!History.TryGetValue(conv, out l)) return;
             bool changed = false;
-            foreach (CsMessage m in l)
+            lock (Sync)
             {
-                if (m.From == CsNet.Uid() && ids.Contains(m.Id) && !m.Read) { m.Read = true; changed = true; }
+                List<CsMessage> l;
+                if (!History.TryGetValue(conv, out l)) return;
+                foreach (CsMessage m in l)
+                {
+                    if (m.From == CsNet.Uid() && ids.Contains(m.Id) && !m.Read) { m.Read = true; changed = true; }
+                }
+                if (changed) SaveHistory(conv);
             }
-            if (changed) { SaveHistory(conv); RaiseChanged(); }
+            if (changed) RaiseChanged();
         }
 
         public static void ClearHistory()
         {
-            History.Clear();
-            Recent.Clear();
-            try { GgDb.ClearTable("history"); GgDb.ClearTable("recent"); } catch { }
-            try
+            lock (Sync)
             {
-                string hdir = Path.Combine(Dir(), "history");
-                if (Directory.Exists(hdir)) Directory.Delete(hdir, true);
+                History.Clear();
+                Recent.Clear();
+                try { GgDb.ClearTable("history"); GgDb.ClearTable("recent"); } catch { }
+                try
+                {
+                    string hdir = Path.Combine(Dir(), "history");
+                    if (Directory.Exists(hdir)) Directory.Delete(hdir, true);
+                }
+                catch { }
+                SaveRecent();
             }
-            catch { }
-            SaveRecent();
             RaiseChanged();
         }
 
         // 只清某个会话的本机记录
         public static void ClearConv(string conv)
         {
-            History.Remove(conv);
-            Recent.Remove(conv);
-            ClearConvSilent(conv);
+            lock (Sync)
+            {
+                History.Remove(conv);
+                Recent.Remove(conv);
+                ClearConvSilent(conv);
+            }
         }
 
         static void ClearConvSilent(string conv)
@@ -1127,14 +1204,18 @@ namespace DesktopGrids
         {
             try
             {
-                List<CsMessage> l = Hist(conv);
-                List<KeyValuePair<string, string>> items = new List<KeyValuePair<string, string>>();
-                for (int i = 0; i < l.Count; i++)
+                lock (Sync)
                 {
-                    string val = Convert.ToBase64String(Encoding.UTF8.GetBytes(CsNet.Ser(l[i].ToDict())));
-                    items.Add(new KeyValuePair<string, string>(HistKey(conv, i), val));
+                    List<CsMessage> l = Hist(conv);
+                    string selfUid = CsNet.Uid();
+                    List<KeyValuePair<string, string>> items = new List<KeyValuePair<string, string>>();
+                    for (int i = 0; i < l.Count; i++)
+                    {
+                        string val = Convert.ToBase64String(Encoding.UTF8.GetBytes(CsNet.Ser(l[i].ToDict(selfUid))));
+                        items.Add(new KeyValuePair<string, string>(HistKey(conv, i), val));
+                    }
+                    GgDb.ReplacePrefix("history", conv + "\u0001", items);
                 }
-                GgDb.ReplacePrefix("history", conv + "\u0001", items);
             }
             catch { }
         }
@@ -7745,16 +7826,46 @@ namespace DesktopGrids
             base.Dispose(disposing);
         }
 
+        static readonly object AdvanceCacheLock = new object();
+        static readonly Dictionary<string, int> AdvanceCache = new Dictionary<string, int>();
+        static readonly Dictionary<string, int> SentinelWidthCache = new Dictionary<string, int>();
+
+        static string FontAdvanceKey(Font font)
+        {
+            return font.Name + "|" + font.SizeInPoints.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
+                + "|" + ((int)font.Style).ToString();
+        }
+
         // 单字符直接用 TextRenderer.MeasureText 会附带左右留白（英文字符实测 16px，
         // 而整句测量只有 135px/22 字符），导致气泡按近两倍宽度提前换行、右侧留白很大。
         // 用尾随哨兵相减得到与 DrawText 一致的真实 advance。
+        // 历史消息加载时每个字符都会查询一次，按「字体+字符」缓存测量结果，避免成千上万次 GDI 文本测量。
         static int MeasureAdvance(string s, Font font)
         {
             if (string.IsNullOrEmpty(s)) return 0;
+            string fk = FontAdvanceKey(font);
+            string key = fk + "\u0001" + s;
+            lock (AdvanceCacheLock)
+            {
+                int cached;
+                if (AdvanceCache.TryGetValue(key, out cached)) return cached;
+            }
             TextFormatFlags fl = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+            int sentinel;
+            lock (AdvanceCacheLock) SentinelWidthCache.TryGetValue(fk, out sentinel);
+            if (sentinel <= 0)
+            {
+                sentinel = Math.Max(1, TextRenderer.MeasureText("|", font, Size.Empty, fl).Width);
+                lock (AdvanceCacheLock) SentinelWidthCache[fk] = sentinel;
+            }
             int withSentinel = TextRenderer.MeasureText(s + "|", font, Size.Empty, fl).Width;
-            int sentinel = TextRenderer.MeasureText("|", font, Size.Empty, fl).Width;
-            return Math.Max(1, withSentinel - sentinel);
+            int w = Math.Max(1, withSentinel - sentinel);
+            lock (AdvanceCacheLock)
+            {
+                if (AdvanceCache.Count >= 30000) AdvanceCache.Clear();
+                AdvanceCache[key] = w;
+            }
+            return w;
         }
 
         static List<Line> LayoutText(string text, Font font, int maxWidth, int emojiSize, int stickerSize)
@@ -12801,6 +12912,43 @@ static class CsUi
             catch { }
         }
 
+        // POST 在错误分支提前响应时若直接关闭连接，内核会因接收缓冲区仍有未读请求体而发送 RST，
+// 导致客户端收到的不是 400 JSON 而是连接重置/空响应。响应前尽量把请求体读掉（带超时与上限）。
+        static void DrainBody(NetworkStream ns, long clen, long maxBytes)
+        {
+            if (ns == null || clen <= 0) return;
+            long need = clen;
+            if (maxBytes > 0 && need > maxBytes) need = maxBytes;
+            int oldTimeout = -1;
+            bool changed = false;
+            try
+            {
+                oldTimeout = ns.ReadTimeout;
+                ns.ReadTimeout = 1500;
+                changed = true;
+            }
+            catch { }
+            try
+            {
+                byte[] buf = new byte[8192];
+                long got = 0;
+                while (got < need)
+                {
+                    int n = ns.Read(buf, 0, (int)Math.Min(buf.Length, need - got));
+                    if (n <= 0) break;
+                    got += n;
+                }
+            }
+            catch { }
+            finally
+            {
+                if (changed && oldTimeout > 0)
+                {
+                    try { ns.ReadTimeout = oldTimeout; } catch { }
+                }
+            }
+        }
+
         static void Reply(NetworkStream ns, int code, string ctype, string body, bool keepAlive)
         {
             Reply(ns, code, ctype, body, keepAlive, null);
@@ -12871,7 +13019,12 @@ static class CsUi
                     && reqLine.EndsWith(" HTTP/1.1", StringComparison.OrdinalIgnoreCase)
                     && !(headers.TryGetValue("Connection", out connHdr) && connHdr.IndexOf("close", StringComparison.OrdinalIgnoreCase) >= 0);
 
-                ServeOne(ns, method, path, qs, headers, clen, keepAlive);
+                try { ServeOne(ns, method, path, qs, headers, clen, keepAlive); }
+                catch
+                {
+                    try { Reply(ns, 500, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"server_error\"}", false); } catch { }
+                    break;
+                }
                 if (!keepAlive) break;
                 try { client.ReceiveTimeout = 20000; } catch { }
             }
@@ -12890,6 +13043,7 @@ static class CsUi
             string tok = Q(qs, "t");
             if (!string.Equals(tok, Token, StringComparison.Ordinal))
             {
+                if (method == "POST" && clen > 0) DrainBody(ns, clen, 2 * 1024 * 1024);
                 Reply(ns, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"bad_token\"}", keepAlive);
                 return;
             }
@@ -12919,6 +13073,7 @@ static class CsUi
 
             if (method == "POST" && path == "/api/hello")
             {
+                if (clen > 0) DrainBody(ns, clen, 2 * 1024 * 1024);
                 string dn = Q(qs, "name").Trim();
                 if (dn.Length > 40) dn = dn.Substring(0, 40);
                 lock (gate) { deviceName = dn; }
@@ -12929,7 +13084,12 @@ static class CsUi
 
             if (method == "POST" && path == "/api/text")
             {
-                if (clen <= 0 || clen > 200000) { Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"too_long\"}", keepAlive); return; }
+                if (clen <= 0 || clen > 200000)
+                {
+                    if (clen > 200000) DrainBody(ns, clen, 2 * 1024 * 1024);
+                    Reply(ns, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"too_long\"}", keepAlive);
+                    return;
+                }
                 byte[] buf = new byte[(int)clen];
                 int got = 0;
                 while (got < buf.Length) { int n = ns.Read(buf, got, buf.Length - got); if (n <= 0) break; got += n; }
@@ -12951,6 +13111,7 @@ static class CsUi
 
             if (method == "POST" && path == "/api/upload/init")
             {
+                if (clen > 0) DrainBody(ns, clen, 2 * 1024 * 1024);
                 Touch();
                 Reply(ns, 200, "application/json; charset=utf-8", UploadInit(Q(qs, "name"), QLong(qs, "size"), Q(qs, "fp"),
                     Q(qs, "gid"), (int)QLong(qs, "gtotal"), (int)QLong(qs, "gidx")), keepAlive);
@@ -12976,6 +13137,7 @@ static class CsUi
 
             if (method == "POST" && path == "/api/upload/complete")
             {
+                if (clen > 0) DrainBody(ns, clen, 2 * 1024 * 1024);
                 Touch();
                 Reply(ns, 200, "application/json; charset=utf-8", UploadComplete(Q(qs, "id")), keepAlive);
                 return;
@@ -12983,6 +13145,7 @@ static class CsUi
 
             if (method == "POST" && path == "/api/upload/cancel")
             {
+                if (clen > 0) DrainBody(ns, clen, 2 * 1024 * 1024);
                 Touch();
                 Reply(ns, 200, "application/json; charset=utf-8", UploadCancel(Q(qs, "id")), keepAlive);
                 return;
@@ -12990,6 +13153,7 @@ static class CsUi
 
             if (method == "POST" && path == "/api/progress")
             {
+                if (clen > 0) DrainBody(ns, clen, 2 * 1024 * 1024);
                 string id = Q(qs, "id");
                 long off = QLong(qs, "offset");
                 UpdateOutProgress(id, off);
@@ -13118,7 +13282,7 @@ static class CsUi
         {
             log.Clear(); nextSeq = 0;
             List<CsMessage> hist;
-            try { hist = new List<CsMessage>(CsStore.Hist("self")); } catch { hist = new List<CsMessage>(); }
+            try { hist = CsStore.HistSnapshot("self"); } catch { hist = new List<CsMessage>(); }
             // 手机端最多一次发 100 张照片，首次同步保留最近 400 条以便刷新后仍能看到完整折叠组
             int start = Math.Max(0, hist.Count - 400);
             for (int i = start; i < hist.Count; i++)
@@ -13190,7 +13354,7 @@ static class CsUi
             CsStore.Add(m);
             AppendLog(m, null);
             try { CsService.RaiseMessage(m); } catch { }
-            Received++;
+            System.Threading.Interlocked.Increment(ref Received);
             try
             {
                 string preview = text.Replace('\r', ' ').Replace('\n', ' ');
@@ -13212,7 +13376,7 @@ static class CsUi
             CsStore.Add(m);
             AppendLog(m, localPath);
             try { CsService.RaiseMessage(m); } catch { }
-            Received++;
+            System.Threading.Interlocked.Increment(ref Received);
             try { CsService.CompatNotify("手机传文件：" + finalName); } catch { }
             return m;
         }
@@ -13268,7 +13432,7 @@ static class CsUi
                 {
                     string extraVal = LanOutExtra(localPath);
                     bool changed = false;
-                    List<CsMessage> hist = CsStore.Hist("self");
+                    List<CsMessage> hist = CsStore.HistSnapshot("self");
                     for (int i = 0; i < hist.Count; i++)
                     {
                         CsMessage old = hist[i];
@@ -13316,7 +13480,7 @@ static class CsUi
                 // 重启后内存索引为空：从历史消息里找回同一文件名已保存的原路径
                 try
                 {
-                    List<CsMessage> hist = CsStore.Hist("self");
+                    List<CsMessage> hist = CsStore.HistSnapshot("self");
                     for (int i = hist.Count - 1; i >= 0; i--)
                     {
                         CsMessage m = hist[i];
@@ -13468,9 +13632,16 @@ static class CsUi
         {
             UploadTask t;
             lock (gate) uploads.TryGetValue(id, out t);
-            if (t == null) return "{\"ok\":false,\"error\":\"no_upload\"}";
+            if (t == null)
+            {
+                DrainBody(ns, clen, ChunkSize + 65536);
+                return "{\"ok\":false,\"error\":\"no_upload\"}";
+            }
             if (offset < 0 || offset > t.Size || clen <= 0 || clen > ChunkSize + 65536 || offset + clen > t.Size)
+            {
+                DrainBody(ns, clen, ChunkSize + 65536);
                 return "{\"ok\":false,\"error\":\"bad_range\",\"nextOffset\":" + t.Offset + "}";
+            }
             try
             {
                 string root = Path.GetPathRoot(t.PartPath);
@@ -13478,7 +13649,10 @@ static class CsUi
                 {
                     DriveInfo di = new DriveInfo(root);
                     if (di.AvailableFreeSpace < clen + 1024 * 1024)
+                    {
+                        DrainBody(ns, clen, ChunkSize + 65536);
                         return "{\"ok\":false,\"error\":\"disk_full\",\"nextOffset\":" + t.Offset + "}";
+                    }
                 }
             }
             catch { }
@@ -13591,7 +13765,7 @@ static class CsUi
             }
             CsMessage found = null;
             List<CsMessage> hist;
-            try { hist = new List<CsMessage>(CsStore.Hist("self")); } catch { hist = new List<CsMessage>(); }
+            try { hist = CsStore.HistSnapshot("self"); } catch { hist = new List<CsMessage>(); }
             foreach (CsMessage m in hist) if ((m.Id ?? "") == msgId) { found = m; break; }
             if (found == null) return false;
             name = found.FileName ?? "file";
@@ -13761,10 +13935,10 @@ header{flex:0 0 auto;background:#fffdf7;border-bottom:1px solid #e6dcc6;padding:
 .msg{display:flex;width:100%;max-width:100%;min-width:0;flex:0 0 auto}
 .msg.pc{justify-content:flex-start}
 .msg.me{justify-content:flex-end}
-.bubble{max-width:82%;padding:9px 12px;border-radius:14px;font-size:14.5px;line-height:1.5;word-break:break-word;white-space:pre-wrap;box-shadow:0 2px 8px rgba(120,95,40,.06)}
+.bubble{max-width:82%;padding:9px 12px;border-radius:14px;font-size:14.5px;line-height:1.5;word-break:break-word;white-space:pre-wrap;box-shadow:0 2px 8px rgba(120,95,40,.06);-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .msg.pc .bubble{background:#fffdf7;border:1px solid #ece2cf;border-bottom-left-radius:4px}
 .msg.me .bubble{background:linear-gradient(135deg,#c79a45,#a07c30);color:#fff;border-bottom-right-radius:4px}
-.bubble .emoji{width:24px;height:24px;vertical-align:-5px;margin:0 1px;display:inline-block}
+.bubble .emoji{width:24px;height:24px;vertical-align:-5px;margin:0 1px;display:inline-block;pointer-events:none;-webkit-touch-callout:none}
 .bubble .emoji.big{width:86px;height:86px;vertical-align:middle}
 .bubble.sticker{background:transparent!important;border:0!important;box-shadow:none;padding:2px 4px}
 .bubble.sticker .emoji.big{width:96px;height:96px}
@@ -13775,6 +13949,13 @@ header{flex:0 0 auto;background:#fffdf7;border-bottom:1px solid #e6dcc6;padding:
 .bubble.hasfold.collapsed .btxt{overflow:hidden}
 .foldbtn{font-size:12.5px;font-weight:600;color:#a07c30;padding:5px 2px 0;cursor:pointer;user-select:none;-webkit-user-select:none}
 .msg.me .foldbtn{color:#8a5a12}
+.msgmenu{display:none;position:fixed;left:0;top:0;z-index:46;background:#2f2a22;border-radius:12px;padding:5px;box-shadow:0 8px 24px rgba(0,0,0,.24)}
+.msgmenu.show{display:block}
+.msgmenu button{display:block;border:0;background:transparent;color:#fffdf7;font:600 14px/1 inherit;padding:10px 16px;white-space:nowrap}
+.msgmask{display:none;position:fixed;inset:0;z-index:45;background:transparent}
+.msgmask.show{display:block}
+.toast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom));transform:translate(-50%,8px);background:rgba(47,42,34,.94);color:#fffdf7;font-size:13px;line-height:1.4;padding:8px 14px;border-radius:18px;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:55;max-width:80vw;text-align:center}
+.toast.show{opacity:1;transform:translate(-50%,0)}
 .time{font-size:11px;color:#a39a8a;margin:0 4px;align-self:flex-end;flex:0 0 auto}
 .fcard{min-width:180px;max-width:82%;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:10px 12px;box-shadow:0 2px 8px rgba(120,95,40,.06);overflow:hidden}
 .imgcard{max-width:78%;min-width:130px;background:#fffdf7;border:1px solid #e6dcc6;border-radius:14px;padding:6px;box-shadow:0 2px 8px rgba(120,95,40,.06)}
@@ -13834,13 +14015,18 @@ textarea#txt:focus{border-color:#c79a45}
 <div id='sheet' class='sheet'><h4>发送到电脑 · 相册支持照片/视频，多张照片折叠</h4><div class='row'><button id='pickPhoto'>照片 / 视频</button><button id='pickFile'>任意文件</button></div></div>
 <input type='file' id='fileIn' style='display:none' multiple>
 <div id='viewer' class='viewer' onclick='closeViewer()'><div class='vclose'>×</div><img id='vimg' alt='图片预览'><div class='vname' id='vname'></div></div>
+<div id='msgMask' class='msgmask'></div>
+<div id='msgMenu' class='msgmenu'><button id='msgCopy' type='button'>复制全文</button></div>
+<div id='toast' class='toast'></div>
 <div id='mask' class='mask'><div class='box'><h3>连接已断开</h3><p id='maskMsg'>手机与电脑的连接已失效，请重新扫描电脑上的二维码。</p><button class='abtn' onclick='location.reload()'>重新加载</button></div></div>
 <script>
 var q=new URLSearchParams(location.search),T=q.get('t')||'',isWx=/MicroMessenger/i.test(navigator.userAgent||'');
 var CHUNK=4*1024*1024,after=0,pcName='',busy=false,seenId={},lastBannerAt=0,dlActive=0;
 var chat=document.getElementById('chat'),empty=document.getElementById('empty');
+var msgMenu=document.getElementById('msgMenu'),msgMask=document.getElementById('msgMask'),msgCopy=document.getElementById('msgCopy'),toastEl=document.getElementById('toast');
+var menuText='',menuOpen=false,menuByTouch=false,lastLongPress=0,toastTimer=0;
 var stickBottom=true;
-chat.addEventListener('scroll',function(){stickBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<80;});
+chat.addEventListener('scroll',function(){stickBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<80;if(menuOpen)closeMsgMenu();});
 var sub=document.getElementById('sub'),dot=document.getElementById('dot'),banner=document.getElementById('banner');
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\u0022/g,'&quot;');}
 function fmt(n){if(n>=1073741824)return (n/1073741824).toFixed(2)+' GB';if(n>=1048576)return (n/1048576).toFixed(1)+' MB';if(n>=1024)return (n/1024).toFixed(1)+' KB';return n+' B';}
@@ -13871,6 +14057,85 @@ function openPcFile(m){
  if(!w)showBanner('浏览器拦截了打开窗口，请允许弹窗后重试，或点「保存到手机」',6000);
 }
 function scrollEnd(){chat.scrollTop=chat.scrollHeight;stickBottom=true;}
+function showToast(msg){
+ toastEl.textContent=msg;toastEl.className='toast show';
+ clearTimeout(toastTimer);toastTimer=setTimeout(function(){toastEl.className='toast';},1800);
+}
+function closeMsgMenu(){menuOpen=false;menuText='';msgMenu.className='msgmenu';msgMask.className='msgmask';}
+function openMsgMenu(text,x,y,anchor,byTouch){
+ menuText=String(text==null?'':text);menuOpen=true;menuByTouch=!!byTouch;
+ var sh=document.getElementById('sheet');if(sh)sh.classList.remove('show');
+ msgMenu.className='msgmenu show';msgMask.className='msgmask show';
+ var mw=msgMenu.offsetWidth||96,mh=msgMenu.offsetHeight||44;
+ var vw=window.innerWidth||document.documentElement.clientWidth,vh=window.innerHeight||document.documentElement.clientHeight;
+ var hd=document.querySelector('header'),safeTop=hd?Math.max(8,hd.getBoundingClientRect().bottom+6):8;
+ var left=Math.max(8,Math.min(vw-mw-8,x-mw/2)),top=y-mh-14;
+ var ar=anchor&&anchor.getBoundingClientRect?anchor.getBoundingClientRect():null;
+ if(ar){
+  var above=ar.top-mh-8,below=ar.bottom+8;
+  if(above>=safeTop)top=above;
+  else if(below+mh<=vh-8)top=below;
+  else if(above>=8)top=above;
+ }
+ if(top<8)top=y+26;
+ if(top+mh>vh-8)top=Math.max(8,vh-mh-8);
+ msgMenu.style.left=Math.round(left)+'px';msgMenu.style.top=Math.round(top)+'px';
+}
+function longPressBlocked(){return Date.now()-lastLongPress<700;}
+function copyFullText(text){
+ var ok=false,ta=null,sel=window.getSelection?window.getSelection():null,oldRanges=[];
+ try{
+  ta=document.createElement('textarea');ta.value=text;ta.setAttribute('readonly','');ta.setAttribute('inputmode','none');
+  ta.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;padding:0;border:0;outline:0;opacity:0;font-size:16px;';
+  if(/ipad|iphone|ipod/i.test(navigator.userAgent||'')){ta.contentEditable='true';ta.readOnly=false;}
+  document.body.appendChild(ta);
+  if(sel){for(var i=0;i<sel.rangeCount;i++)oldRanges.push(sel.getRangeAt(i));}
+  ta.focus();
+  if(sel){var rg=document.createRange();rg.selectNodeContents(ta);sel.removeAllRanges();sel.addRange(rg);}
+  try{ta.setSelectionRange(0,text.length);}catch(e){}
+  try{ok=document.execCommand('copy');}catch(e){ok=false;}
+  if(sel){sel.removeAllRanges();for(var j=0;j<oldRanges.length;j++)try{sel.addRange(oldRanges[j]);}catch(e){}}
+ }catch(e){ok=false;}
+ try{if(ta&&ta.parentNode)ta.parentNode.removeChild(ta);}catch(e){}
+ if(ok)return Promise.resolve(true);
+ if(navigator.clipboard&&navigator.clipboard.writeText){
+  return navigator.clipboard.writeText(text).then(function(){return true;},function(){return false;});
+ }
+ return Promise.resolve(false);
+}
+function bindTextCopy(el,text){
+ var sx=0,sy=0,timer=0,moved=false,touchAt=0;
+ function clear(){if(timer){clearTimeout(timer);timer=0;}}
+ function trigger(x,y,byTouch){
+  lastLongPress=Date.now();
+  try{if(navigator.vibrate)navigator.vibrate(12);}catch(e){}
+  openMsgMenu(text,x,y,el,byTouch);
+ }
+ function start(x,y,byTouch){sx=x;sy=y;moved=false;clear();timer=setTimeout(function(){timer=0;if(!moved)trigger(sx,sy,byTouch);},480);}
+ function move(x,y){if(!timer)return;if(Math.abs(x-sx)>10||Math.abs(y-sy)>10){moved=true;clear();}}
+ el.addEventListener('touchstart',function(e){touchAt=Date.now();if(!e.touches||e.touches.length!==1){clear();return;}var t=e.touches[0];start(t.clientX,t.clientY,true);},false);
+ el.addEventListener('touchmove',function(e){if(!timer)return;var t=e.touches&&e.touches[0];if(t)move(t.clientX,t.clientY);},false);
+ el.addEventListener('touchend',clear,false);
+ el.addEventListener('touchcancel',clear,false);
+ el.addEventListener('mousedown',function(e){if(e.button!==0)return;start(e.clientX,e.clientY,Date.now()-touchAt<1200);});
+ el.addEventListener('mousemove',function(e){if(!timer)return;move(e.clientX,e.clientY);});
+ el.addEventListener('mouseup',clear);
+ el.addEventListener('mouseleave',clear);
+ el.addEventListener('selectstart',function(e){if(e.preventDefault)e.preventDefault();});
+ el.addEventListener('contextmenu',function(e){
+  if(e.preventDefault)e.preventDefault();
+  var x=e.clientX||sx||window.innerWidth/2,y=e.clientY||sy||window.innerHeight/2;
+  lastLongPress=Date.now();openMsgMenu(text,x,y,el,Date.now()-touchAt<1200);
+ });
+}
+msgMask.addEventListener('touchstart',function(e){if(e.preventDefault)e.preventDefault();if(e.stopPropagation)e.stopPropagation();closeMsgMenu();},false);
+msgMask.onclick=function(e){if(e&&e.stopPropagation)e.stopPropagation();if(menuByTouch)return;closeMsgMenu();};
+msgCopy.onclick=function(e){
+ if(e){if(e.preventDefault)e.preventDefault();if(e.stopPropagation)e.stopPropagation();}
+ var text=menuText;if(!text){closeMsgMenu();return;}
+ copyFullText(text).then(function(ok){closeMsgMenu();showToast(ok?'已复制全文':'复制失败，请重试');});
+};
+window.addEventListener('resize',closeMsgMenu);
 function hideEmpty(){if(empty)empty.style.display='none';}
 function disconnected(msg){dot.className='dot off';sub.textContent='连接已断开';document.getElementById('maskMsg').textContent=msg||'手机与电脑的连接已失效，请重新扫描电脑上的二维码。';document.getElementById('mask').className='mask show';}
 function isEmojiCode(cp){return (cp>=0xE100&&cp<0xE100+0x40*10)||(cp>=0xE800&&cp<0xE800+0x40*32);}
@@ -13904,6 +14169,7 @@ function bubble(dir,text,t){
     bd=document.createElement('div');bd.className='btxt';
     while(b.firstChild)bd.appendChild(b.firstChild);
     b.appendChild(bd);
+    bindTextCopy(b,String(text==null?'':text));
   }
   col.appendChild(b);
   var tm=document.createElement('span');tm.className='time';tm.textContent=t||'';
@@ -13922,8 +14188,8 @@ function bubble(dir,text,t){
         fb.textContent=v?'收起':'展开全文';
         if(stickBottom)scrollEnd();
       };
-      fb.onclick=function(e){if(e&&e.stopPropagation)e.stopPropagation();setFold(!open);};
-      b.onclick=function(){if(!open)setFold(true);};
+      fb.onclick=function(e){if(e&&e.stopPropagation)e.stopPropagation();if(longPressBlocked())return;setFold(!open);};
+      b.onclick=function(){if(longPressBlocked())return;if(!open)setFold(true);};
     }
   }
   scrollEnd();
@@ -19108,8 +19374,10 @@ class CsGroupFilesForm : Form
         {
             if (rowsPanel == null || regrouping) return;
             regrouping = true;
+            bool susp = false;
             try
             {
+                if (!rowsPanel.IsDisposed) { rowsPanel.SuspendLayout(); susp = true; }
                 List<Control> disp = new List<Control>();
                 int i = 0;
                 while (i < baseRows.Count)
@@ -19143,15 +19411,40 @@ class CsGroupFilesForm : Form
                     }
                     disp.Add(baseRows[i]); i++;
                 }
-                List<Control> oldDisp = new List<Control>();
-                foreach (Control c in rowsPanel.Controls) oldDisp.Add(c);
-                rowsPanel.Controls.Clear();
-                if (disp.Count > 0) rowsPanel.Controls.AddRange(disp.ToArray());
-                // 被折叠 / 重建替换掉的旧展示行及时释放，避免反复展开收起累积 GDI 句柄
-                foreach (Control c in oldDisp)
-                    if (!rowsPanel.Controls.Contains(c)) { try { c.Dispose(); } catch { } }
+                bool sameDisp = rowsPanel.Controls.Count == disp.Count;
+                if (sameDisp)
+                {
+                    for (int ci = 0; ci < disp.Count; ci++)
+                        if (!object.ReferenceEquals(rowsPanel.Controls[ci], disp[ci])) { sameDisp = false; break; }
+                }
+                if (!sameDisp)
+                {
+                    // 增量对账：保留仍然展示的控件（避免整面板 Clear/AddRange 导致所有行重新创建窗口句柄），
+                    // 只移除被折叠替换的行，并插入新的折叠组行、校正顺序。
+                    HashSet<Control> keep = new HashSet<Control>();
+                    for (int ci = 0; ci < disp.Count; ci++) keep.Add(disp[ci]);
+                    List<Control> oldDisp = new List<Control>();
+                    foreach (Control c in rowsPanel.Controls) oldDisp.Add(c);
+                    for (int ci = 0; ci < oldDisp.Count; ci++)
+                    {
+                        Control c = oldDisp[ci];
+                        if (keep.Contains(c)) continue;
+                        rowsPanel.Controls.Remove(c);
+                        try { c.Dispose(); } catch { }
+                    }
+                    for (int ci = 0; ci < disp.Count; ci++)
+                    {
+                        Control c = disp[ci];
+                        if (c == null || c.Parent != rowsPanel) rowsPanel.Controls.Add(c);
+                        if (rowsPanel.Controls.GetChildIndex(c) != ci) rowsPanel.Controls.SetChildIndex(c, ci);
+                    }
+                }
             }
-            finally { regrouping = false; }
+            finally
+            {
+                if (susp) { try { rowsPanel.ResumeLayout(false); } catch { } }
+                regrouping = false;
+            }
         }
 
         Control BuildGroupRow(string gid, List<CsMessage> msgs, bool mine)
@@ -19193,6 +19486,7 @@ class CsGroupFilesForm : Form
             head.ForeColor = mine ? Color.White : FQ.Accent;
             head.BackColor = Color.Transparent;
             head.Font = new Font("Microsoft YaHei", 9.5f, FontStyle.Bold);
+            OwnFont(head, head.Font);
             head.TextAlign = ContentAlignment.MiddleLeft;
             head.Cursor = Cursors.Hand;
             head.SetBounds(Dpi.S(10) + mark + xoff, Dpi.S(4), bubble.Width - Dpi.S(20) - mark - crest, Dpi.S(22));
@@ -19204,6 +19498,7 @@ class CsGroupFilesForm : Form
             prog.ForeColor = mine ? Color.FromArgb(235, 255, 255, 255) : FQ.Hint;
             prog.BackColor = Color.Transparent;
             prog.Font = new Font("Microsoft YaHei", 8f);
+            OwnFont(prog, prog.Font);
             prog.TextAlign = ContentAlignment.MiddleLeft;
             prog.Cursor = Cursors.Hand;
             prog.SetBounds(Dpi.S(10) + mark + xoff, Dpi.S(27), bubble.Width - Dpi.S(20) - mark - crest, Dpi.S(16));
@@ -19218,6 +19513,8 @@ class CsGroupFilesForm : Form
 
             if (open)
             {
+                ToolTip cellTip = new ToolTip();
+                OwnToolTip(row, cellTip);
                 for (int k = 0; k < shown.Count; k++)
                 {
                     CsMessage mm = shown[k];
@@ -19232,7 +19529,8 @@ class CsGroupFilesForm : Form
                         pic.Size = new Size(cell, cell);
                         string op = ip;
                         pic.Click += delegate { try { System.Diagnostics.Process.Start(op); } catch { } };
-                        ToolTip t = new ToolTip(); t.SetToolTip(pic, I18n.T("csViewLarge") + ImageDisplayName(mm));
+                        cellTip.SetToolTip(pic, I18n.T("csViewLarge") + ImageDisplayName(mm));
+                        OwnImage(pic, th);
                         cellCtl = pic;
                     }
                     else
@@ -19260,6 +19558,7 @@ class CsGroupFilesForm : Form
                 foot.ForeColor = mine ? Color.White : FQ.Accent;
                 foot.BackColor = Color.Transparent;
                 foot.Font = new Font("Microsoft YaHei", 9f, FontStyle.Bold);
+                OwnFont(foot, foot.Font);
                 foot.TextAlign = ContentAlignment.MiddleCenter;
                 foot.Cursor = Cursors.Hand;
                 foot.SetBounds(Dpi.S(10) + mark + xoff, headH + gridH + Dpi.S(2), bubble.Width - Dpi.S(20) - mark - crest, Dpi.S(24));
@@ -19273,11 +19572,12 @@ class CsGroupFilesForm : Form
             PictureBox av = new PictureBox();
             av.SizeMode = PictureBoxSizeMode.Zoom;
             av.Size = new Size(avatar, avatar);
-            if (selfChat && fromPhone)
-                av.Image = CsUi.AvatarByKey("手机", "", CsUi.PhoneAvatarKey, avatar);
-            else
-                av.Image = mine ? CsUi.AvatarByKey(CsNet.DisplayName(), AppData.CsAvatar, AppData.CsAvatarKey, avatar)
-                    : CsUi.Avatar(msgs[0].Name.Length > 0 ? msgs[0].Name : msgs[0].From, "", msgs[0].AvatarData, msgs[0].AvatarKey, avatar);
+            Image avImg = (selfChat && fromPhone)
+                ? CsUi.AvatarByKey("手机", "", CsUi.PhoneAvatarKey, avatar)
+                : (mine ? CsUi.AvatarByKey(CsNet.DisplayName(), AppData.CsAvatar, AppData.CsAvatarKey, avatar)
+                    : CsUi.Avatar(msgs[0].Name.Length > 0 ? msgs[0].Name : msgs[0].From, "", msgs[0].AvatarData, msgs[0].AvatarKey, avatar));
+            av.Image = avImg;
+            OwnImage(av, avImg);
             row.Controls.Add(av);
             row.Controls.Add(bubble);
             int topPad = (isGroup || selfChat) ? Dpi.S(22) : Dpi.S(12);
@@ -19296,6 +19596,7 @@ class CsGroupFilesForm : Form
                 Label devLab = new Label();
                 devLab.Text = DeviceLabel(fromPhone);
                 devLab.Font = new Font("Microsoft YaHei", 8.5f);
+                OwnFont(devLab, devLab.Font);
                 devLab.ForeColor = FQ.Hint;
                 devLab.BackColor = Color.Transparent;
                 devLab.AutoSize = true;
@@ -21148,23 +21449,34 @@ class CsGroupFilesForm : Form
 
         void LoadHistory()
         {
-            DisposeRows();
-            lastTime = DateTime.MinValue;
-            AppendGroupNoticeIfAny();
-            foreach (CsMessage m in CsStore.Hist(conv))
+            bool susp = rowsPanel != null && !rowsPanel.IsDisposed;
+            if (susp) rowsPanel.SuspendLayout();
+            try
             {
-                if (m.Type == "Sys") { AppendSystem(m.Text); continue; }
-                AppendMsg(m);
+                DisposeRows();
+                lastTime = DateTime.MinValue;
+                AppendGroupNoticeIfAny();
+                List<CsMessage> hist = CsStore.HistSnapshot(conv);
+                HashSet<CsMessage> groupedImgs = GroupedImageSet(hist);
+                foreach (CsMessage m in hist)
+                {
+                    if (m.Type == "Sys") { AppendSystem(m.Text); continue; }
+                    AppendMsg(m, groupedImgs.Contains(m));
+                }
+                if (baseRows.Count == 0) AppendEmptyHint();
+                RegroupRows();
+                builtRowW = Math.Max(1, rowsPanel.Width);
+                LayoutRows();
+                ScrollToEnd();
+                // 窗体显示时还会再排一次版（LayoutFrames→scroll.Resize），
+                // 会让滚动位置回到顶部，这里再补一次贴底
+                try { BeginInvoke((MethodInvoker)delegate { LayoutRows(); ScrollToEnd(); }); } catch { }
+                RefreshFileList();
             }
-            if (baseRows.Count == 0) AppendEmptyHint();
-            RegroupRows();
-            builtRowW = Math.Max(1, rowsPanel.Width);
-            LayoutRows();
-            ScrollToEnd();
-            // 窗体显示时还会再排一次版（LayoutFrames→scroll.Resize），
-            // 会让滚动位置回到顶部，这里再补一次贴底
-            try { BeginInvoke((MethodInvoker)delegate { LayoutRows(); ScrollToEnd(); }); } catch { }
-            RefreshFileList();
+            finally
+            {
+                if (susp) { try { rowsPanel.ResumeLayout(false); } catch { } }
+            }
         }
 
         // 查看聊天窗时，若本机允许，向对方上报"我已读"回执（每批消息只上报一次）
@@ -21173,15 +21485,12 @@ class CsGroupFilesForm : Form
             if (!AppData.CsReadReceipt) return;
             if (conv == "self") return;
             List<string> ids = new List<string>();
-            lock (CsStore.History)
+            foreach (CsMessage m in CsStore.HistSnapshot(conv))
             {
-                foreach (CsMessage m in CsStore.Hist(conv))
-                {
-                    if (m.From != CsNet.Uid() && !string.IsNullOrEmpty(m.Id) &&
-                        (m.Type == "Chat" || m.Type == "Group" || m.Type == "FileDone" || m.Type == "FileOffer") &&
-                        !ackedIds.Contains(m.Id))
-                        ids.Add(m.Id);
-                }
+                if (m.From != CsNet.Uid() && !string.IsNullOrEmpty(m.Id) &&
+                    (m.Type == "Chat" || m.Type == "Group" || m.Type == "FileDone" || m.Type == "FileOffer") &&
+                    !ackedIds.Contains(m.Id))
+                    ids.Add(m.Id);
             }
             if (ids.Count == 0) return;
             foreach (string id in ids) ackedIds.Add(id);
@@ -21332,13 +21641,12 @@ class CsGroupFilesForm : Form
             EmojiLabel txt = new EmojiLabel();
             txt.Text = body;
             txt.Font = new Font("Microsoft YaHei", 9.5f);
+            OwnFont(txt, txt.Font);
             txt.ForeColor = mine ? Color.White : FQ.Text;
             txt.BackColor = Color.Transparent;
             txt.EmojiSize = Dpi.S(20);
             txt.StickerSize = Dpi.S(96);
             txt.LayoutWidth = maxW;
-            Size sz = EmojiLabel.Measure(body, txt.Font, maxW, txt.EmojiSize, txt.StickerSize);
-            txt.Size = sz;
             return txt;
         }
 
@@ -21357,6 +21665,10 @@ class CsGroupFilesForm : Form
                 Size sz = txt.MeasureDisplay(maxW, out fullLines);
                 txt.Size = sz;
                 foldable = fullLines > MsgFoldLines;
+            }
+            else
+            {
+                txt.Size = EmojiLabel.Measure(body, txt.Font, maxW, txt.EmojiSize, txt.StickerSize);
             }
             return txt;
         }
@@ -21452,9 +21764,75 @@ class CsGroupFilesForm : Form
             catch { return null; }
         }
 
-        void AppendMsg(CsMessage m)
+        // 控件销毁时释放随控件创建的图片 / 提示组件 / 字体，避免多图展开收起或重建历史时累积 GDI 句柄
+        static void OwnImage(Control c, Image img)
+        {
+            if (c == null || img == null) return;
+            c.Disposed += delegate { try { img.Dispose(); } catch { } };
+        }
+        static void OwnToolTip(Control c, ToolTip tip)
+        {
+            if (c == null || tip == null) return;
+            c.Disposed += delegate { try { tip.Dispose(); } catch { } };
+        }
+        static void OwnFont(Control c, Font font)
+        {
+            if (c == null || font == null) return;
+            c.Disposed += delegate { try { font.Dispose(); } catch { } };
+        }
+
+        // 预先判断哪些图片会被 RegroupRows 合并进多图折叠卡片。
+        // 这些图片的原始行不需要创建头像/缩略图/图片控件，否则 100 张照片的历史加载会先建 100 张完整图片行再全部丢弃。
+        HashSet<CsMessage> GroupedImageSet(List<CsMessage> hist)
+        {
+            HashSet<CsMessage> set = new HashSet<CsMessage>();
+            if (hist == null) return set;
+            int i = 0;
+            while (i < hist.Count)
+            {
+                CsMessage m = hist[i];
+                string gid = ImgGroupId(m);
+                if (gid == null) { i++; continue; }
+                bool mine = IsMineMessage(m);
+                int j = i + 1;
+                int total = m.ImgTotal;
+                while (j < hist.Count)
+                {
+                    CsMessage mm = hist[j];
+                    if (mm == null) break;
+                    if (ImgGroupId(mm) == gid && IsMineMessage(mm) == mine)
+                    {
+                        if (mm.ImgTotal > total) total = mm.ImgTotal;
+                        j++;
+                        continue;
+                    }
+                    break;
+                }
+                if (j - i >= 2 || total > 1)
+                    for (int k = i; k < j; k++) if (hist[k] != null) set.Add(hist[k]);
+                i = j;
+            }
+            return set;
+        }
+
+        void AppendMsg(CsMessage m) { AppendMsg(m, false); }
+
+        void AppendMsg(CsMessage m, bool groupedImagePlaceholder)
         {
             RemoveEmptyHint();
+            if (groupedImagePlaceholder && ImgGroupId(m) != null)
+            {
+                // 多图折叠组的占位行：只保留消息引用与时间顺序，真正展示由 BuildGroupRow 负责
+                AddTimePill(m.Time);
+                RowPanel ph = new RowPanel();
+                ph.BackColor = RowBg();
+                ph.Width = RowWidthNow();
+                ph.Height = 1;
+                ph.Tag = m;
+                // 占位行只参与 RegroupRows 分组计算，不挂到可见面板，避免创建无用原生窗口句柄
+                baseRows.Add(ph);
+                return;
+            }
             bool selfChat = conv == "self";
             bool fromPhone = selfChat && IsPhoneSource(m);
             bool mine = selfChat ? !fromPhone : m.From == CsNet.Uid();
@@ -21467,7 +21845,6 @@ class CsGroupFilesForm : Form
             row.BackColor = RowBg();
             row.Width = RowWidthNow();
             row.Tag = m;
-            AddRow(row);
 
             int avatar = Dpi.S(40);
             int gap = Dpi.S(10);
@@ -21500,6 +21877,7 @@ class CsGroupFilesForm : Form
 
             Label whoLab = new Label();
             whoLab.Font = new Font("Microsoft YaHei", 8.5f);
+            OwnFont(whoLab, whoLab.Font);
             whoLab.ForeColor = FQ.Hint;
             whoLab.BackColor = Color.Transparent;
             whoLab.AutoSize = true;
@@ -21537,6 +21915,7 @@ class CsGroupFilesForm : Form
                 {
                     PictureBox pic = new PictureBox();
                     pic.Image = thumb;
+                    OwnImage(pic, thumb);
                     pic.SizeMode = PictureBoxSizeMode.Zoom;
                     pic.Size = new Size(thumb.Width, thumb.Height);
                     pic.Cursor = Cursors.Hand;
@@ -21544,6 +21923,7 @@ class CsGroupFilesForm : Form
                     string openPath = imgPath;
                     ToolTip tip = new ToolTip();
                     tip.SetToolTip(pic, I18n.T("csViewLarge") + m.FileName);
+                    OwnToolTip(pic, tip);
                     pic.Click += delegate { try { System.Diagnostics.Process.Start(openPath); } catch { } };
                     content = pic;
                 }
@@ -21573,6 +21953,7 @@ class CsGroupFilesForm : Form
                 foldLab.AutoSize = false;
                 foldLab.BackColor = Color.Transparent;
                 foldLab.Font = new Font("Microsoft YaHei", 8.5f, FontStyle.Bold);
+                OwnFont(foldLab, foldLab.Font);
                 foldLab.ForeColor = mine ? Color.FromArgb(255, 248, 224) : FQ.Accent;
                 foldLab.TextAlign = ContentAlignment.MiddleRight;
                 foldLab.Cursor = Cursors.Hand;
@@ -21606,6 +21987,7 @@ class CsGroupFilesForm : Form
                 string tipText = I18n.T("csFileOpenTip");
                 fileTip.SetToolTip(content, tipText);
                 fileTip.SetToolTip(bubble, tipText);
+                OwnToolTip(content, fileTip);
             }
             row.Controls.Add(bubble);
 
@@ -21635,6 +22017,7 @@ class CsGroupFilesForm : Form
                 readLab.Text = I18n.T("csRead");
                 readLab.ForeColor = FQ.Hint;
                 readLab.Font = new Font("Microsoft YaHei", 7.5f);
+                OwnFont(readLab, readLab.Font);
                 readLab.AutoSize = true;
                 readLab.BackColor = Color.Transparent;
                 readLab.Tag = "read";
@@ -21647,6 +22030,9 @@ class CsGroupFilesForm : Form
             AttachMenu(bubble, m);
             AttachMenu(content, m);
             AttachMenu(av, m);
+            // 先在没有父容器句柄的情况下把整行控件搭好，再一次性挂到 rowsPanel，
+            // 避免每个子控件 Add 时立即创建原生窗口句柄和触发重排（历史消息多时这是主要耗时）。
+            AddRow(row);
         }
 
         // 间隔超过 1 分钟才插入居中时间药丸；跨天补日期
@@ -21674,6 +22060,7 @@ class CsGroupFilesForm : Form
                 pill.BackColor = Color.FromArgb(226, 228, 232);
             }
             pill.Font = new Font("Microsoft YaHei", 8.5f);
+            OwnFont(pill, pill.Font);
             Size sz = TextRenderer.MeasureText(pill.Text, pill.Font);
             pill.Size = new Size(sz.Width + Dpi.S(18), Dpi.S(22));
             pill.Location = new Point((row.Width - pill.Width) / 2, Dpi.S(2));
@@ -21835,22 +22222,30 @@ class CsGroupFilesForm : Form
         void RebuildRowsAtWidth(int w)
         {
             if (rowsPanel == null || w < Dpi.S(80)) return;
+            bool susp = rowsPanel != null && !rowsPanel.IsDisposed;
+            if (susp) rowsPanel.SuspendLayout();
             DisposeRows();
             lastTime = DateTime.MinValue;
             buildRowW = w;
             try
             {
                 AppendGroupNoticeIfAny();
-                foreach (CsMessage m in CsStore.Hist(conv))
+                List<CsMessage> hist = CsStore.HistSnapshot(conv);
+                HashSet<CsMessage> groupedImgs = GroupedImageSet(hist);
+                foreach (CsMessage m in hist)
                 {
                     if (m.Type == "Sys") { AppendSystem(m.Text); continue; }
-                    AppendMsg(m);
+                    AppendMsg(m, groupedImgs.Contains(m));
                 }
                 if (baseRows.Count == 0) AppendEmptyHint();
                 RegroupRows();
                 builtRowW = w;
             }
-            finally { buildRowW = 0; }
+            finally
+            {
+                buildRowW = 0;
+                if (susp) { try { rowsPanel.ResumeLayout(false); } catch { } }
+            }
         }
 
         void LayoutRows()
@@ -22179,7 +22574,7 @@ class CsGroupFilesForm : Form
                     string who = GroupNameSafe(conv);
                     d.FileName = "格格传书_" + who + "_" + DateTime.Now.ToString("yyyyMMdd") + ".txt";
                     if (d.ShowDialog(this) != DialogResult.OK) return;
-                    List<CsMessage> list = new List<CsMessage>(CsStore.Hist(conv));
+                    List<CsMessage> list = CsStore.HistSnapshot(conv);
                     StringBuilder sb = new StringBuilder();
                     foreach (CsMessage m in list)
                     {
@@ -22515,7 +22910,7 @@ class CsGroupFilesForm : Form
                 // 只列本会话提到过的文件，避免把全目录文件都堆进来
                 System.Collections.Generic.Dictionary<string, bool> names =
                     new System.Collections.Generic.Dictionary<string, bool>();
-                foreach (CsMessage m in CsStore.Hist(conv))
+                foreach (CsMessage m in CsStore.HistSnapshot(conv))
                 {
                     if ((m.Type == "FileOffer" || m.Type == "FileStart" || m.Type == "FileDone")
                         && !string.IsNullOrEmpty(m.FileName))
@@ -23315,7 +23710,7 @@ class CsGroupFilesForm : Form
         {
             if (list == null || search == null) return;
             string q = (search.Text ?? "").Trim();
-            List<CsMessage> src = new List<CsMessage>(CsStore.Hist(conv));
+            List<CsMessage> src = CsStore.HistSnapshot(conv);
             shown.Clear();
             DateTime floor = days > 0 ? DateTime.Now.AddDays(-days) : DateTime.MinValue;
             for (int i = src.Count - 1; i >= 0; i--)
